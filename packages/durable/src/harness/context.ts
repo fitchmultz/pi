@@ -1,6 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Api, AssistantMessage, Model, Message as ProviderMessage, ToolCall } from "@earendil-works/pi-ai";
-import { resolveProviderSummary } from "@earendil-works/pi-ai/provider-summary";
+import { resolveProviderSummaryMessages } from "@earendil-works/pi-ai/provider-summary";
 import {
 	calculateReplayContextTokens,
 	getAssistantContextUsageTokens,
@@ -10,7 +10,6 @@ import {
 	replayTokens,
 	withoutContextUsageAnchor,
 } from "@earendil-works/pi-ai/utils/estimate";
-import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { isSkippedAssistantTurn } from "@earendil-works/pi-ai/utils/transform-messages";
 import { equal } from "@earendil-works/pi-schema";
 import { CompactionEntry, readProviderSummary, SystemEntry } from "../entries.ts";
@@ -19,7 +18,7 @@ import { isStoredMedia, type PersistedMessage as Message } from "../media/conten
 import type { SessionImpl } from "../session/session.ts";
 import type { ContextEdit, ConversationId, EntryId, EntryQuery, EntryRecord, Storage } from "../types.ts";
 import type { ContextView } from "./types.ts";
-import { scanAll } from "./util.ts";
+import { freezeJson, scanAll } from "./util.ts";
 
 const SCAN_PAGE_SIZE = 256;
 const EXCLUDED_STOP_REASONS: ReadonlySet<AssistantMessage["stopReason"]> = new Set(["aborted", "error", "deferred"]);
@@ -481,35 +480,41 @@ export function projectProviderSummary(model: Model<Api>, messages: readonly Mes
 		if (message.role !== "system") break;
 		leading.push(message);
 	}
-	const context = normalizeContext({ messages: leading });
 	const writer = model.underlyingProvider ? { ...model, provider: model.underlyingProvider } : model;
-	const projected = resolveProviderSummary(writer, context);
-	if (projected === context) return messages;
+	const projected = resolveProviderSummaryMessages(writer, leading);
+	if (projected === undefined) return messages;
 	return [
-		...projected.messages,
+		...projected,
 		...messages.slice(leading.length).filter((m) => m.role !== "system" || !m.providerSummaryBoundary),
 	];
 }
 
 /** One active entry's model messages after its edit and excluded stop reasons, before tool result ordering. */
 function contribute(entry: EntryRecord, edit: ContextEdit | undefined): readonly Message[] {
-	if (edit?.action === "omit") return Object.freeze([]);
-	const contributed = edit?.action === "replace" ? edit.messages : (entry.model ?? []);
+	if (edit?.action === "omit") {
+		return Object.freeze([]);
+	}
+	const original = entry.model ?? [];
+	const contributed = edit?.action === "replace" ? replaceContribution(original, edit.messages) : original;
 	return Object.freeze(
 		contributed.filter((message) => message.role !== "assistant" || !EXCLUDED_STOP_REASONS.has(message.stopReason)),
 	);
 }
 
-/** Objects `freezeJson()` froze with everything in them. `Object.isFrozen()` holds for shallow freezes too. */
-const deeplyFrozen = new WeakSet<object>();
-
-/** Freeze a JSON value and everything in it. */
-function freezeJson<T>(value: T): T {
-	if (value === null || typeof value !== "object" || deeplyFrozen.has(value)) return value;
-	for (const child of Object.values(value)) freezeJson(child);
-	Object.freeze(value);
-	deeplyFrozen.add(value);
-	return value;
+/** An edit can replace content, but it cannot supply a new sender for the original entry. */
+function replaceContribution(original: readonly Message[], replacements: readonly Message[]): readonly Message[] {
+	const [source] = original;
+	const origin =
+		original.length === 1 && replacements.length === 1 && source.role === "user" ? source.origin : undefined;
+	const hasAttributedSource = original.some((message) => message.role === "user" && message.origin !== undefined);
+	return replacements.map((message) => {
+		if (message.role !== "user") {
+			return message;
+		}
+		const sender =
+			origin ?? (message.origin !== undefined || hasAttributedSource ? { kind: "unknown" as const } : undefined);
+		return sender === undefined || sender === message.origin ? message : freezeJson({ ...message, origin: sender });
+	});
 }
 
 /**

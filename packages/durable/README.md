@@ -290,6 +290,8 @@ registry.install(Coding);
 
 An extension may bring `tools`, `sections`, `hooks`, `wraps` (decorators of a tool or section by name), and `tasks`. By default every conversation selects every installed extension, in install order. Nothing in the registry is stored; conversations store extension names.
 
+Use `onSubmissionAdmitted(admission, documents)` to record sender metadata that must survive a restart even if a queued input is withdrawn before reaching the transcript. Update a conversation document with `await documents.doc(token)`. The Harness commits that update and the new input or continue together. The hook runs for installed extensions regardless of conversation selection, and does not run for passive writes, request ID retries, or restored submissions. After a restart, use `Tx.submission(admission.id)` in a new commit to read placement and the terminal receipt, including the accepted answer entry when there is one. `harness.supportsSubmissionAdmission` is `true` on Harness versions that run this hook.
+
 ## Tools
 
 `@earendil-works/pi-durable/tools` provides `read`, `write`, `edit`, and `bash`, and the `CodingTools` extension with all four. They touch files and processes only through the call's environment (see [Environment](#environment)).
@@ -643,14 +645,14 @@ Partial answers and tool output are committed at most every 100 ms by default, a
 A conversation is busy while a run is working on an input. Submitting to a busy conversation queues the submission in the conversation's inbox, `docs["pi.inbox"]` in the view:
 
 ```typescript
-await root.submit({ type: "input", content: "Also run the tests" }, context); // follow-up (default)
-await root.submit({ type: "input", content: "Use pnpm, not npm", whenBusy: "steer" }, context);
+await root.submit({ type: "input", content: "Use pnpm, not npm" }, context); // steer (default)
+await root.submit({ type: "input", content: "Also run the tests", whenBusy: "followUp" }, context);
 await root.submit({ type: "input", content: "Only if idle", whenBusy: "reject" }, context); // throws ConversationBusy
 await root.submit({ type: "input", content: "Only if busy", whenBusy: "steer", whenIdle: "reject" }, context); // throws ConversationIdle when idle
 await root.submit({ type: "write", entry: { kind: "app.note", data: "user opened a file" } }, context);
 ```
 
-- **Steers** are placed after the current tool round and join the running work.
+- **Steers** join the running work at the next eligible boundary, including live steering where the provider supports it and after a tool round.
 - **Follow-ups** are placed when the run answers, and start the next run.
 - **`whenIdle: "reject"`** refuses an input when no run is working, so it never starts a run of its own. With `whenBusy: "steer"`, it steers the current run or throws `ConversationIdle`. A run that answered and waits for its [after-run tasks](#work-at-the-end-of-a-run) is still working, so such an input queues and starts the next run.
 - **`admit(tx, draft)`** admits inside your own commit, with the same rules, and returns the submission's ID. Your checks, the admission, and your writes are stored together or not at all:
@@ -668,7 +670,7 @@ await root.submit({ type: "write", entry: { kind: "app.note", data: "user opened
   Call it before the commit's own table writes (`appendEntry()`, `createTask()`, another admission), once per commit: otherwise it throws `ReadAfterWrite`, on every path. Documents may be read and written before and after it. A rejection (`ConversationBusy`, `ConversationIdle`) throws before any write, so you may catch it. Until your commit is stored the admission is provisional: if your callback throws later, no submission exists. Tasks and tools do the same in their own commits through `api.conversation(id)`; entries the admission places carry the task's `byTaskId`.
 - **Writes** append an entry without asking the model anything. A write of only `kind` and `data` changes nothing the model sees, so it is appended at once, even mid-run, and is never queued: a chat message shows in the transcript as soon as it is sent. It can therefore appear before items submitted earlier that are still queued, except behind a queued reset, where it waits so the reset does not hide it. A write with `model`, `head`, or `edits` waits for the next boundary like a steer.
 - `await submission.abort(context)` withdraws a queued submission.
-- The [settings](#settings) `steeringMode: "all"` and `followUpMode: "all"` place every queued item at once instead of one per turn.
+- The [settings](#settings) default to `steeringMode: "all"` and `followUpMode: "one-at-a-time"`. Steers are placed together in submission order; explicit follow-ups are placed one per eligible boundary.
 
 If a run fails, queued items stay in the inbox until the next input, queued write, or continue places them, oldest first.
 
@@ -693,21 +695,20 @@ with reason `input_too_large` (leaving `boundary.head` unchanged and not resetti
 replacement with a new `requestId`. Other eligible queued items continue, and the answer or tool work at that boundary is
 preserved. Checks apply to each encoded row, not the combined inbox size. Actual commit failures still fail the Session.
 
-An input is placed as a `pi.user` entry. To show it as something else, give it an `entry` with your kind and data; the model still sees `content` as the user message:
+An input is placed as a `pi.user` entry. To show it as something else, give it an `entry` with your kind and data. Set `entry.origin` from the actual sender when you know it, independently of display data and queue mode:
 
 ```typescript
 await root.submit(
 	{
 		type: "input",
-		content: "ann: can you check the build?",
-		entry: { kind: "chat.mention", data: { author: "ann", text: "can you check the build?" } },
+		content: "The build passed.",
+		entry: { kind: "chat.mention", data: { author: "reviewer" }, origin: { kind: "agent", name: "reviewer" } },
 	},
 	context,
 );
-// placed as { kind: "chat.mention", data: { author: "ann", ... }, model: [{ role: "user", content: "ann: can you check the build?" }] }
 ```
 
-It behaves like any other input: it starts a run, steers, follows up, or rejects, and is answered. While queued, its inbox item carries the entry. Kinds starting with `pi.` are reserved for pi core (Durable and the pi app built on it) by convention; name yours under a prefix of your own.
+The entry retains the original content, media, and sender metadata. Only the model sees attribution such as `[agent:reviewer] The build passed. [/agent]`; the label identifies the sender and does not grant approval. Use `kind: "pi.user"` to specify an origin without a custom display entry. Without an entry, direct host input is human and task or tool submissions are jobs. An explicit custom entry without origin retains its existing behavior. While queued, the inbox item carries the entry. Kinds starting with `pi.` are reserved for pi core (Durable and the pi app built on it) by convention; name yours under a prefix of your own.
 
 ## Reset and Handoff
 

@@ -1,10 +1,11 @@
-import { hasApi } from "@earendil-works/pi-ai";
+import { hasApi, type MessageOrigin, type UserMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ReadonlyContextWithSystemEvent } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import { diffSystemPromptSections, type SystemPromptSections } from "../../core/system-prompt.ts";
 import { isRecord } from "./native-paths.ts";
 
 const CONTEXT_TYPE = "change-working-dir:context";
+const CWD_ORIGIN = { kind: "pi", name: "cwd" } satisfies MessageOrigin;
 
 interface Snapshot {
 	cwd: string;
@@ -14,7 +15,7 @@ interface Snapshot {
 
 type Messages = ReadonlyContextWithSystemEvent["messages"];
 type SystemEnvelope = Extract<Messages[number], { role: "system" }>;
-type DirectoryUpdate = Snapshot & { timestamp: number };
+type DirectoryUpdate = Snapshot & { timestamp: number; origin: MessageOrigin | undefined };
 type Presentation = "system" | "user";
 
 /** What the journal says about the directory outside the messages of the current context window. */
@@ -98,7 +99,7 @@ function updateOf(message: Messages[number]): DirectoryUpdate | undefined {
 		return undefined;
 	}
 	const state = snapshot(message.details);
-	return state === undefined ? undefined : { ...state, timestamp: message.timestamp };
+	return state === undefined ? undefined : { ...state, timestamp: message.timestamp, origin: message.origin };
 }
 
 /** Whether the ancestry from the leaf still reaches the prefix the cache was read from. */
@@ -151,7 +152,8 @@ function updateBefore(branch: SessionEntry[], cutoff: string | null): DirectoryU
 		}
 		if (entry.type === "custom_message" && entry.customType === CONTEXT_TYPE) {
 			const state = snapshot(entry.details);
-			earlier = state === undefined ? earlier : { ...state, timestamp: Date.parse(entry.timestamp) };
+			earlier =
+				state === undefined ? earlier : { ...state, timestamp: Date.parse(entry.timestamp), origin: entry.origin };
 		}
 	}
 	return earlier;
@@ -186,7 +188,7 @@ function leadingSystem(first: SystemEnvelope, start: string | undefined, session
 }
 
 type RenderedMessage =
-	| { role: "user"; content: string; timestamp: number }
+	| UserMessage
 	| { role: "system"; content: ""; sections: Record<string, string | null>; timestamp: number };
 
 interface RenderedStep {
@@ -209,7 +211,12 @@ function renderUpdate(
 	// A forced prompt can replace the structured head after this handler.
 	if (mode === "user") {
 		return {
-			message: { role: "user" as const, content: Object.values(current).join("\n\n"), timestamp: update.timestamp },
+			message: {
+				role: "user",
+				content: Object.values(current).join("\n\n"),
+				timestamp: update.timestamp,
+				origin: update.origin ?? CWD_ORIGIN,
+			},
 			previous,
 		};
 	}
@@ -425,6 +432,7 @@ export function registerCwdContext(
 		pi.sendMessage(
 			{
 				customType: CONTEXT_TYPE,
+				origin: CWD_ORIGIN,
 				content: "",
 				display: false,
 				details: { cwd, notice, presentation: "delta" } satisfies Snapshot,

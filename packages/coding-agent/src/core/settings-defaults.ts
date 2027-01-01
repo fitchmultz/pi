@@ -4,7 +4,7 @@ import { DEFAULT_AGENT_RETRY_BASE_DELAY_MS, DEFAULT_MAX_AGENT_RETRY_DELAY_MS } f
 export const SETTINGS_DEFAULTS = {
 	transport: "auto",
 	sessionShareDestination: "auto",
-	steeringMode: "one-at-a-time",
+	steeringMode: "all",
 	followUpMode: "one-at-a-time",
 	compaction: {
 		enabled: true,

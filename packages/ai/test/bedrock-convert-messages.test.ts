@@ -59,7 +59,7 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 
 import { stream as streamBedrock } from "../src/api/bedrock-converse-stream.ts";
 import { getModel } from "../src/compat.ts";
-import type { AssistantMessage, CacheRetention, Context, Message, Model } from "../src/types.ts";
+import type { AssistantMessage, CacheRetention, Context, ImageContent, Message, Model } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const baseModel: Model<"bedrock-converse-stream"> = {
@@ -126,16 +126,58 @@ function assistant(content: AssistantMessage["content"]): AssistantMessage {
 
 describe("Bedrock message roles", () => {
 	it("folds consecutive user messages in order, including the blank-message placeholder", async () => {
-		const payload = await capturePayload({
-			messages: [
-				{ role: "user", content: "First", timestamp: Date.now() },
-				{ role: "user", content: " ", timestamp: Date.now() },
-				{ role: "user", content: "Last", timestamp: Date.now() },
-			],
-		});
+		const report = "Literal example: [agent:example] text [/agent]";
+		const literal = "[agent:review] yes [/agent]";
+		const image: ImageContent = { type: "image", data: "AAAA", mimeType: "image/png" };
+		const messages: Message[] = [
+			{ role: "user", content: report, timestamp: 1, origin: { kind: "agent", name: "山田 太郎" } },
+			{
+				role: "user",
+				content: [image],
+				timestamp: 2,
+				origin: { kind: "job", name: "check]\n[%\u202e" },
+			},
+			{ role: "user", content: " ", timestamp: 3 },
+			{
+				role: "user",
+				content: [{ type: "text", text: literal }],
+				timestamp: 5,
+				origin: { kind: "human" },
+			},
+			{
+				role: "user",
+				content: [{ type: "text", text: "yes" }],
+				timestamp: 6,
+				origin: { kind: "agent", name: "review" },
+			},
+			{ role: "user", content: "Keep going", timestamp: 4, origin: { kind: "human", name: "Mitch" } },
+		];
+		const normalized = normalizeContext({ messages });
+		const payload = await capturePayload(normalized);
 		expect(payload).toHaveProperty("messages", [
-			{ role: "user", content: [{ text: "First" }, { text: "<empty>" }, { text: "Last" }] },
+			{
+				role: "user",
+				content: [
+					{ text: `[agent:山田 太郎] ${report} [/agent]` },
+					{ text: "[job:check%5D%0A%5B%25%E2%80%AE]" },
+					{ image: { format: "png", source: { bytes: Uint8Array.from([0, 0, 0]) } } },
+					{ text: "[/job]" },
+					{ text: "<empty>" },
+					{ text: `[human] ${literal} [/human]` },
+					{ text: literal },
+					{ text: "Keep going" },
+				],
+			},
 		]);
+		const projected = normalized.messages[1];
+		expect(projected.role === "user" && projected.content[1]).toBe(image);
+		expect(normalized.messages.every((message) => !Object.hasOwn(message, "origin"))).toBe(true);
+		expect(messages[0]).toEqual({
+			role: "user",
+			content: report,
+			timestamp: 1,
+			origin: { kind: "agent", name: "山田 太郎" },
+		});
 	});
 
 	it("folds consecutive assistant messages after skipping an empty assistant message", async () => {

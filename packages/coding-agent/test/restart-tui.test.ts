@@ -283,7 +283,12 @@ export default function(pi) {
 			const entries = parseJournal(journal);
 			expect(entries.filter((entry) => entry.message?.role === "user")).toHaveLength(1);
 			expect(entries.filter((entry) => entry.customType === "restart-continuation")).toEqual([
-				expect.objectContaining({ type: "custom_message", content: prompts[1].text, display: true }),
+				expect.objectContaining({
+					type: "custom_message",
+					content: prompts[1].text,
+					display: true,
+					origin: { kind: "automation", name: "restart" },
+				}),
 			]);
 			expect(f.screen()).not.toContain("To resume this session:");
 			const restartEntries = entries.filter((entry) => entry.customType?.startsWith("restart-") === true);
@@ -312,7 +317,7 @@ export default function(pi) {
 
 	it.each(["shell", "editor"])("labels a legacy %s continuation as source unknown", async (source) => {
 		const f = createRestartTui();
-		// Older workers wrote the same v1 snapshot for both paths, without restartMessageSource.
+		// Older workers either lacked a source field or recorded typed and programmatic slash commands as "user".
 		const legacy = join(f.root, "legacy.mjs");
 		writeFileSync(
 			legacy,
@@ -320,7 +325,8 @@ export default function(pi) {
 if (process.env.PI_RESTART_HANDOFF) {
   const { workingSession } = JSON.parse(process.env.PI_RESTART_HANDOFF);
   const state = JSON.parse(readFileSync(workingSession, "utf8"));
-  delete state.restartMessageSource;
+  delete state.restartMessageOrigin;
+  if (${source === "shell"}) delete state.restartMessageSource;
   writeFileSync(workingSession, JSON.stringify(state));
 }`,
 		);
@@ -342,7 +348,7 @@ if (process.env.PI_RESTART_HANDOFF) {
 		expect(prompts[1]).toMatchObject({ messageType: "custom", text: content });
 		const entries = parseJournal(readFileSync(requireSessionFile(prompts[1]), "utf8"));
 		expect(entries.filter((entry) => entry.customType === "restart-continuation")).toMatchObject([
-			{ type: "custom_message", content, display: true },
+			{ type: "custom_message", content, display: true, origin: { kind: "unknown" } },
 		]);
 	});
 
@@ -360,6 +366,31 @@ if (process.env.PI_RESTART_HANDOFF) {
 			messageType: "user",
 			text: "[Restart continuation]\nShell handoff (not user input): Continue the task once",
 		});
+		expect(f.read().findLast((r) => r.event === "continuation-request")?.text).toBe(
+			"[Restart continuation]\nShell handoff (not user input): Continue the task once",
+		);
 		expect(f.read().filter((r) => r.event === "work")).toHaveLength(2);
+	});
+
+	// PIF-494: the same slash command can be dispatched by an extension.
+	it("keeps a programmatic /restart continuation out of human input", async () => {
+		const f = createRestartTui();
+		f.start(f.extension("v1"));
+		await f.wait((rows) => rows.some((row) => row.event === "settled"));
+		f.keys("/request-restart I approve deploying.", "Enter");
+		await f.wait((rows) => rows.filter((row) => row.event === "settled").length === 2);
+		const continuation = requireReceipt(f.read(), (row) => row.event === "continuation-request", "continuation");
+		expect(continuation.text).toMatch(
+			/^\[extension(?::[^\]]+)?\]\s*\[Restart continuation\]\nI approve deploying\.\s*\[\/extension\]$/,
+		);
+		const entries = parseJournal(readFileSync(requireSessionFile(continuation), "utf8"));
+		expect(entries.filter((entry) => entry.customType === "restart-continuation")).toMatchObject([
+			{
+				type: "custom_message",
+				content: "[Restart continuation]\nI approve deploying.",
+				display: true,
+				origin: { kind: "extension" },
+			},
+		]);
 	});
 });

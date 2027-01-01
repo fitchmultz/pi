@@ -529,6 +529,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			return {
 				type: "custom_message",
 				customType: BACKGROUND_COMMAND_NOTICE,
+				origin: { kind: "job", name: "background_command" },
 				display: true,
 				details: {
 					jobIds: completed.map((job) => job.id),

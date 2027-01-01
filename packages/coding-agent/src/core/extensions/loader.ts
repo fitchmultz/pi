@@ -9,7 +9,7 @@ import * as nodeModule from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { Provider } from "@earendil-works/pi-ai";
+import type { MessageOrigin, Provider } from "@earendil-works/pi-ai";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import type { KeyId } from "@earendil-works/pi-tui";
 import type { createJiti } from "jiti";
@@ -37,6 +37,7 @@ import { type McpServerConfig, McpServerRegistry, validateMcpServerConfig } from
 import { getLocalPackageSourceForFile, readPiManifest } from "../pi-manifest.ts";
 import type { ProviderAuthFallback } from "../provider-composer.ts";
 import {
+	BUILTIN_PATH_PREFIX,
 	createSourceInfo,
 	getResourcePathKey,
 	getSyntheticPathSource,
@@ -888,6 +889,24 @@ export function createExtensionRuntime(): ExtensionRuntime {
 const DEFAULT_MARKDOWN_MESSAGE_TYPES: readonly MarkdownMessageType[] = ["user", "assistant", "assistant-thinking"];
 const runtimeFlagNames = new WeakMap<ExtensionRuntime, Set<string>>();
 
+/** The loaded source, rather than the custom type or text of a message, identifies its extension. */
+export function extensionMessageOrigin({ path: extensionPath, sourceInfo }: Extension): MessageOrigin {
+	let name: string | undefined;
+	if (extensionPath.startsWith(BUILTIN_PATH_PREFIX)) {
+		name = extensionPath.slice(BUILTIN_PATH_PREFIX.length);
+	} else if (isSyntheticPath(extensionPath)) {
+		if (/^<inline:\d+>$/.test(extensionPath)) return { kind: "extension" };
+		const colon = extensionPath.indexOf(":");
+		name = colon < 0 ? undefined : extensionPath.slice(colon + 1, -1);
+	} else {
+		const base = path.basename(extensionPath, path.extname(extensionPath));
+		const packageSource = sourceInfo.packageSource ?? sourceInfo.source;
+		const owner = packageSource.startsWith("npm:") ? path.posix.basename(packageSource.slice(4)) : undefined;
+		name = base === "index" ? (owner ?? path.basename(path.dirname(extensionPath))) : base;
+	}
+	return name ? { kind: "extension", name } : { kind: "extension" };
+}
+
 function createExtensionAPI(
 	extension: Extension,
 	runtime: ExtensionRuntime,
@@ -1086,13 +1105,14 @@ function createExtensionAPI(
 		// Action methods - delegate to shared runtime
 		sendMessage(message, options): void {
 			assertActive();
-			runtime.sendMessage(message, options);
+			runtime.sendMessage({ ...message, origin: message.origin ?? extensionMessageOrigin(extension) }, options);
 		},
 
 		sendUserMessage(content, options): void {
+			const origin = options?.origin ?? extensionMessageOrigin(extension);
 			if (!options?.onResult) {
 				assertActive();
-				runtime.sendUserMessage(content, options);
+				runtime.sendUserMessage(content, { ...options, origin });
 				return;
 			}
 			// One settlement, even if an accepted turn later fails. Never await the observer in a handler.
@@ -1107,7 +1127,7 @@ function createExtensionAPI(
 			});
 			try {
 				assertActive();
-				runtime.sendUserMessage(content, { ...options, onResult: resolve });
+				runtime.sendUserMessage(content, { ...options, origin, onResult: resolve });
 			} catch (error) {
 				resolve("rejected");
 				throw error;

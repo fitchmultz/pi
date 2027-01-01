@@ -527,9 +527,9 @@ export class SettingsSelectorComponent extends ListContainer {
 				id: "steering-mode",
 				label: "Steering mode",
 				description:
-					"Enter while streaming queues steering messages. 'one-at-a-time': deliver one, wait for response. 'all': deliver all at once.",
+					"Enter while streaming queues steering messages. 'all': deliver all at once. 'one-at-a-time': deliver one, wait for response.",
 				currentValue: config.steeringMode,
-				values: ["one-at-a-time", "all"],
+				values: ["all", "one-at-a-time"],
 			},
 			{
 				id: "follow-up-mode",

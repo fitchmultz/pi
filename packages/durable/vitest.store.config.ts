@@ -35,6 +35,7 @@ export default mergeConfig(
 				"test/harness-scheduler-retention.test.ts",
 				"test/harness-sleep.test.ts",
 				"test/harness-structured{,-ownership,-recovery,-tools}.test.ts",
+				"test/harness-submission-admission.test.ts",
 				"test/harness-submissions.test.ts",
 				"test/harness-task-graph.test.ts",
 				"test/harness-tasks-recovery.test.ts",

@@ -1071,4 +1071,25 @@ describe("SettingsManager", () => {
 			expect(reopened.getRadiusIntroShown()).toBe(true);
 		});
 	});
+
+	describe("queue delivery mode defaults (PIF-494)", () => {
+		it("defaults steeringMode to all and followUpMode to one-at-a-time while preserving explicit values", () => {
+			const defaults = SettingsManager.create(projectDir, agentDir);
+			expect(defaults.getSteeringMode()).toBe("all");
+			expect(defaults.getFollowUpMode()).toBe("one-at-a-time");
+
+			writeFileSync(
+				join(agentDir, "settings.json"),
+				JSON.stringify({ steeringMode: "one-at-a-time", followUpMode: "all" }),
+			);
+			const explicit = SettingsManager.create(projectDir, agentDir);
+			expect(explicit.getSteeringMode()).toBe("one-at-a-time");
+			expect(explicit.getFollowUpMode()).toBe("all");
+
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ queueMode: "one-at-a-time" }));
+			const migrated = SettingsManager.create(projectDir, agentDir);
+			expect(migrated.getSteeringMode()).toBe("one-at-a-time");
+			expect(migrated.getFollowUpMode()).toBe("one-at-a-time");
+		});
+	});
 });

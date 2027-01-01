@@ -39,7 +39,7 @@ async function withInputFixture(
 		scenario === "busy" || scenario === "boundary" || scenario === "queue total" || scenario === "busy write";
 	// Exercise the pinned workerd row boundary, not a Native byte limit; verify the raw value fits below.
 	const payload = "x".repeat(
-		scenario === "queue total" ? 5 * 1024 * 1024 : 8 * 1024 * 1024 - (scenario === "boundary" ? 64 : 0),
+		scenario === "queue total" ? 5 * 1024 * 1024 : 8 * 1024 * 1024 - (scenario === "boundary" ? 116 : 0),
 	);
 	const input =
 		scenario === "entry data"
@@ -122,8 +122,12 @@ it("settles an unstoreable queued input while preserving the answer and advancin
 			// This real inbox revision fits; placing its larger entry, including task attribution, does not.
 			const blocked = await root.submit({ type: "input", ...input }, context);
 			expect((await blocked.status(context)).status).toBe("queued");
-			const next = await root.submit({ type: "input", content: "next" }, context);
-			const last = await root.submit({ type: "input", content: "last" }, context);
+			const origin = { kind: "agent", name: "reviewer" } as const;
+			const next = await root.submit(
+				{ type: "input", content: "next", whenBusy: "followUp", entry: { kind: "pi.user", origin } },
+				context,
+			);
+			const last = await root.submit({ type: "input", content: "last", whenBusy: "followUp" }, context);
 			release.resolve(undefined);
 			expect((await first.wait(context)).status).toBe("done");
 			expect(await blocked.wait(context)).toMatchObject({ status: "unanswered", reason: "input_too_large" });
@@ -134,6 +138,9 @@ it("settles an unstoreable queued input while preserving the answer and advancin
 			expect(
 				entries.items.filter((entry) => entry.kind === "pi.user").map((entry) => entry.model?.[0]?.content),
 			).toEqual(["last", "next", "first"]);
+			expect(entries.items.find((entry) => entry.model?.[0]?.content === "next")?.model?.[0]).toMatchObject({
+				origin,
+			});
 		});
 	});
 });

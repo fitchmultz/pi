@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { AuthEvent, AuthPrompt, MediaContent } from "@earendil-works/pi-ai";
+import type { AuthEvent, AuthPrompt, MediaContent, MessageOrigin } from "@earendil-works/pi-ai";
 import {
 	type AssistantMessage,
 	type ImageContent,
@@ -462,6 +462,26 @@ type EditorSubmission = {
 
 function rejectedPrompts(submissions: ReadonlySet<EditorSubmission>): CompactionQueuedMessage[] {
 	return [...submissions].flatMap(({ prompt, kind }) => (kind === "rejected" ? [prompt] : []));
+}
+
+const HUMAN_ORIGIN: MessageOrigin = { kind: "human" };
+const UNKNOWN_ORIGIN: MessageOrigin = { kind: "unknown" };
+
+function isHumanQueuedPrompt(prompt: QueuedPrompt): boolean {
+	return prompt.origin?.kind === "human";
+}
+
+function normalizeRestoredPendingInput(input: UserInput): QueuedPrompt {
+	if (typeof input === "string") return { text: input, origin: UNKNOWN_ORIGIN };
+	return input.origin ? input : { ...input, origin: UNKNOWN_ORIGIN };
+}
+
+function normalizeRestoredCompactionPrompt(prompt: CompactionQueuedMessage): CompactionQueuedMessage {
+	return prompt.origin ? prompt : { ...prompt, origin: UNKNOWN_ORIGIN };
+}
+
+function normalizeRestoredEditorPrompt(prompt: CompactionQueuedMessage): CompactionQueuedMessage {
+	return prompt.origin ? prompt : { ...prompt, origin: HUMAN_ORIGIN };
 }
 
 function isCompactionQueuedMessage(value: unknown): value is CompactionQueuedMessage {
@@ -950,6 +970,8 @@ export interface InteractiveModeOptions {
 	initialAttachments?: MediaContent[];
 	/** Additional messages to send after the initial message */
 	initialMessages?: string[];
+	/** Origin for startup initialMessage / initialMessages. Defaults to `{ kind: "unknown" }`. */
+	initialOrigin?: MessageOrigin;
 	/** Force verbose startup (overrides quietStartup setting) */
 	verbose?: boolean;
 	/** TUI layout mode. */
@@ -1200,12 +1222,13 @@ export class InteractiveMode {
 			tuiMode = data.tuiMode;
 		}
 		this.options = { ...options, tuiMode };
+		const startupOrigin = options.initialOrigin ?? UNKNOWN_ORIGIN;
 		if ((options.initialAttachments ?? options.initialImages)?.length) this.options.initialMessage ??= "";
 		if (this.options.initialMessage !== undefined) {
-			this.pendingUserInputs.push(this.options.initialMessage);
+			this.pendingUserInputs.push({ text: this.options.initialMessage, origin: startupOrigin });
 		}
 		if (options.initialMessages) {
-			this.pendingUserInputs.push(...options.initialMessages);
+			this.pendingUserInputs.push(...options.initialMessages.map((text) => ({ text, origin: startupOrigin })));
 		}
 		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
 		if (options.programResumeToken) {
@@ -1920,11 +1943,12 @@ export class InteractiveMode {
 		void this.maybeWarnAboutAnthropicSubscriptionAuth();
 		void this.maybeShowEmptySessionResumeHint();
 
+		const startupOrigin = this.options?.initialOrigin ?? UNKNOWN_ORIGIN;
 		// Process initial messages
 		if (!this.pendingUserInputs) {
 			this.pendingUserInputs = [
-				...(initialMessage !== undefined ? [initialMessage] : []),
-				...(initialMessages ?? []),
+				...(initialMessage !== undefined ? [{ text: initialMessage, origin: startupOrigin }] : []),
+				...(initialMessages ?? []).map((text) => ({ text, origin: startupOrigin })),
 			];
 		}
 		let pendingInitialMedia = initialAttachments ?? initialImages;
@@ -1938,7 +1962,7 @@ export class InteractiveMode {
 			const media = pendingInitialMedia;
 			pendingInitialMedia = undefined;
 			try {
-				await this.submitUserInput(message, media);
+				await this.submitUserInput(message, media, startupOrigin);
 			} catch (error: unknown) {
 				const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 				this.showError(errorMessage);
@@ -1962,10 +1986,18 @@ export class InteractiveMode {
 		}
 	}
 
-	private submitUserInput(input: UserInput, initialMedia?: MediaContent[]): Promise<void> {
+	private submitUserInput(
+		input: UserInput,
+		initialMedia?: MediaContent[],
+		defaultOrigin: MessageOrigin = UNKNOWN_ORIGIN,
+	): Promise<void> {
 		const text = typeof input === "string" ? input : input.text;
-		const media = typeof input === "string" ? initialMedia : (input.attachments ?? input.images);
-		return media ? this.session.prompt(text, promptAttachments(media)) : this.session.prompt(text);
+		const media = (typeof input === "string" ? undefined : (input.attachments ?? input.images)) ?? initialMedia;
+		const origin = (typeof input === "string" ? undefined : input.origin) ?? defaultOrigin;
+		return this.session.prompt(text, {
+			...(media ? promptAttachments(media) : {}),
+			origin,
+		});
 	}
 
 	private async checkForPackageUpdates(): Promise<string[]> {
@@ -2765,7 +2797,7 @@ export class InteractiveMode {
 			mode: "tui",
 			managedHost: this.options?.managedRestart?.host,
 			abortHandler: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true, scope: "user" });
+				this.restoreQueuedMessagesToEditor({ abort: true });
 			},
 			commandContextActions: {
 				waitForIdle: () => this.session.waitForIdle(),
@@ -2788,6 +2820,7 @@ export class InteractiveMode {
 					}
 				},
 				navigateTree: async (targetId, options) => {
+					const entry = this.sessionManager.getEntry(targetId);
 					const result = await this.session.navigateTree(targetId, {
 						summarize: options?.summarize,
 						customInstructions: options?.customInstructions,
@@ -2806,9 +2839,7 @@ export class InteractiveMode {
 					this.activeRetryErrorComponents = [];
 					this.renderInitialMessages();
 					this.showUnsavedRows();
-					if (result.editorText && !this.editor.getText().trim()) {
-						this.editor.setText(result.editorText);
-					}
+					this.restoreTreeEditorText(entry, result.editorText);
 					this.showStatus("Navigated to selected point");
 					void this.flushCompactionQueue({ willRetry: false });
 					return { cancelled: false };
@@ -2978,9 +3009,14 @@ export class InteractiveMode {
 				)
 					throw new Error("Invalid native TUI working-session buffers");
 				this.switchTuiMode(data.tuiMode);
-				this.pendingUserInputs = [...this.pendingUserInputs, ...data.pendingUserInputs];
-				this.compactionQueuedMessages = data.compactionQueuedMessages;
-				for (const prompt of rejectedEditorPrompts) this.editorSubmissions.add({ prompt, kind: "rejected" });
+				this.pendingUserInputs = [
+					...this.pendingUserInputs,
+					...data.pendingUserInputs.map(normalizeRestoredPendingInput),
+				];
+				this.compactionQueuedMessages = data.compactionQueuedMessages.map(normalizeRestoredCompactionPrompt);
+				for (const prompt of rejectedEditorPrompts) {
+					this.editorSubmissions.add({ prompt: normalizeRestoredEditorPrompt(prompt), kind: "rejected" });
+				}
 				this.draftAttachments = draftAttachments.length ? new Map(draftAttachments) : undefined;
 				this.editor.setText(data.draft);
 				this.editor.atomicMarkers = [...(this.draftAttachments?.keys() ?? [])];
@@ -3184,7 +3220,7 @@ export class InteractiveMode {
 			isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
 			signal: this.session.agent.signal,
 			abort: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true, scope: "user" });
+				this.restoreQueuedMessagesToEditor({ abort: true });
 			},
 			hasPendingMessages: () => this.session.hasPendingMessages,
 			shutdown: () => {
@@ -4192,7 +4228,10 @@ export class InteractiveMode {
 			return await session.workingSessionGate.run(async () => {
 				session.workingSessionGate.admitTurn(session.extensionRunner);
 				InteractiveMode.cancelEmptySessionResumeHint(this);
-				return this.dispatchBuiltinSlashCommand(text, "extension") ?? session.runPromptCommand(text);
+				return (
+					this.dispatchBuiltinSlashCommand(text, "extension") ??
+					session.runPromptCommand(text, { origin: { kind: "extension" } })
+				);
 			});
 		} catch {
 			return { kind: "rejected", detail: "Command unavailable in this session." };
@@ -4383,7 +4422,7 @@ export class InteractiveMode {
 
 			const prompt = this.takeDraft(text, markers);
 			if (this.session.isStreaming || this.session.isCompacting) {
-				await this.submitActiveEditorDraft({ ...prompt, mode: "steer" });
+				await this.submitActiveEditorDraft({ ...prompt, mode: "steer", origin: { kind: "human" } });
 				return;
 			}
 
@@ -4393,7 +4432,7 @@ export class InteractiveMode {
 
 			if (this.restoredInputPaused && this.compactionQueuedMessages.length) await this.flushCompactionQueue();
 			this.restoredInputPaused = false;
-			this.pendingUserInputs.push(prompt.attachments || prompt.images ? prompt : prompt.text);
+			this.pendingUserInputs.push({ ...prompt, origin: HUMAN_ORIGIN });
 			if (this.onInputCallback) this.onInputCallback(this.pendingUserInputs.shift()!);
 			this.editor.addToHistory?.(prompt.text);
 		});
@@ -6152,11 +6191,15 @@ export class InteractiveMode {
 			await this.editor.onSubmit?.(draft, markers);
 			return;
 		}
-		await this.submitActiveEditorDraft({ ...this.takeDraft(draft, markers), mode: "followUp" });
+		await this.submitActiveEditorDraft({
+			...this.takeDraft(draft, markers),
+			mode: "followUp",
+			origin: { kind: "human" },
+		});
 	}
 
 	private handleDequeue(): void {
-		const restored = this.restoreQueuedMessagesToEditor({ scope: "user" });
+		const restored = this.restoreQueuedMessagesToEditor();
 		if (restored === 0) {
 			this.showStatus("No queued prompts to restore");
 		} else {
@@ -6376,23 +6419,16 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	/**
-	 * Get all queued messages (read-only).
-	 * Combines session queue and compaction queue.
-	 */
-	private getAllQueuedMessages(): { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } {
+	/** Combine human prompts in the session and local compaction queues. */
+	private getQueuedEditorPrompts(): { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } {
 		const queues = this.session.getQueuedUserPrompts();
+		const steering = queues.steering.filter(isHumanQueuedPrompt);
+		const followUp = queues.followUp.filter(isHumanQueuedPrompt);
 		for (const prompt of this.compactionQueuedMessages) {
-			(prompt.mode === "steer" ? queues.steering : queues.followUp).push(prompt);
+			if (!isHumanQueuedPrompt(prompt)) continue;
+			(prompt.mode === "steer" ? steering : followUp).push(prompt);
 		}
-		return queues;
-	}
-
-	private clearAllQueues(scope?: "all" | "user"): { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } {
-		const queues = this.getAllQueuedMessages();
-		this.session.clearQueue(scope);
-		this.compactionQueuedMessages = [];
-		return queues;
+		return { steering, followUp };
 	}
 
 	private takeDraft(text: string, markers = this.editor.atomicMarkers): QueuedPrompt {
@@ -6408,8 +6444,8 @@ export class InteractiveMode {
 		this.pendingSummaryContainer.clear();
 		this.pendingMessagesContainer.clear();
 		for (const component of this.pendingBashComponents) this.pendingMessagesContainer.addChild(component);
-		const submitted = this.session.getSubmittedSteeringPrompts();
-		const { steering: steeringMessages, followUp: followUpMessages } = this.getAllQueuedMessages();
+		const submitted = this.session.getSubmittedSteeringPrompts().filter(isHumanQueuedPrompt);
+		const { steering: steeringMessages, followUp: followUpMessages } = this.getQueuedEditorPrompts();
 		const unsent = rejectedPrompts(this.editorSubmissions);
 		if (!submitted.length && !steeringMessages.length && !followUpMessages.length && !unsent.length) return;
 		populatePendingQueue(
@@ -6426,20 +6462,26 @@ export class InteractiveMode {
 		);
 	}
 
-	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; scope?: "all" | "user" }): number {
+	private restoreQueuedMessagesToEditor(options?: { abort?: boolean }): number {
 		if (options?.abort) this.options?.managedRestart?.interrupt();
-		const { steering, followUp } = this.clearAllQueues(options?.scope);
+		const { steering, followUp } = this.getQueuedEditorPrompts();
+		this.session.clearQueue("user");
+		this.compactionQueuedMessages = this.compactionQueuedMessages.filter((prompt) => !isHumanQueuedPrompt(prompt));
 		for (const submission of this.editorSubmissions) {
 			if (!options?.abort && submission.kind !== "rejected") continue;
 			const { prompt } = submission;
-			(prompt.mode === "steer" ? steering : followUp).push(prompt);
+			if (isHumanQueuedPrompt(prompt)) {
+				(prompt.mode === "steer" ? steering : followUp).push(prompt);
+			}
 			submission.kind = "recovered";
 			this.editorSubmissions.delete(submission);
 		}
 		const allQueued = [...steering, ...followUp];
 		if (allQueued.length) this.prependPromptsToEditor(allQueued);
 		this.updatePendingMessagesDisplay();
-		if (options?.abort) void this.session.abort((returned) => this.prependPromptsToEditor(returned));
+		if (options?.abort) {
+			void this.session.abort((returned) => this.prependPromptsToEditor(returned));
+		}
 		return allQueued.length;
 	}
 
@@ -6475,7 +6517,7 @@ export class InteractiveMode {
 	}
 
 	private async submitActiveEditorDraft(prompt: CompactionQueuedMessage): Promise<void> {
-		const { text, images, attachments, mode } = prompt;
+		const { text, images, attachments, mode, origin = { kind: "human" } } = prompt;
 		const session = this.session;
 		const editor = this.editor;
 		const command = this.isExtensionCommand(text);
@@ -6520,6 +6562,7 @@ export class InteractiveMode {
 		try {
 			await session.prompt(text, {
 				streamingBehavior: mode,
+				origin,
 				...promptAttachments(attachments ?? images),
 				preflightResult: (result) => {
 					if (submission.kind !== "pending") return;
@@ -6581,21 +6624,23 @@ export class InteractiveMode {
 			for (; next < queued.length; next++) {
 				const message = queued[next];
 				const media = message.attachments ?? message.images;
+				const origin = message.origin ?? { kind: "human" };
 				if (this.isExtensionCommand(message.text)) {
-					await this.session.prompt(message.text);
+					await this.session.prompt(message.text, { origin });
 				} else if (!options?.willRetry && !promptRun) {
 					const accepted = Promise.withResolvers<void>();
 					promptRun = this.session.prompt(message.text, {
 						streamingBehavior: message.mode,
+						origin,
 						...promptAttachments(media),
 						preflightResult: () => accepted.resolve(),
 					});
 					// Wait for handoff, not for the full run, before queueing the rest.
 					await Promise.race([accepted.promise, promptRun]);
 				} else if (message.mode === "followUp") {
-					await this.session.followUp(message.text, media);
+					await this.session.followUp(message.text, media, { origin });
 				} else {
-					await this.session.steer(message.text, media);
+					await this.session.steer(message.text, media, { origin });
 				}
 			}
 			this.updatePendingMessagesDisplay();
@@ -7405,6 +7450,18 @@ export class InteractiveMode {
 		}
 	}
 
+	private restoreTreeEditorText(entry: SessionEntry | undefined, text: string | undefined): void {
+		if (
+			entry?.type === "message" &&
+			entry.message.role === "user" &&
+			entry.message.origin?.kind === "human" &&
+			text &&
+			!this.editor.getText().trim()
+		) {
+			this.editor.setText(text);
+		}
+	}
+
 	private showTreeSelector(initialSelectedId?: string): void {
 		const tree = this.sessionManager.getTree({ images: "defer" });
 		const realLeafId = this.sessionManager.getLeafId();
@@ -7521,9 +7578,7 @@ export class InteractiveMode {
 						this.activeRetryErrorComponents = [];
 						this.renderInitialMessages();
 						this.showUnsavedRows();
-						if (result.editorText && !this.editor.getText().trim()) {
-							this.editor.setText(result.editorText);
-						}
+						this.restoreTreeEditorText(entry, result.editorText);
 						this.showStatus("Navigated to selected point");
 						void this.flushCompactionQueue({ willRetry: false });
 					} catch (error) {

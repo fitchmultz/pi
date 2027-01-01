@@ -398,12 +398,17 @@ describe("AgentSession virtual models", () => {
 		async ({ mode, earlier }) => {
 			const before = "steering before routing";
 			const late = "report during routed compaction";
+			const modelReport = "[extension] report during routed compaction [/extension]";
 			let pending: string[] | undefined;
 			const route: Route = (request, ctx) =>
 				request.previous?.model.id === "large"
 					? { model: ctx.modelRegistry.find("faux", "small")!, thinkingLevel: "off" }
 					: defaultRoute(request, ctx);
 			const { harness, requests } = await createRoutedHarness(route, {
+				models: [
+					{ id: "small", contextWindow: 12_000 },
+					{ id: "large", contextWindow: 50_000, maxTokens: 4000, reasoning: true },
+				],
 				settings: { compaction: { keepRecentTokens: 1, reserveTokens: 0 } },
 				extensionFactories: [
 					(pi) => {
@@ -439,13 +444,13 @@ describe("AgentSession virtual models", () => {
 				record,
 			]);
 
-			await harness.session.prompt("x".repeat(8000));
+			await harness.session.prompt("x".repeat(64_000));
 
 			const oneAtATime = mode === "one-at-a-time";
 			expect(harness.eventsOfType("compaction_end")).toHaveLength(1);
 			expect(pending).toEqual(oneAtATime ? [] : [late]);
-			expect(inputs.map((texts) => texts.filter((text) => text === before || text === late))).toEqual(
-				oneAtATime ? [[before], [before, late]] : [earlier ? [before, late] : [late]],
+			expect(inputs.map((texts) => texts.filter((text) => text === before || text === modelReport))).toEqual(
+				oneAtATime ? [[before], [before, modelReport]] : [earlier ? [before, modelReport] : [modelReport]],
 			);
 			expect(requests).toHaveLength(oneAtATime ? 3 : 2);
 			expect(models).toEqual(oneAtATime ? ["small", "small"] : ["small"]);
@@ -616,10 +621,11 @@ describe("AgentSession virtual models", () => {
 			await harness.session.prompt("new request");
 
 			expect(requests).toHaveLength(1);
+			const report = "[extension] ready report [/extension]";
 			expect(requests[0]?.slice(source === "input hook" ? -3 : -4)).toEqual(
 				source === "input hook"
-					? ["new request", "late correction", "ready report"]
-					: ["new request", "selected correction", "late correction", "ready report"],
+					? ["new request", "[extension] late correction [/extension]", report]
+					: ["new request", "selected correction", "late correction", report],
 			);
 			expect(admission).toHaveLength(1);
 			if (source === "message_start") {

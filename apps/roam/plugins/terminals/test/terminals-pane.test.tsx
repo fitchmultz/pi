@@ -116,7 +116,7 @@ function withoutGhostty(t: TestContext): void {
 
 it("batches typing and paste behind a held input acknowledgement without blocking resize or replaying after close", async (t) => {
 	const native = window.WebSocket;
-	const held: (() => void)[] = [];
+	const held: { socket: WebSocket; release: () => void }[] = [];
 	const input: string[] = [];
 	let sizes = 0;
 	window.WebSocket = class extends native {
@@ -127,7 +127,7 @@ it("batches typing and paste behind a held input acknowledgement without blockin
 				if (event.data.startsWith('{"type":"size",')) sizes++;
 				if (event.data !== '{"type":"inputAck"}') return;
 				event.stopImmediatePropagation();
-				held.push(() => this.onmessage?.call(this, event));
+				held.push({ socket: this, release: () => this.onmessage?.call(this, event) });
 			});
 		}
 
@@ -142,8 +142,9 @@ it("batches typing and paste behind a held input acknowledgement without blockin
 		window.WebSocket = native;
 	});
 	const { page, session, t1, draw } = await openedPane("use", DESKTOP);
+	const terminal = `[data-terminal="${t1}"]`;
 	draw();
-	await present('[data-terminal][data-terminal-state="connected"]');
+	await present(`${terminal}[data-terminal-state="connected"]`);
 	const field = await present("[data-terminal-input]");
 	field.focus();
 	await page.user.keyboard("p");
@@ -160,18 +161,26 @@ it("batches typing and paste behind a held input acknowledgement without blockin
 	await waitFor(() => assert.ok(sizes > sizeBefore));
 	assert.deepEqual(input, ["p"]);
 
-	held.shift()?.();
+	held.shift()!.release();
 	await waitFor(() =>
 		assert.ok(document.querySelector("[data-terminal-screen]")?.textContent?.includes("PI-INPUT-DRAIN")),
 	);
-	assert.deepEqual(input, ["p", "rintf '%s%s\\n' 'PI-' 'INPUT-DRAIN'\r"]);
+	const sent = ["p", "rintf '%s%s\\n' 'PI-' 'INPUT-DRAIN'\r"];
+	assert.deepEqual(input, sent);
 	await waitFor(() => assert.equal(held.length, 1));
 
+	field.focus();
 	await page.user.keyboard("never");
+	assert.deepEqual(input, sent);
+	const pending = held.shift()!;
 	await closeTerminal(session, t1);
-	await present('[data-terminal][data-terminal-state="ended"]');
-	held.shift()?.();
-	assert.equal(input.length, 2);
+	// Kill removes the terminal; only a program that exits on its own leaves an ended row.
+	await page.screen.findByText("This terminal no longer exists.");
+	assert.ok(item(t1) === null, `Killed terminal ${t1} is still listed`);
+	assert.ok(absent(terminal));
+	await waitFor(() => assert.equal(pending.socket.readyState, native.CLOSED));
+	pending.release();
+	assert.deepEqual(input, sent);
 });
 
 describe("the Terminals pane's renders", () => {

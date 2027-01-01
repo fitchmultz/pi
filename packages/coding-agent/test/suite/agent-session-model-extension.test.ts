@@ -554,7 +554,9 @@ describe("AgentSession model and extension characterization", () => {
 					(message) =>
 						message.role === "user" &&
 						typeof message.content !== "string" &&
-						message.content.some((part) => part.type === "text" && part.text === "injected"),
+						message.content.some(
+							(part) => part.type === "text" && part.text === "[extension] injected [/extension]",
+						),
 				);
 				return fauxAssistantMessage("done");
 			},

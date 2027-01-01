@@ -28,7 +28,7 @@ Agent to agent tools thing in effect and either
    the agent network and the inbox.
 
 Each message S starts with gives T one `send` back to S (a reply): no `answer`, no `stop`, nothing more. A reply needs
-both sessions live, nothing else. A message waits for T's run to end (`followUp`) unless it asks to steer; it carries
+both sessions live, nothing else. A message steers T's run by default, or waits for it to end with `steer: false`; it carries
 S's sender block (`<sender kind="agent" session="…">`). A Stop stops whatever runs in T when it lands, and withdraws
 the other sessions' agents' messages queued there.
 
@@ -51,8 +51,7 @@ The tools, behind code mode, are the main agent's only (subagents never get them
 
 ```ts
 await tools.pi__agent_to_agent__messages__list({});                        // { sessions: [{ may, session, name }], next? }
-await tools.pi__agent_to_agent__messages__send({ session, message });      // { as: "message" | "reply" }; steer: true
-                                                                           // goes into the run under way
+await tools.pi__agent_to_agent__messages__send({ session, message });      // { as: "message" | "reply" }; steers the run under way
 await tools.pi__agent_to_agent__messages__answer({ session, entries: 5 }); // { state, answers: [{ text, at, author }] }
 await tools.pi__agent_to_agent__messages__stop({ session });               // { stopped }
 await tools.pi__agent_to_agent__messages__inbox({ session });              // Read: { inbox, set, private }

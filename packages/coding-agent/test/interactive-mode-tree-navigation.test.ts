@@ -26,7 +26,7 @@ function createTreeUI() {
 				ui.session.isStreaming = false;
 			}),
 			abortBranchSummary: vi.fn(),
-			navigateTree: vi.fn(async () => {
+			navigateTree: vi.fn(async (): Promise<{ cancelled: boolean; editorText?: string }> => {
 				if (ui.session.isCompacting) throw new Error(busyMessage);
 				return { cancelled: false };
 			}),
@@ -49,6 +49,7 @@ function createTreeUI() {
 		showStatusIndicator: vi.fn((indicator: StatusIndicator) => indicator.dispose()),
 		clearStatusIndicator: vi.fn(),
 		restoreQueuedMessagesToEditor: vi.fn(),
+		restoreTreeEditorText: Reflect.get(InteractiveMode.prototype, "restoreTreeEditorText"),
 		renderInitialMessages: vi.fn(),
 		showUnsavedRows: vi.fn(),
 		showStatus: vi.fn(),
@@ -145,13 +146,13 @@ describe("InteractiveMode tree navigation availability", () => {
 		expect(ui.showError).not.toHaveBeenCalled();
 	});
 
-	it("still aborts an active response before navigating", async () => {
+	it.each([false, true])("recovers only human input before navigation (cancelled: %s, #1040)", async (cancelled) => {
 		const { ui, select } = createTreeUI();
 		ui.session.isStreaming = true;
 		ui.session.navigateTree.mockImplementation(async () => {
 			expect(ui.session.isStreaming).toBe(false);
-			expect(ui.restoreQueuedMessagesToEditor).toHaveBeenCalledOnce();
-			return { cancelled: false };
+			expect(ui.restoreQueuedMessagesToEditor).toHaveBeenCalledExactlyOnceWith();
+			return { cancelled };
 		});
 
 		await select();
@@ -160,6 +161,30 @@ describe("InteractiveMode tree navigation availability", () => {
 		expect(ui.session.navigateTree).toHaveBeenCalledOnce();
 		expect(ui.showError).not.toHaveBeenCalled();
 	});
+
+	it.each(["human", "parent", "custom", "draft"] as const)(
+		"only restores human history into an empty editor (case: %s, #1040)",
+		async (kind) => {
+			const { ui, select } = createTreeUI();
+			const text = "Selected history";
+			const entryId =
+				kind === "custom"
+					? ui.sessionManager.appendCustomMessageEntry("report", text, true, undefined, { kind: "agent" })
+					: ui.sessionManager.appendMessage({
+							...userMsg(text),
+							origin: { kind: kind === "parent" ? "parent" : "human" },
+						});
+			if (kind === "draft") {
+				ui.editor.getText = () => "An explicit draft";
+			}
+			ui.session.navigateTree.mockResolvedValue({ cancelled: false, editorText: text });
+
+			await select(entryId);
+
+			expect(ui.showError).not.toHaveBeenCalled();
+			expect(ui.editor.setText.mock.calls).toEqual(kind === "human" ? [[text]] : []);
+		},
+	);
 
 	it("rechecks availability after the response abort settles", async () => {
 		const { ui, onEscape, select } = createTreeUI();

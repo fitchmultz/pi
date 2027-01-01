@@ -289,6 +289,7 @@ export class Transaction implements Tx {
 	#context: Context;
 	readonly #scope: TransactionScope;
 	readonly #pendingOperations = new Set<Promise<unknown>>();
+	#submissionProjectionFailure: { readonly error: unknown } | undefined;
 	#sealed = false;
 	#hasTableWrite = false;
 
@@ -990,6 +991,16 @@ export class Transaction implements Tx {
 		entry.target = { kind: "retire-only", record };
 	}
 
+	/** A failed projection invalidates this commit even if the owner catches the admission error. */
+	requireSubmissionProjection(projection: Promise<void>): Promise<void> {
+		return this.#track(
+			projection.catch((error: unknown) => {
+				this.#submissionProjectionFailure ??= { error };
+				throw error;
+			}),
+		);
+	}
+
 	// ─── Settlement ─────────────────────────────────────────────────────────
 
 	/** Seal after callback failure: abort every change and observe every pending operation. */
@@ -1013,6 +1024,7 @@ export class Transaction implements Tx {
 			throw new Error("Session commit callback settled before its pending Tx operations");
 		}
 		try {
+			if (this.#submissionProjectionFailure !== undefined) throw this.#submissionProjectionFailure.error;
 			// Synchronously prepare every open change; this revokes every draft.
 			for (const document of this.#documents) {
 				if (document.change !== undefined) document.prepared = document.change.prepare();

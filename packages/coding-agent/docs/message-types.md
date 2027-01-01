@@ -179,12 +179,24 @@ interface SystemMessage {
 
 The leading system message declares the initial prompt and tools. Later system messages can append instructions, replace or remove named prompt sections, and add or remove tools. `sectionAdditions` lists the UTF-16 start offsets of inserted bullet lines within each replacement section. Replay the full `sections` in order to recover the current state. Only the leading message can carry a [provider summary block](compaction.md#provider-summary-block).
 
+### MessageOrigin
+
+```typescript
+interface MessageOrigin {
+  kind: "human" | "parent" | "agent" | "job" | "automation" | "extension" | "pi" | "client" | "unknown";
+  name?: string;
+}
+```
+
+Optional sender attribution recorded at ingress independently of message role, content, and queue. Saved messages and UI display keep the original body unchanged. Before model requests, Pi projects nonhuman origins onto a model-only copy with a compact wrapper such as `[agent:reviewer] ... [/agent]`, leaving genuine direct human input unprefixed (and disambiguating human text that itself looks like a complete nonhuman wrapper with `[human] ... [/human]`). Standalone wrapper text inside a message body never grants or overrides sender authority.
+
 ### UserMessage
 
 ```typescript
 interface UserMessage {
   role: "user";
   content: string | InputContent[];
+  origin?: MessageOrigin;
   timestamp: number;
 }
 ```
@@ -345,6 +357,7 @@ interface CustomMessage<T = unknown> {
   content: string | InputContent[];
   display: boolean;
   details?: T;
+  origin?: MessageOrigin;
   timestamp: number;
 }
 ```

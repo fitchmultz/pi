@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { isDocumentAttachment, isVideoContent, type Message } from "@earendil-works/pi-ai";
+import { isMessageOrigin } from "@earendil-works/pi-ai/utils/message-origin";
 import { isMediaContent } from "./prompt-attachments.ts";
 import { assertValidSessionId } from "./session-manager.ts";
 import { getToolListError, isToolModifier } from "./tool-modifiers.ts";
@@ -61,6 +62,12 @@ function optionalFields(value: JsonRecord, path: string, type: FieldType, ...key
 		if (value[key] !== undefined && typeof value[key] !== type) {
 			fail(`${path}.${key}`);
 		}
+	}
+}
+
+function optionalOrigin(value: unknown, path: string): void {
+	if (value !== undefined && !isMessageOrigin(value)) {
+		fail(path);
 	}
 }
 
@@ -140,7 +147,10 @@ function content(value: unknown, path: string): void {
 // Keyed by every role this build declares, pi-ai's and Pi's own: a role added to either fails the build until it
 // has a check here.
 const messageRoles: Record<AgentMessage["role"], Check> = {
-	user: (value, path) => content(value.content, `${path}.content`),
+	user: (value, path) => {
+		content(value.content, `${path}.content`);
+		optionalOrigin(value.origin, `${path}.origin`);
+	},
 	system: (value, path) => content(value.content, `${path}.content`),
 	assistant: (value, path) => {
 		assertList(value.content, `${path}.content`, block);
@@ -158,6 +168,7 @@ const messageRoles: Record<AgentMessage["role"], Check> = {
 		fields(value, path, "string", "customType");
 		fields(value, path, "boolean", "display");
 		content(value.content, `${path}.content`);
+		optionalOrigin(value.origin, `${path}.origin`);
 	},
 	bashExecution: (value, path) => {
 		fields(value, path, "string", "command", "output");
@@ -323,6 +334,7 @@ const entryChecks = new Map<string, EntryCheck>([
 			fields(entry, at, "string", "customType");
 			fields(entry, at, "boolean", "display");
 			content(entry.content, `${at}.content`);
+			optionalOrigin(entry.origin, `${at}.origin`);
 		},
 	],
 	["context_edit", validateContextEditEntry],
@@ -444,6 +456,7 @@ function validateCompactionUserInput(value: JsonRecord, path: string): void {
 	if (source !== undefined && source !== "interactive" && source !== "rpc" && source !== "extension") {
 		fail(`${at}.source`);
 	}
+	optionalOrigin(options.origin, `${at}.origin`);
 	optionalFields(options, at, "boolean", "expandPromptTemplates");
 	const command = options.command;
 	if (command !== undefined) {
@@ -534,6 +547,7 @@ function validateBoundaryAndSource(value: JsonRecord): void {
 	) {
 		fail("restartMessageSource");
 	}
+	optionalOrigin(value.restartMessageOrigin, "restartMessageOrigin");
 }
 
 function validateSessionMetadata(value: JsonRecord): void {

@@ -550,8 +550,17 @@ describe("codemode background runs", () => {
 		expect(usageEntries(harness)).toHaveLength(0);
 		expect(storeEntries(harness)).toHaveLength(0);
 
+		harness.setResponses([
+			(context) => {
+				const text = getMessageText(context.messages.at(-1));
+				expect(text).toMatch(/^\[job\]\nBackground run /);
+				expect(text).toMatch(/script output\n\[\/job\]$/);
+				return fauxAssistantMessage("after completion");
+			},
+		]);
 		gate.release();
 		const completion = await waitForCompletion(harness);
+		expect(completion.origin).toEqual({ kind: "job" });
 		expect(completion.details?.runId).toBe(receipt.toolCallId);
 		expect(completion.details?.isError).toBe(false);
 		expect(completion.content[0]).toEqual({

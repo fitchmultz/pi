@@ -1,6 +1,7 @@
 import { closeSync, openSync, readSync } from "node:fs";
 import { crc32 } from "node:zlib";
 import type { AssistantMessage, JsonObject, JsonValue, SystemMessage, ToolResultMessage } from "@earendil-works/pi-ai";
+import { isMessageOrigin, type MessageOrigin } from "@earendil-works/pi-ai/utils/message-origin";
 import { hasDeferredJournalImages } from "./journal-images.ts";
 import { isJournalRecord } from "./journal-record.ts";
 import { instructionChange } from "./scoped-instruction-entries.ts";
@@ -141,11 +142,32 @@ function isCompaction(entry: FileEntry | null | undefined): entry is CompactionE
 	return entry?.type === "compaction";
 }
 
+function originEnvelope(entry: {
+	type: string;
+	origin?: MessageOrigin;
+	message?: { role: string; origin?: MessageOrigin } | null;
+}): { origin?: MessageOrigin } | undefined {
+	if (entry.type === "custom_message") {
+		return entry;
+	}
+	if (entry.type === "message" && entry.message?.role === "user") {
+		return entry.message;
+	}
+	return undefined;
+}
+
 /** Hydrate parsed records in file order, without exposing storage-only fields. */
 export class JournalEntryDecoder {
 	private readonly sources = new Map<string, SystemMessage>();
 
 	hydrate<T extends FileEntry>(entry: T): T {
+		const envelope = originEnvelope(entry);
+		if (envelope !== undefined) {
+			const origin: unknown = envelope.origin;
+			if (origin !== undefined && !isMessageOrigin(origin)) {
+				envelope.origin = { kind: "unknown" };
+			}
+		}
 		if (isCompaction(entry)) {
 			const stored: StoredCompaction = entry;
 			const { systemMessageRef, systemMessageTimestamp } = stored;

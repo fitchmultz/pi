@@ -183,8 +183,9 @@ function parseJournalEntry(line: string): {
 	customType?: string;
 	content?: string;
 	display?: boolean;
+	origin?: unknown;
 	data?: Record<string, unknown>;
-	message?: { role?: string };
+	message?: { role?: string; origin?: unknown };
 } {
 	const record = parseJsonObject(line);
 	let data: Record<string, unknown> | undefined;
@@ -194,18 +195,19 @@ function parseJournalEntry(line: string): {
 		}
 		data = record.data;
 	}
-	let message: { role?: string } | undefined;
+	let message: { role?: string; origin?: unknown } | undefined;
 	if (record.message !== undefined) {
 		if (!isRecord(record.message)) {
 			throw new Error("Expected journal entry message object");
 		}
-		message = { role: optionalString(record.message, "role") };
+		message = { role: optionalString(record.message, "role"), origin: record.message.origin };
 	}
 	return {
 		type: optionalString(record, "type"),
 		customType: optionalString(record, "customType"),
 		content: optionalString(record, "content"),
 		display: optionalBoolean(record, "display"),
+		origin: record.origin,
 		data,
 		message,
 	};
@@ -326,7 +328,7 @@ function createFixture() {
 import { appendFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { contentText, fauxProvider, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
 export default function(pi) {
  ${nested ? `appendFileSync(${JSON.stringify(log)}, JSON.stringify({event:'factory-child', pid:process.pid, version:${JSON.stringify(version)}, environment:JSON.parse(execFileSync(process.execPath,[${JSON.stringify(nested.probe)}],{encoding:'utf8'}))}) + '\\n');` : ""}
@@ -341,9 +343,9 @@ export default function(pi) {
   pi.appendEntry('admitted-work',{completed:true});
   record('admitted-complete',ctx);
  } });
- pi.registerCommand('request-restart', { handler:async (_args,ctx) => {
+ pi.registerCommand('request-restart', { handler:async (args,ctx) => {
   ctx.ui.setEditorText('local draft');
-  record('request',ctx,{command:await ctx.ui.runSlashCommand('/restart'),text:ctx.ui.getEditorText()});
+  record('request',ctx,{command:await ctx.ui.runSlashCommand(args ? '/restart ' + args : '/restart'),text:ctx.ui.getEditorText()});
  } });
  pi.on('session_start', (start,ctx) => {
   ${nested ? `writeFileSync(${JSON.stringify(nested.exitPath)},'primary-owned-sentinel',{mode:0o600});` : ""}
@@ -387,7 +389,11 @@ export default function(pi) {
   queueSettledFollowup = ${settledFollowup === true} && text === 'Trigger settled followup';
   const resumed = text.startsWith('[Restart continuation]');
   record('prompt',ctx,{text,messageType:event.messageType});
-  faux.setResponses(resumed ? [fauxAssistantMessage('Continuation handled')] : [
+  faux.setResponses(resumed ? [(context) => {
+   const input = context.messages.findLast(message => message.role === 'user');
+   record('continuation-request',ctx,{text:input && contentText(input.content)});
+   return fauxAssistantMessage('Continuation handled');
+  }] : [
    fauxAssistantMessage([fauxToolCall('completed_work',{}), ${restartCommand !== undefined || nested !== undefined ? `fauxToolCall('bash',{command:${JSON.stringify(restartCommand ?? nested?.command)}})` : "fauxToolCall('completed_work',{})"}],{stopReason:'toolUse'}),
    fauxAssistantMessage('Seed completed')
   ]);

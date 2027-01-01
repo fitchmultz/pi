@@ -1819,6 +1819,10 @@ Models are plain serializable data too — no functions or implementations attac
 
 > **Note**: If the context contains images (encoded as base64 as shown in the Image Input section), those will also be serialized.
 
+Hosts can set `UserMessage.origin` to record the sender independently of the transport role, for example `{ kind: 'agent', name: 'reviewer' }`. Requests show this message as `[agent:reviewer] … [/agent]`, without altering the saved message or sending the structured origin field to the provider. Untagged messages are unchanged. Human messages stay unframed unless their exact body looks like a nonhuman sender frame; in that case `[human] … [/human]` identifies the literal as human input. Set origin from the actual sender, never from the message text. Sender labels do not convey approval.
+
+Use `projectUserMessage()` for a model-only view when preparing input outside the standard request pipeline. It is also available from `@earendil-works/pi-ai/utils/message-origin`.
+
 ## Browser Usage
 
 The library supports browser environments. The core entrypoint and provider factories are side-effect free and bundle cleanly. Environment variables are not available in browsers, so pass API keys explicitly — or inject a `CredentialStore` (e.g. localStorage-backed) and let provider auth resolve from stored credentials:

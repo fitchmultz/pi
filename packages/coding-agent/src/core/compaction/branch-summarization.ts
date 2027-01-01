@@ -10,12 +10,7 @@ import type { RetryCallbacks, RetryPolicy } from "@earendil-works/pi-ai";
 import { contentText } from "@earendil-works/pi-ai";
 import type { Model, Usage } from "@earendil-works/pi-ai/compat";
 import { materializeJournalEntries, verifyJournalEntriesIntegrity } from "../journal-images.ts";
-import {
-	convertToLlm,
-	createBranchSummaryMessage,
-	createCompactionSummaryMessage,
-	createCustomMessage,
-} from "../messages.ts";
+import { convertToLlm, createBranchSummaryMessage, createCompactionSummaryMessage } from "../messages.ts";
 import {
 	type ContextEditEntry,
 	projectContextEntry,
@@ -174,8 +169,7 @@ function getMessageFromEntry(entry: SessionEntry, edit?: ContextEditEntry): Agen
 			return edit ? projectContextEntry(entry, edit)[0] : entry.message;
 
 		case "custom_message":
-			if (edit) return projectContextEntry(entry, edit)[0];
-			return createCustomMessage(entry.customType, entry.content, entry.display, entry.details, entry.timestamp);
+			return projectContextEntry(entry, edit)[0];
 
 		case "branch_summary":
 			return createBranchSummaryMessage(entry.summary, entry.fromId, entry.timestamp);

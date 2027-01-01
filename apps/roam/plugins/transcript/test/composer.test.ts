@@ -11,7 +11,7 @@
 // opening the picker, or the choice no longer offered) is said above the field, Choose model focusing the list's search
 // on a desktop and on a phone taking the keyboard down and leaving the search unfocused; the reader's own queued
 // messages taken back (Cancel drops one, Edit puts one back in the composer, the rest of the queue runs, its
-// follow-ups joined in one turn; queued after the keyboard went down, as Send's menu takes the focus); no composer for a reader without Send (Kim, a guest: Read
+// follow-ups run one at a time; queued after the keyboard went down, as Send's menu takes the focus); no composer for a reader without Send (Kim, a guest: Read
 // only); Leo, given Send alone, writes and reads; `/compact` sent by a holder of Configure compacts the context, the
 // transcript's marker saying so while it runs and once done. What the composer decides without a browser's keys, input method,
 // focus or real run (the sends and the menu, the refusals' order, Stop and Escape's rule, mentions, Quote,
@@ -609,11 +609,13 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 						true,
 						"Edit gives the field the focus",
 					);
-					// The run answers; the queue left runs: "keep me" and Leo's, placed together after the run's answer (queued
-					// follow-ups join one turn, `followUpMode: "all"`), so one answer more answers both, nothing else.
-					for (let i = 0; i < 2; i++) await probe((writer) => writer.letAnswer(context));
-					await b.wait(`(${answered("keep me")}) && (${answered("Leo's")})`);
-					await b.wait(`document.querySelectorAll('[data-transcript-answer="final"]').length === 2`);
+					await probe((writer) => writer.letAnswer(context));
+					await b.wait(answered("keep me"));
+					assert.equal(await b.evaluate(`${queuedRow("Leo's")} !== undefined`), true);
+					await probe((writer) => writer.letAnswer(context));
+					await b.wait(answered("Leo's"));
+					await probe((writer) => writer.letAnswer(context));
+					await b.wait(`document.querySelectorAll('[data-transcript-answer="final"]').length === 3`);
 					assert.equal(await runGoesOn(w.world, running), false);
 					// The queue's rows follow the live tail a frame after the committed entries.
 					await b.wait(`document.querySelector("[data-transcript-user][data-pending]") === null`);
@@ -623,8 +625,8 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 					);
 					assert.deepEqual(
 						rows,
-						["run until released", "(answer)", "keep me", "Leo's", "(answer)"],
-						"the taken back ones never ran; the two left joined one turn",
+						["run until released", "(answer)", "keep me", "(answer)", "Leo's", "(answer)"],
+						"the taken back ones never ran; the two left ran in order, one at a time",
 					);
 				},
 			);

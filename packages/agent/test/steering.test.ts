@@ -300,13 +300,14 @@ describe("Agent steering on the Responses transport", () => {
 	);
 
 	it("immediately offers an updated batch when a correction arrives before rejection", async () => {
-		agent.steeringMode = "all";
+		const first: UserMessage = { ...user("first"), origin: { kind: "agent", name: "reviewer" } };
+		const second: UserMessage = { ...user("second"), origin: { kind: "human" } };
 		agent.streamFunction = (requestModel, context, options) => {
-			agent.steer(user("first"));
+			agent.steer(first);
 			return streamSimple(requestModel, context, options);
 		};
 		sockets.onSend((socket) => {
-			agent.steer(user("second"));
+			agent.steer(second);
 			socket.emitMessage({ type: "response.steer.failed", steer, error: { code: "successor_creation_failed" } });
 		});
 		sockets.onSend((socket) => {
@@ -319,11 +320,13 @@ describe("Agent steering on the Responses transport", () => {
 		});
 		const run = agent.prompt("start");
 		await vi.waitFor(() =>
-			expect(sockets.sent[2]?.payload.input).toEqual(
-				["first", "second"].map((text) => ({ role: "user", content: [{ type: "input_text", text }] })),
-			),
+			expect(sockets.sent[2]?.payload.input).toEqual([
+				{ role: "user", content: [{ type: "input_text", text: "[agent:reviewer] first [/agent]" }] },
+				{ role: "user", content: [{ type: "input_text", text: "second" }] },
+			]),
 		);
 		await run;
+		expect(agent.state.messages.filter((message) => message.role === "user").slice(1)).toEqual([first, second]);
 	});
 
 	it("restores every unjournaled correction in order if a parent message_end listener fails", async () => {
@@ -595,7 +598,7 @@ it("leaves non-user steering queued ahead of ordinary delivery", async () => {
 	expect(agent.state.messages[0]).toMatchObject({ content: [{ type: "text", text: "start" }] });
 	expect(agent.submittedSteering).toEqual([]);
 	expect(agent.getQueuedMessages().steering.at(-1)).toBe(expectedLast);
-	expect(agent.peekQueuedMessages()).toEqual([custom]);
+	expect(agent.peekQueuedMessages()).toEqual([custom, expectedLast]);
 });
 
 it("advances the steering revision before synchronous abort listeners run", async () => {

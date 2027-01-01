@@ -194,7 +194,13 @@ describe("InteractiveMode pending user bash output", () => {
 			compactionQueuedMessages: [],
 			session: {
 				getSubmittedSteeringPrompts: () => [],
-				getQueuedUserPrompts: () => ({ steering: [{ text: "steer" }], followUp: [] }),
+				getQueuedUserPrompts: () => ({
+					steering: [
+						{ text: "steer", origin: { kind: "human" } },
+						{ text: "parent update", origin: { kind: "parent" } },
+					],
+					followUp: [],
+				}),
 			},
 			footer: { invalidate: vi.fn() },
 			programStatus: { handleEvent: vi.fn() },
@@ -206,7 +212,7 @@ describe("InteractiveMode pending user bash output", () => {
 		for (const name of [
 			"setToolsExpanded",
 			"updatePendingMessagesDisplay",
-			"getAllQueuedMessages",
+			"getQueuedEditorPrompts",
 			"flushPendingBashComponents",
 			"handleEvent",
 		]) {
@@ -249,7 +255,9 @@ describe("InteractiveMode pending user bash output", () => {
 		fakeThis.setToolsExpanded(true);
 
 		expect(fakeThis.pendingMessagesContainer.children).toContain(component);
-		expect(renderAll(fakeThis.pendingMessagesContainer)).toContain("Steering: steer");
+		const pending = renderAll(fakeThis.pendingMessagesContainer);
+		expect(pending).toContain("Steering: steer");
+		expect(pending).not.toContain("parent update");
 		expect(component.setExpanded).toHaveBeenCalledWith(true);
 	});
 

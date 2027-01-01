@@ -141,6 +141,7 @@ function instructionMessage(path: string, content?: string): CustomMessage<strin
 	return {
 		role: "custom",
 		customType: INSTRUCTIONS,
+		origin: { kind: "pi", name: "instructions" },
 		content: content === undefined ? removalContent(path) : `${instructionHeader(path)}${content}`,
 		details: path,
 		display: false,
@@ -156,6 +157,7 @@ function compactBindingMessage(
 	return {
 		role: "custom",
 		customType: INSTRUCTIONS,
+		origin: { kind: "pi", name: "instructions" },
 		content: `Repository instructions for ${JSON.stringify(dirname(path))} match ${JSON.stringify(dirname(matchedPath))} already in context and apply identically.`,
 		details: { path, contentHash, matchedPath },
 		display: false,

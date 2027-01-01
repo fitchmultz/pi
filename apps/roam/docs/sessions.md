@@ -215,6 +215,7 @@ own message and Stop go through `AgentConversation`, as the person):
 
 - `send({ conversation?, text, author, entry?, requestId, whenBusy? })` puts an input in front of the agent (a
   widget's send, a webhook's news): `SessionHarness.submit`, waiting for the harness, the sender block from `author`.
+  While the agent works, it steers by default. Pass `whenBusy: "followUp"` to wait for the current run to end.
 - `answer({ conversation?, entries? })` reads the final answers among the conversation's newest `entries` entries (1 by
   default, at most 100; an entry is an input, an assistant message, a tool result or a system entry), oldest first,
   with whether it works, in one commit: never starting anything.

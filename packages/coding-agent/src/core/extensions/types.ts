@@ -27,6 +27,7 @@ import type {
 	InputContent,
 	JsonValue,
 	Message,
+	MessageOrigin,
 	Model,
 	NestedToolCalls,
 	OAuthCredentials,
@@ -535,6 +536,9 @@ export interface ExtensionToolContext extends ExtensionContext {
  * Includes session control methods only safe in user-initiated commands.
  */
 export interface ExtensionCommandContext extends ExtensionContext {
+	/** Author of a submitted slash command. Absent for commands invoked without an input message. */
+	inputOrigin?: MessageOrigin;
+
 	/** Report an explicit outcome to runSlashCommand. Without one, the caller only knows the command was handled. */
 	reportCommandResult?(result: SlashCommandResult): void;
 
@@ -583,14 +587,11 @@ export interface ExtensionCommandContext extends ExtensionContext {
  */
 export interface ReplacedSessionContext extends ExtensionCommandContext {
 	sendMessage<T = unknown>(
-		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
+		message: CustomMessageInput<T>,
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 	): Promise<void>;
 
-	sendUserMessage(
-		content: string | InputContent[],
-		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
-	): Promise<void>;
+	sendUserMessage(content: string | InputContent[], options?: SendUserMessageOptions): Promise<void>;
 }
 
 // ============================================================================
@@ -1176,6 +1177,7 @@ interface BeforeAgentStartEventBase {
 
 /** A run started by a submitted prompt, RPC prompt, or `pi.sendUserMessage()`. */
 export interface BeforeAgentStartUserEvent extends BeforeAgentStartEventBase, PromptAttachments {
+	origin?: MessageOrigin;
 	messageType: "user";
 	/** The raw user prompt text (after expansion). */
 	prompt: string;
@@ -1218,6 +1220,7 @@ export interface CustomMessageEntryDraft {
 	content: string | InputContent[];
 	display: boolean;
 	details?: unknown;
+	origin?: MessageOrigin;
 }
 
 export interface ContextEditEntryDraft {
@@ -1418,7 +1421,9 @@ export interface InputEvent extends PromptAttachments {
 	text: string;
 	/** Where the input came from */
 	source: InputSource;
-	/** How the input will be delivered during streaming, or undefined when idle */
+	/** Author of this input, independent of the input source. */
+	origin?: MessageOrigin;
+	/** How this input will be queued while busy, or undefined when idle. */
 	streamingBehavior?: "steer" | "followUp";
 }
 
@@ -1739,7 +1744,7 @@ export interface MessageEndEventResult {
 }
 
 export interface BeforeAgentStartEventResult {
-	message?: Pick<CustomMessage, "customType" | "content" | "display" | "details">;
+	message?: Omit<CustomMessageInput, "followUpKey">;
 	/** Replace the complete system prompt for this turn. Later handlers observe this exact override. */
 	systemPrompt?: string;
 }
@@ -2052,20 +2057,18 @@ export interface ExtensionAPI {
 
 	/** Send a custom message to the session. */
 	sendMessage<T = unknown>(
-		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
+		message: CustomMessageInput<T>,
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 	): void;
 
 	/**
 	 * Send a user message without waiting for a turn to finish.
-	 * When the agent is streaming, use deliverAs to specify how to queue the message.
+	 * When the agent is busy, this queues steering unless deliverAs explicitly selects a follow-up.
 	 * Set expandPromptTemplates to dispatch extension commands and expand skill commands and prompt templates.
 	 */
 	sendUserMessage(
 		content: string | InputContent[],
-		options?: {
-			deliverAs?: "steer" | "followUp";
-			expandPromptTemplates?: boolean;
+		options?: SendUserMessageOptions & {
 			/** Reports native dispatch once. Only started and queued confirm submission to the agent. */
 			onResult?: (disposition: PromptDisposition | "rejected") => void;
 		},
@@ -2432,12 +2435,21 @@ export interface ExtensionShortcut {
 
 type HandlerFn = (...args: unknown[]) => Promise<unknown>;
 
-export type SendMessageHandler = <T = unknown>(
-	message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
-	options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
-) => void;
-
+export type SendMessageHandler = ExtensionAPI["sendMessage"];
 export type SendUserMessageHandler = ExtensionAPI["sendUserMessage"];
+
+export type CustomMessageInput<T = unknown> = Pick<
+	CustomMessage<T>,
+	"customType" | "content" | "display" | "details" | "followUpKey" | "origin"
+>;
+
+interface SendUserMessageOptions {
+	deliverAs?: "steer" | "followUp";
+	expandPromptTemplates?: boolean;
+	rejectWhenBusy?: boolean;
+	/** Omit to attribute the message to the sending extension. */
+	origin?: MessageOrigin;
+}
 
 export type AppendEntryHandler = <T = unknown>(customType: string, data?: T) => void;
 

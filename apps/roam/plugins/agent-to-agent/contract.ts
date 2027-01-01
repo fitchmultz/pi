@@ -119,8 +119,8 @@ export const MessagesKind = agentToAgentPlugin.thing("messages", {
 		// One switch flipped in its value's transaction, the others kept: two at once both hold.
 		switchTool: method(obj({ tool: Tool, on: bool() }), Disabled),
 		/**
-		 * Puts `message` in front of session `session`'s main agent, from the caller's (see the file's head): after its run
-		 * ends, or into the run under way with `steer`.
+		 * Sends `message` from the caller's main agent to session `session`'s main agent. It steers an active run by
+		 * default; pass `steer: false` to wait for the run to end.
 		 */
 		send: method(obj({ session: SessionId, message: Message, steer: opt(bool()), call: CallId }), Sent),
 		/** Session `session`'s main conversation's newest final answers among its newest `entries` entries (1). */

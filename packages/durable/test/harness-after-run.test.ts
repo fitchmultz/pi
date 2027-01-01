@@ -311,7 +311,7 @@ describe("afterRun", () => {
 		await eventually(() => state.runs.length === 1);
 
 		const steer = await root.submit({ type: "input", content: "steer", whenBusy: "steer" }, context);
-		const followUp = await root.submit({ type: "input", content: "later" }, context);
+		const followUp = await root.submit({ type: "input", content: "later", whenBusy: "followUp" }, context);
 		await expect(root.submit({ type: "input", content: "x", whenBusy: "reject" }, context)).rejects.toBeInstanceOf(
 			ConversationBusy,
 		);
@@ -341,7 +341,6 @@ describe("afterRun", () => {
 			"test.result",
 			"pi.user",
 			"pi.user",
-			"pi.assistant",
 			"pi.user",
 			"pi.assistant",
 		]);
@@ -854,6 +853,9 @@ describe("afterRun", () => {
 			"pi.assistant",
 		]);
 		expect(userTexts(entries)).toEqual(["go", "fix the tests"]);
+		expect(entries.find((entry) => textOf(entry.model?.[0]) === "fix the tests")?.model?.[0]).toMatchObject({
+			origin: { kind: "job" },
+		});
 		expect(state.asked).toHaveLength(2);
 		// The fix run's history starts with its own input.
 		expect(state.asked[1]!.first).toBe(kindOf(entries, "pi.user")[1]!.id);

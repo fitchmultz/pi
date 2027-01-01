@@ -145,6 +145,28 @@ describe("conversation context", () => {
 		expect(view.messages.map(describeMessage)).toEqual(["user:second v2"]);
 	});
 
+	it("does not assign an unverified sender to legacy or split input edits (#391)", async () => {
+		const { root, append, message } = await setup();
+		const legacy = await message(user("legacy input"));
+		const agent = await message({ ...user("agent input"), origin: { kind: "agent", name: "reviewer" } });
+		const claimed = { ...user("replacement"), origin: { kind: "human" } } as const;
+		const report = user("report");
+		const details = user("details");
+		await append({
+			kind: "edit",
+			edits: [
+				{ target: legacy.id, action: "replace", messages: [claimed] },
+				{ target: agent.id, action: "replace", messages: [report, details] },
+			],
+		});
+		const origin = { kind: "unknown" };
+		expect((await root.context(context)).messages).toEqual([
+			{ ...claimed, origin },
+			{ ...report, origin },
+			{ ...details, origin },
+		]);
+	});
+
 	it("keeps positional system messages and orders tool results by call order", async () => {
 		const { root, message, append } = await setup();
 		await message(system({ preamble: "You help." }), "pi.system");

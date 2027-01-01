@@ -429,7 +429,7 @@ function configureMode(
 		appMode === "interactive" &&
 		!isRuntimeMetadataCommand(parsed) &&
 		!isEnvFlagEnabled(process.env.PI_STARTUP_BENCHMARK)
-			? createManagedRestart(saved?.restartMessageSource)
+			? createManagedRestart(saved)
 			: undefined;
 	if (managedRestart) {
 		// Lifecycle control is always present in managed sessions, even with -ne.

@@ -168,8 +168,8 @@ export type RunSettings = Omit<DurableSettings, "extensions"> & {
 /**
  * Durable's run settings for the session, read at each use. The first plugin by name to set a field owns it; a
  * duplicate is reported and left out. `compaction` merges one level deep, with an owner per subfield. Other objects
- * (`stream`, `retry`, `agent`) have one owner each. A field none sets: Pi Roam's queue modes
- * (`steeringMode` and `followUpMode` `"all"`: queued inputs join together), else Durable's defaults.
+ * (`stream`, `retry`, `agent`) have one owner each. Unset fields use Durable's defaults: queued steers join
+ * together at the next step, and follow-ups start separate runs.
  */
 export const HarnessSettings = harnessPlugin.registry<RunSettings, RunSettings>("settings", { version: 1 });
 
@@ -369,7 +369,7 @@ export type OpenHarness = {
 	 * kind with its data beside the author instead (another plugin's kind, drawn by its `entryRenderer`: a page's send),
 	 * the model's message the same, and no mentions (the types take one or the other). `chat`, the chat digest people's
 	 * talk since the agent last heard makes, is placed right after the sender block (not with `entry`). While the conversation works, `whenBusy`
-	 * says how the input reaches it (Durable's: `steer`, at its next step; `followUp`, the default, once the run ended).
+	 * says how the input reaches it (Durable's: `steer` by default, at its next step; `followUp`, once the run ended).
 	 * One readiness per send; the end of the session's work is checked again at the write.
 	 */
 	submit(

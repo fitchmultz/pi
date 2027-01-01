@@ -66,8 +66,9 @@ const BUDGETS = {
 		// Provider adapters are loaded on demand; the root reaches only the lazy factory and
 		// pure zero-SDK catalog normalizers shared by coding-agent and Roam remote catalog overlays.
 		// Model operations share the dependency-free Gemini family parser with replay and video.
+		// Sender validation and request projection share one dependency-free module.
 		".": {
-			maxFiles: 91,
+			maxFiles: 92,
 			forbid: ["packages/ai/src/api/"],
 			allow: [
 				"packages/ai/src/api/lazy.ts",
@@ -82,7 +83,8 @@ const BUDGETS = {
 		"./models": {
 			// Request telemetry reaches pi-ai's telemetry.ts and pi-telemetry's root (index, noop, metrics, memory).
 			// Request identity reaches utils/identity.ts and its version constant.
-			maxFiles: 21,
+			// Normalizing requests reaches utils/message-origin.ts to project sender attribution.
+			maxFiles: 22,
 			forbid: ["providers/", "models.generated.ts", "index.ts", "utils/validation.ts", "utils/string-enum.ts"],
 			allow: ["packages/telemetry/src/index.ts"],
 		},
@@ -96,7 +98,8 @@ const BUDGETS = {
 				"./utils/transform-messages": { maxFiles: 5, forbid: ["providers/", "api/", "index.ts"] },
 				// Match provider video defaults through google-video, video and request-limits. Context budgets
 				// reuse transcript and model-operations (models-error and diagnostics), never the model registry.
-				"./utils/estimate": { maxFiles: 13, forbid: ["providers/", "api/", "index.ts", "/models.ts"] },
+				// The same attribution renderer prices sender labels on messages not yet normalized.
+				"./utils/estimate": { maxFiles: 14, forbid: ["providers/", "api/", "index.ts", "/models.ts"] },
 				// Tool argument validation runs on pi-schema: its validator, coercion and format checks (the checks TypeBox's
 				// validator ran by default). TypeBox, an external package, was not counted before.
 				"./utils/validation": { maxFiles: 43, forbid: ["providers/", "api/", "packages/ai/src/index.ts"] },
@@ -149,7 +152,8 @@ const BUDGETS = {
 			// External blobs, request media fitting, and resumable uploads reach the portable pi-ai media helpers.
 			// Cross-model compaction uses pi-ai/provider-summary.ts directly, without the AI barrel.
 			// The shared stay_silent name and tool helper add one module to the existing graph.
-			maxFiles: 148,
+			// Input validation and request budgets share pi-ai's dependency-free message-origin module.
+			maxFiles: 149,
 			forbid: [
 				"packages/ai/src/index.ts",
 				"packages/ai/src/utils/string-enum.ts",

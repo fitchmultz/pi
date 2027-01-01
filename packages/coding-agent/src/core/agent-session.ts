@@ -45,6 +45,7 @@ import {
 	getProviderSummaryStandIn,
 	getToolStateChanges,
 	isPersistentDeadlineExceeded,
+	type MessageOrigin,
 	normalizeContext,
 	type PersistentOptions,
 	type ProviderSummaryRequest,
@@ -168,6 +169,7 @@ import {
 	wrapRegisteredTool,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
+import type { CustomMessageInput } from "./extensions/types.ts";
 import { type GoogleApiRoute, usesGoogleApiSelection } from "./google-api.ts";
 import { preconnectSessionHttp } from "./http-dispatcher.ts";
 import { resolveJournalBlobStore } from "./journal-images.ts";
@@ -482,7 +484,7 @@ export interface ExtensionBindings {
 
 export type QueuedInputDisposition = "handled" | "queued";
 export type PromptDisposition = QueuedInputDisposition | "started";
-export type QueuedPrompt = { text: string } & PromptAttachments;
+export type QueuedPrompt = { text: string; origin?: MessageOrigin } & PromptAttachments;
 
 function contextBudgetSnapshot(model: Model<Api>) {
 	const { provider, underlyingProvider, api, id, contextWindow, contextUsageApis } = model;
@@ -506,27 +508,40 @@ function promptLabels(messages: readonly AgentMessage[], saved?: string[]): Map<
 	return labels;
 }
 
+function isHumanInput(input: { origin?: MessageOrigin }): boolean {
+	return input.origin?.kind === "human";
+}
+
 function userPrompts(messages: readonly AgentMessage[]): QueuedPrompt[] {
 	const prompts: QueuedPrompt[] = [];
 	for (const message of messages) {
 		if (message.role !== "user") continue;
-		const { content } = message;
+		const { content, origin } = message;
 		const attachments = typeof content === "string" ? undefined : content.filter((part) => part.type !== "text");
-		prompts.push({ text: contentText(content, ""), ...promptAttachments(attachments) });
+		prompts.push({
+			text: contentText(content, ""),
+			...promptAttachments(attachments),
+			origin: origin ?? { kind: "unknown" },
+		});
 	}
 	return prompts;
 }
 
-type PreparedPrompt = { text: string; attachments?: MediaContent[] };
+type PreparedPrompt = { text: string; attachments?: MediaContent[]; origin?: MessageOrigin };
+type UserInputOptions = { source?: InputSource; origin?: MessageOrigin };
 
 /** Options for AgentSession.prompt() */
 export interface PromptOptions extends PromptAttachments {
 	/** Whether to dispatch extension commands and expand skill commands and prompt templates (default: true) */
 	expandPromptTemplates?: boolean;
-	/** When streaming, how to queue the message: "steer" (interrupt) or "followUp" (wait). Required if streaming. */
+	/** When busy, how to queue the message. Defaults to "steer". */
 	streamingBehavior?: "steer" | "followUp";
+	/** Reject busy submissions instead of joining the active run or waiting for manual compaction. */
+	rejectWhenBusy?: boolean;
 	/** Source of input for extension input event handlers. Defaults to "interactive". */
 	source?: InputSource;
+	/** Author of the input. Omit for direct human input; other callers should supply their actual origin. */
+	origin?: MessageOrigin;
 	/** Internal hook for RPC and extension sends. Not called if the prompt is rejected. */
 	preflightResult?: (disposition: PromptDisposition) => void;
 	/** Internal hook for admission errors after a settled-handler deferral. Immediate errors reject prompt(). */
@@ -1234,6 +1249,11 @@ export class AgentSession {
 			);
 		this._restoredWorkingSession = true;
 		this._warnedUnavailableSavedMcpTools = false;
+		for (const queue of [memory.steering, memory.followUp, memory.nextTurn, memory.pendingCustom]) {
+			for (const message of queue) {
+				if (message.role === "user" || message.role === "custom") message.origin ??= { kind: "unknown" };
+			}
+		}
 		this.agent.restoreQueuedMessages(memory);
 		// Snapshot copies have new identities. Bind the display labels to those same queued messages.
 		this._steeringMessages = promptLabels(memory.steering, memory.steeringText);
@@ -1245,7 +1265,18 @@ export class AgentSession {
 		this.agent.followUpMode = memory.followUpMode;
 		this._pendingNextTurnMessages = memory.nextTurn;
 		this._pendingCustomMessages = memory.pendingCustom;
-		this._compactionInputs = memory.compactionInputs?.map((input) => ({ ...input, generation: undefined })) ?? [];
+		this._compactionInputs =
+			memory.compactionInputs?.map((input) => {
+				if (input.kind === "user") {
+					const { options } = input;
+					options.origin ??= {
+						kind: options.source === "rpc" ? "client" : options.source === "extension" ? "extension" : "unknown",
+					};
+				} else {
+					input.payload.message.origin ??= { kind: "unknown" };
+				}
+				return { ...input, generation: undefined };
+			}) ?? [];
 		this._pendingBashMessages = memory.pendingBash;
 		this._usesDefaultTools = memory.usesDefaultTools;
 		this._defaultToolModifiers = memory.defaultToolModifiers;
@@ -1954,6 +1985,7 @@ export class AgentSession {
 				role: "custom",
 				timestamp: Date.now(),
 				customType: run.customType,
+				origin: { kind: "job" },
 				content: [
 					{
 						type: "text",
@@ -2546,6 +2578,7 @@ export class AgentSession {
 						draft.content,
 						draft.display,
 						draft.details,
+						draft.origin,
 					);
 					break;
 				case "context_edit":
@@ -2867,6 +2900,7 @@ export class AgentSession {
 					event.message.content,
 					event.message.display,
 					event.message.details,
+					event.message.origin,
 				);
 			} else if (
 				event.message.role === "system" ||
@@ -3042,11 +3076,12 @@ export class AgentSession {
 			return;
 		}
 
+		const origin = target.role === "user" || target.role === "custom" ? { origin: target.origin } : undefined;
 		const targetRecord = target as unknown as Record<string, unknown>;
 		for (const key of Object.keys(targetRecord)) {
 			delete targetRecord[key];
 		}
-		Object.assign(targetRecord, replacement);
+		Object.assign(targetRecord, replacement, origin);
 	}
 
 	/** Emit extension events based on agent events */
@@ -4195,15 +4230,27 @@ export class AgentSession {
 	 * Start a run from a user or custom message. The session counts as busy from here on, so
 	 * messages sent while before_agent_start handlers run are queued into this run instead of
 	 * starting another, and an abort requested meanwhile aborts the run as soon as it exists.
-	 * @param onStarted Called once the run's messages are prepared, before the first request.
+	 * `onStarted` reports when the run's messages are prepared, before the first request.
 	 */
 	private async _startRun(
 		runner: ExtensionRunner,
 		trigger: BeforeAgentStartTrigger,
-		onStarted?: () => void,
-		recoverCompactionInput = false,
+		options?: { onStarted?: () => void; recoverCompactionInput?: boolean; customDelivery?: "steer" | "followUp" },
 	): Promise<void> {
 		this.workingSessionGate.admitTurn(runner);
+		const delivery = options?.customDelivery;
+		const queuedTrigger =
+			delivery &&
+			trigger.messageType === "custom" &&
+			!isHumanInput(trigger.message) &&
+			(delivery === "followUp" ? this.agent.hasQueuedMessages() : this.agent.getQueuedMessages().steering.length > 0)
+				? trigger.message
+				: undefined;
+		// A fresh custom wake cannot jump ahead of older input in its lane or the steering lane.
+		if (queuedTrigger) {
+			if (delivery === "followUp") this.agent.followUp(queuedTrigger);
+			else this.agent.steer(queuedTrigger);
+		}
 		// The controller covers preparation too, so an abort requested meanwhile stops the run once it exists.
 		this._agentRunAbortController = new AbortController();
 		let lifecycle: RunLifecycle | undefined;
@@ -4220,8 +4267,13 @@ export class AgentSession {
 		try {
 			let messages: AgentMessage[];
 			try {
-				messages = await this._prepareRun(trigger);
+				messages = await this._prepareRun(trigger, queuedTrigger !== undefined);
 			} catch (error) {
+				// The caller sees a rejected wake. Retain earlier messages, never the rejected one.
+				if (queuedTrigger) {
+					if (delivery === "followUp") this.agent.removeFollowUp(queuedTrigger);
+					else this.agent.removeSteering(queuedTrigger);
+				}
 				if (this._beforeCompactedRequest !== undefined) {
 					lifecycle?.recordError(error, true);
 					this._failedResponse = undefined;
@@ -4243,9 +4295,9 @@ export class AgentSession {
 			// have while idle. No run exists yet, so they cannot split a tool call from its result.
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
-			onStarted?.();
+			options?.onStarted?.();
 			if (
-				recoverCompactionInput &&
+				options?.recoverCompactionInput &&
 				!this.isManuallyCompacting &&
 				this._branchSummaryAbortController === undefined &&
 				!this._agentRunAbortRequested
@@ -4266,7 +4318,8 @@ export class AgentSession {
 			if (!this._restoredWorkingSession) this._pendingToolNames.clear();
 			preparing = false;
 			try {
-				await this.agent.prompt(messages);
+				if (queuedTrigger) await this.agent.continue("queued", messages);
+				else await this.agent.prompt(messages);
 				while (!this._agentRunAbortRequested) {
 					const expired =
 						this._lastAssistantResponse && isPersistentDeadlineExceeded(this._lastAssistantResponse.message);
@@ -4329,7 +4382,7 @@ export class AgentSession {
 	 * message followed by pending nextTurn messages (consumed here) and handler messages, with a
 	 * system patch first when the prompt changed.
 	 */
-	private async _prepareRun(trigger: BeforeAgentStartTrigger): Promise<AgentMessage[]> {
+	private async _prepareRun(trigger: BeforeAgentStartTrigger, queuedTrigger: boolean): Promise<AgentMessage[]> {
 		const target = this.routedModel?.model ?? this.model;
 		if (target && usesGoogleApiSelection(target))
 			await this._refreshGoogleApi(target, this._agentRunAbortController?.signal);
@@ -4367,7 +4420,7 @@ export class AgentSession {
 
 		const messages: AgentMessage[] = [];
 		if (trigger.messageType === "custom") {
-			messages.push(trigger.message);
+			if (!queuedTrigger) messages.push(trigger.message);
 		} else {
 			// Normalize images after before_agent_start so extension-driven model selection
 			// determines the resize profile used for the request and history.
@@ -4375,7 +4428,7 @@ export class AgentSession {
 				{ type: "text", text: trigger.prompt },
 				...(trigger.attachments ?? trigger.images ?? []),
 			]);
-			messages.push({ role: "user", content, timestamp: Date.now() });
+			messages.push({ role: "user", content, timestamp: Date.now(), origin: trigger.origin });
 		}
 		if (!this._warnedUnavailableSavedMcpTools) {
 			const missingMcpTools = this._pendingSavedMcpTools();
@@ -4397,6 +4450,7 @@ export class AgentSession {
 				content: msg.content ?? [],
 				display: msg.display,
 				details: msg.details,
+				origin: msg.origin,
 				timestamp: Date.now(),
 			});
 		}
@@ -4532,19 +4586,22 @@ export class AgentSession {
 	 * - During streaming or manual compaction, queues based on streamingBehavior, including when
 	 *   another prompt starts a run while this one is being prepared
 	 * - Validates model and API key before sending (when not streaming)
-	 * @throws Error if streaming or compacting and no streamingBehavior specified
+	 * @throws Error if busy and rejectWhenBusy is set
 	 * @throws Error if no model selected or no API key available (when not streaming)
 	 */
 	async prompt(text: string, options?: PromptOptions): Promise<void> {
-		return this.workingSessionGate.run(() => this._prompt(text, options));
+		return this.workingSessionGate.run(() =>
+			this._prompt(text, { ...options, origin: options?.origin ?? { kind: "human" } }),
+		);
 	}
 
 	/** Dispatch a non-builtin slash command from the TUI. Never send an unrecognized command as a prompt. */
-	runPromptCommand(text: string): Promise<SlashCommandResult> {
+	runPromptCommand(text: string, sender?: { origin?: MessageOrigin }): Promise<SlashCommandResult> {
 		if (!/^\/\S/.test(text)) return Promise.resolve({ kind: "rejected", detail: "Expected a slash command." });
 		const { promise, resolve } = Promise.withResolvers<SlashCommandResult>();
 		const rejected = () => resolve({ kind: "rejected", detail: "Could not submit the prompt." });
 		const options: DispatchPromptOptions = {
+			origin: sender?.origin,
 			command: { kind: "invocation", runner: this._extensionRunner, report: resolve },
 			streamingBehavior: "steer",
 			preflightResult: (disposition) => resolve({ kind: disposition === "handled" ? "handled" : "submitted" }),
@@ -4577,7 +4634,7 @@ export class AgentSession {
 		// Handle extension commands first (execute immediately, even during streaming)
 		// Extension commands manage their own LLM interaction via pi.sendMessage()
 		if (expandPromptTemplates && command?.kind !== "expanded" && text.startsWith("/")) {
-			const handled = await this._tryExecuteExtensionCommand(text, command?.report);
+			const handled = await this._tryExecuteExtensionCommand(text, options?.origin, command?.report);
 			if (handled) {
 				// Extension command executed, no prompt to send
 				preflightResult?.("handled");
@@ -4677,9 +4734,16 @@ export class AgentSession {
 		if (dispatch) this._removeCompactionInput(dispatch.entry);
 		const run = this._startRun(
 			runner,
-			{ messageType: "user", prompt: prepared.text, ...eventAttachments(prepared.attachments) },
-			() => options?.preflightResult?.("started"),
-			!dispatch,
+			{
+				messageType: "user",
+				prompt: prepared.text,
+				origin: prepared.origin,
+				...eventAttachments(prepared.attachments),
+			},
+			{
+				onStarted: () => options?.preflightResult?.("started"),
+				recoverCompactionInput: !dispatch,
+			},
 		);
 		if (dispatch) this._emitQueueUpdate();
 		await run;
@@ -4705,7 +4769,10 @@ export class AgentSession {
 			text,
 			attachments,
 			options?.source ?? "interactive",
-			this.isStreaming ? options?.streamingBehavior : undefined,
+			(this.isStreaming || this._compactionInputGeneration() !== undefined) && !options?.rejectWhenBusy
+				? (options?.streamingBehavior ?? "steer")
+				: undefined,
+			options?.origin,
 		);
 		if (input.action === "handled") return undefined;
 		const original = text;
@@ -4723,7 +4790,7 @@ export class AgentSession {
 			}
 			text = expanded ?? text;
 		}
-		return { text, attachments };
+		return { text, attachments, origin: options?.origin };
 	}
 
 	/** Best effort only: submission still resolves and validates current credentials. */
@@ -4773,18 +4840,18 @@ export class AgentSession {
 		}
 	}
 
-	/** Queue an expanded prompt into the active run by its streamingBehavior; throws without one. */
+	/** Queue an expanded prompt into the active run unless its caller explicitly requires idle. */
 	private async _queuePrompt(
 		runner: ExtensionRunner,
 		prompt: PreparedPrompt,
 		options: PromptOptions | undefined,
 	): Promise<void> {
-		if (!options?.streamingBehavior) {
+		if (options?.rejectWhenBusy) {
 			throw new Error(
 				"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
 			);
 		}
-		await this._queueUserMessage(runner, options.streamingBehavior, prompt, options.preflightResult);
+		await this._queueUserMessage(runner, options?.streamingBehavior ?? "steer", prompt, options?.preflightResult);
 	}
 
 	/**
@@ -4792,6 +4859,7 @@ export class AgentSession {
 	 */
 	private async _tryExecuteExtensionCommand(
 		text: string,
+		origin: MessageOrigin | undefined,
 		report?: (result: SlashCommandResult) => void,
 	): Promise<boolean> {
 		// Parse command name and args
@@ -4804,6 +4872,7 @@ export class AgentSession {
 
 		// Get command context from extension runner (includes session control methods)
 		const ctx = this._extensionRunner.createCommandContext();
+		ctx.inputOrigin = origin;
 		if (report) ctx.reportCommandResult = report;
 
 		try {
@@ -4850,14 +4919,19 @@ export class AgentSession {
 		text: string,
 		attachments: MediaContent[] | undefined,
 		behavior: "steer" | "followUp",
-		source: InputSource,
+		input?: UserInputOptions,
 	): Promise<QueuedInputDisposition> {
 		const runner = this._extensionRunner;
 		if (text.startsWith("/")) {
 			this._throwIfExtensionCommand(text);
 		}
 
-		const options = { attachments, source, streamingBehavior: behavior };
+		const options: PromptOptions = {
+			attachments,
+			...input,
+			origin: input?.origin ?? { kind: "human" },
+			streamingBehavior: behavior,
+		};
 		const generation = this._sessionAbortGeneration;
 		const hold = this._compactionInputGeneration();
 		if (hold !== undefined) {
@@ -4889,11 +4963,9 @@ export class AgentSession {
 	async steer(
 		text: string,
 		attachments?: MediaContent[],
-		options?: { source?: InputSource },
+		options?: UserInputOptions,
 	): Promise<QueuedInputDisposition> {
-		return this.workingSessionGate.run(() =>
-			this._queueUserInput(text, attachments, "steer", options?.source ?? "interactive"),
-		);
+		return this.workingSessionGate.run(() => this._queueUserInput(text, attachments, "steer", options));
 	}
 
 	/**
@@ -4907,18 +4979,16 @@ export class AgentSession {
 	async followUp(
 		text: string,
 		attachments?: MediaContent[],
-		options?: { source?: InputSource },
+		options?: UserInputOptions,
 	): Promise<QueuedInputDisposition> {
-		return this.workingSessionGate.run(() =>
-			this._queueUserInput(text, attachments, "followUp", options?.source ?? "interactive"),
-		);
+		return this.workingSessionGate.run(() => this._queueUserInput(text, attachments, "followUp", options));
 	}
 
 	/** Queue already expanded input only if the runner that handled it is still live. */
 	private async _queueUserMessage(
 		runner: ExtensionRunner,
 		behavior: "steer" | "followUp",
-		{ text, attachments = [] }: PreparedPrompt,
+		{ text, attachments = [], origin }: PreparedPrompt,
 		preflightResult?: PromptOptions["preflightResult"],
 	): Promise<void> {
 		this.workingSessionGate.admitTurn(runner);
@@ -4927,6 +4997,7 @@ export class AgentSession {
 			role: "user",
 			content: [{ type: "text", text }, ...attachments],
 			timestamp: Date.now(),
+			origin,
 		};
 		queue.set(message, text);
 		this._trackQueuedImages(message);
@@ -4947,9 +5018,7 @@ export class AgentSession {
 	): boolean {
 		const generation = this._compactionInputGeneration();
 		if (generation === undefined) return false;
-		if ((this.isManuallyCompacting || this._startingManualCompactions > 0) && !options?.streamingBehavior) {
-			throw new Error(COMPACTION_PROMPT_ERROR);
-		}
+		if (options?.rejectWhenBusy) throw new Error(COMPACTION_PROMPT_ERROR);
 		this._queueCompactionPrompt(text, options, generation, { prepared });
 		return true;
 	}
@@ -4965,9 +5034,10 @@ export class AgentSession {
 			generation,
 			text,
 			options: {
-				streamingBehavior: options?.streamingBehavior ?? "followUp",
+				streamingBehavior: options?.streamingBehavior ?? "steer",
 				attachments: state?.prepared ? state.prepared.attachments : (options?.attachments ?? options?.images),
 				source: options?.source,
+				origin: state?.prepared?.origin ?? options?.origin,
 				expandPromptTemplates: options?.expandPromptTemplates,
 				command: options?.command?.kind === "expanded" ? options.command : undefined,
 			},
@@ -4983,11 +5053,15 @@ export class AgentSession {
 		const generation = this._manualCompaction?.generation;
 		if (generation === undefined || prompts.length === 0) return;
 		this._compactionInputs.unshift(
-			...prompts.map(({ text, attachments, images, mode }) => ({
+			...prompts.map(({ text, attachments, images, mode, origin }) => ({
 				kind: "user" as const,
 				generation,
 				text,
-				options: { attachments: attachments ?? images, streamingBehavior: mode },
+				options: {
+					attachments: attachments ?? images,
+					streamingBehavior: mode,
+					origin: origin ?? { kind: "unknown" },
+				},
 			})),
 		);
 		this._emitQueueUpdate();
@@ -5059,7 +5133,13 @@ export class AgentSession {
 	}
 
 	private _prepareCompactionInput(entry: CompactionUserInput): Promise<PreparedPrompt | undefined> {
-		if (entry.prepared) return Promise.resolve({ text: entry.text, attachments: entry.options.attachments });
+		if (entry.prepared) {
+			return Promise.resolve({
+				text: entry.text,
+				attachments: entry.options.attachments,
+				origin: entry.options.origin,
+			});
+		}
 		// Stop releases the foreground, but a later explicit run must join the same input hook.
 		if (entry.preflight) return entry.preflight;
 		this._promptPreflightCount++;
@@ -5125,7 +5205,11 @@ export class AgentSession {
 							if (generation === undefined || this.isStreaming) {
 								this._queueCustomMessage(runner, message, entry.followUp);
 							} else {
-								await this._startRun(runner, { messageType: "custom", message }, preflightDone.resolve);
+								await this._startRun(
+									runner,
+									{ messageType: "custom", message },
+									{ onStarted: preflightDone.resolve, customDelivery: entry.followUp ? "followUp" : "steer" },
+								);
 							}
 							return;
 						}
@@ -5200,15 +5284,14 @@ export class AgentSession {
 	 * @param options.triggerTurn If true and not streaming, triggers a new LLM turn
 	 * @param options.deliverAs Delivery mode: "steer", "followUp", or "nextTurn"
 	 */
-	async sendCustomMessage<T = unknown>(
-		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
-		options?: CustomMessageOptions,
-	): Promise<void> {
-		return this.workingSessionGate.run(() => this._sendCustomMessage(message, options));
+	async sendCustomMessage<T = unknown>(message: CustomMessageInput<T>, options?: CustomMessageOptions): Promise<void> {
+		return this.workingSessionGate.run(() =>
+			this._sendCustomMessage({ ...message, origin: message.origin ?? { kind: "extension" } }, options),
+		);
 	}
 
 	private async _sendCustomMessage<T = unknown>(
-		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
+		message: CustomMessageInput<T>,
 		options?: CustomMessageOptions,
 		handoff?: () => void,
 	): Promise<void> {
@@ -5219,12 +5302,11 @@ export class AgentSession {
 		const hold = wakes ? this._compactionInputGeneration() : undefined;
 		if (hold !== undefined) {
 			this.workingSessionGate.admitTurn(runner);
-			const { customType, content, display, details, followUpKey } = message;
 			this._compactionInputs.push({
 				kind: "custom",
 				generation: hold,
 				followUp,
-				payload: { kind: "draft", message: { customType, content: content ?? [], display, details, followUpKey } },
+				payload: { kind: "draft", message: { ...message, content: message.content ?? [] } },
 			});
 			handoff?.();
 			return;
@@ -5263,7 +5345,7 @@ export class AgentSession {
 	}
 
 	private _normalizeCustomMessage<T>(
-		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
+		message: CustomMessageInput<T>,
 		followUp: boolean,
 	): CustomMessage<T> | Promise<CustomMessage<T>> {
 		const create = (content: CustomMessage["content"]): CustomMessage<T> => ({
@@ -5272,6 +5354,7 @@ export class AgentSession {
 			content,
 			display: message.display,
 			details: message.details,
+			origin: message.origin,
 			timestamp: Date.now(),
 			...(followUp && message.followUpKey ? { followUpKey: message.followUpKey } : {}),
 		});
@@ -5311,7 +5394,11 @@ export class AgentSession {
 				});
 				return;
 			}
-			await this._startRun(runner, { messageType: "custom", message: appMessage });
+			await this._startRun(
+				runner,
+				{ messageType: "custom", message: appMessage },
+				{ customDelivery: options.deliverAs === "followUp" ? "followUp" : "steer" },
+			);
 		} else if (this.isStreaming) {
 			// Appending now would put the message between an assistant tool call and its
 			// result, which providers that validate message order reject on replay. Defer
@@ -5329,6 +5416,7 @@ export class AgentSession {
 			appMessage.content,
 			appMessage.display,
 			appMessage.details,
+			appMessage.origin,
 		);
 		this._entryIdsByMessage.set(appMessage, entryId);
 		this._refreshFinalizedContext();
@@ -5352,7 +5440,7 @@ export class AgentSession {
 
 	/**
 	 * Send a user message to the agent. Always triggers a turn.
-	 * When the agent is streaming, use deliverAs to specify how to queue the message.
+	 * When the agent is busy, defaults to steering. Use deliverAs for an explicit follow-up.
 	 *
 	 * @param content User message content (string or content array)
 	 * @param options.deliverAs Delivery mode when streaming: "steer" or "followUp"
@@ -5360,7 +5448,7 @@ export class AgentSession {
 	 */
 	async sendUserMessage(
 		content: string | InputContent[],
-		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
+		options?: Parameters<ReplacedSessionContext["sendUserMessage"]>[1],
 	): Promise<void> {
 		await this._sendUserMessage(content, options);
 	}
@@ -5377,8 +5465,10 @@ export class AgentSession {
 		const prompt: DispatchPromptOptions = {
 			expandPromptTemplates: options?.expandPromptTemplates ?? false,
 			streamingBehavior: options?.deliverAs,
+			rejectWhenBusy: options?.rejectWhenBusy,
 			attachments: attachments?.length ? attachments : undefined,
 			source: "extension",
+			origin: options?.origin ?? { kind: "extension" },
 			preflightResult: report,
 			preflightRejected: () => report("rejected"),
 		};
@@ -5390,22 +5480,29 @@ export class AgentSession {
 		}
 	}
 
-	/** Clear both queues and return the prompt text. Editing clears only user prompts, leaving notifications queued. */
+	/** Clear both queues and return the prompt text. Editor recovery clears only human input. */
 	clearQueue(scope: "all" | "user" = "all"): { steering: string[]; followUp: string[] } {
 		this.workingSessionGate.beforeMutation();
 		const queues = this.agent.getQueuedMessages();
 		const { steering, followUp } = this._getQueuedUserPrompts(queues);
+		const removes = (input: { origin?: MessageOrigin }) => scope === "all" || isHumanInput(input);
 		for (const message of queues.steering) {
-			if (message.role === "user") this._steeringMessages.delete(message);
+			if (message.role === "user" && removes(message)) this._steeringMessages.delete(message);
 		}
 		for (const message of queues.followUp) {
-			if (message.role === "user") this._followUpMessages.delete(message);
+			if (message.role === "user" && removes(message)) this._followUpMessages.delete(message);
 		}
-		this._compactionInputs = scope === "user" ? this._compactionInputs.filter(({ kind }) => kind === "custom") : [];
-		if (scope === "user") this.agent.clearQueuedUserMessages();
+		this._compactionInputs =
+			scope === "user"
+				? this._compactionInputs.filter((entry) => entry.kind === "custom" || !isHumanInput(entry.options))
+				: [];
+		if (scope === "user") this.agent.clearQueuedUserMessages(isHumanInput);
 		else this.agent.clearAllQueues();
 		this._emitQueueUpdate();
-		return { steering: steering.map(({ text }) => text), followUp: followUp.map(({ text }) => text) };
+		return {
+			steering: steering.filter(removes).map(({ text }) => text),
+			followUp: followUp.filter(removes).map(({ text }) => text),
+		};
 	}
 
 	/** Number of pending messages (includes both steering and follow-up) */
@@ -5461,6 +5558,7 @@ export class AgentSession {
 			(options.streamingBehavior === "steer" ? steering : followUp).push({
 				text,
 				...promptAttachments(options.attachments),
+				origin: options.origin,
 			});
 		}
 		return { steering, followUp };
@@ -5521,7 +5619,7 @@ export class AgentSession {
 			// Only withdraw the original identities, never anything queued after the interrupt.
 			await this.agent.waitForIdle();
 			const reclaimSteering = (message: UserMessage) => {
-				if (!this.agent.removeSteering(message)) return false;
+				if (!isHumanInput(message) || !this.agent.removeSteering(message)) return false;
 				this._steeringMessages.delete(message);
 				return true;
 			};
@@ -5529,7 +5627,7 @@ export class AgentSession {
 				...submitted.filter(reclaimSteering),
 				// When both lanes have a selection, the follow-up was selected before later steering.
 				...selected.followUp.filter((message) => {
-					if (!this.agent.removeFollowUp(message)) return false;
+					if (!isHumanInput(message) || !this.agent.removeFollowUp(message)) return false;
 					this._followUpMessages.delete(message);
 					return true;
 				}),

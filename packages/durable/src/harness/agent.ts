@@ -121,7 +121,7 @@ export function resolveSettings(settings: HarnessSettings | undefined): Settings
 			persistWithinMs: persistWithin(settings?.progress?.persistWithinMs),
 		},
 		toolExecution: settings?.toolExecution ?? "parallel",
-		steeringMode: settings?.steeringMode ?? "one-at-a-time",
+		steeringMode: settings?.steeringMode ?? "all",
 		followUpMode: settings?.followUpMode ?? "one-at-a-time",
 		contextRetentionMs: contextRetention(settings?.contextRetentionMs),
 		documentRetentionMs: documentRetention(settings?.documentRetentionMs),

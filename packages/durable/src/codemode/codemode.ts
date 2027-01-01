@@ -69,6 +69,7 @@ import {
 } from "@earendil-works/pi-codemode/source";
 import { obj, type Static, str } from "@earendil-works/pi-schema";
 import { defineDoc } from "../documents.ts";
+import { UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
 import { errorMessage } from "../errors.ts";
 import { effectiveToolExposure } from "../harness/agent.ts";
@@ -591,7 +592,8 @@ function createCodemodeBackgroundTask(
 					await conversation.admit(tx, {
 						type: "input",
 						content,
-						whenBusy: "followUp",
+						entry: { kind: UserEntry.kind, origin: { kind: "job", name: "codemode" } },
+						whenBusy: "steer",
 						requestId: `codemode-bg:${runtime.taskId}`,
 					});
 				}

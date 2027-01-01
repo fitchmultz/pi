@@ -1,7 +1,7 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PromptDisposition } from "../../../src/core/agent-session.ts";
-import { createHarness, getMessageText, getUserTexts, type Harness } from "../harness.ts";
+import { createHarness, getMessageText, type Harness } from "../harness.ts";
 
 describe("issue #7150: RPC prompt during manual compaction", () => {
 	const harnesses: Harness[] = [];
@@ -12,7 +12,7 @@ describe("issue #7150: RPC prompt during manual compaction", () => {
 		}
 	});
 
-	it("rejects an RPC prompt while manual compaction is in progress", async () => {
+	it("rejects an idle-only prompt but accepts and preserves a default RPC prompt", async () => {
 		let markCompactionStarted = () => {};
 		const compactionStarted = new Promise<void>((resolve) => {
 			markCompactionStarted = resolve;
@@ -58,35 +58,47 @@ describe("issue #7150: RPC prompt during manual compaction", () => {
 		const compactPromise = harness.session.compact();
 		await compactionStarted;
 
-		let preflightResult: PromptDisposition | undefined;
-		let promptError: unknown;
+		const rejected = "Idle-only probe";
+		const accepted = "Queued RPC probe";
+		const rejectedReceipt = vi.fn<(disposition: PromptDisposition) => void>();
+		const acceptedReceipt = vi.fn<(disposition: PromptDisposition) => void>();
+		const origin = { kind: "client" } as const;
 		try {
-			await harness.session.prompt("PROBE-7150", {
+			await expect(
+				harness.session.prompt(rejected, {
+					source: "rpc",
+					origin,
+					rejectWhenBusy: true,
+					preflightResult: rejectedReceipt,
+				}),
+			).rejects.toThrow("compaction is in progress");
+			expect(rejectedReceipt).not.toHaveBeenCalled();
+			expect(harness.session.pendingMessageCount).toBe(0);
+
+			await harness.session.prompt(accepted, {
 				source: "rpc",
-				preflightResult: (result) => {
-					preflightResult = result;
-				},
+				origin,
+				preflightResult: acceptedReceipt,
 			});
-		} catch (error) {
-			promptError = error;
+			expect(acceptedReceipt.mock.calls).toEqual([["queued"]]);
+			expect(harness.session.getSteeringMessages()).toEqual([accepted]);
+			expect(harness.eventsOfType("agent_start")).toHaveLength(0);
 		} finally {
 			releaseCompaction();
 			await compactPromise;
+			await harness.session.waitForSettled();
 		}
 
-		const persistedUserTexts = harness.sessionManager
+		const persistedUserMessages = harness.sessionManager
 			.getEntries()
-			.flatMap((entry) =>
-				entry.type === "message" && entry.message.role === "user" ? [getMessageText(entry.message)] : [],
-			);
+			.flatMap((entry) => (entry.type === "message" && entry.message.role === "user" ? [entry.message] : []));
 
-		expect(preflightResult).toBeUndefined();
-		expect(promptError).toEqual(
-			expect.objectContaining({ message: expect.stringContaining("compaction is in progress") }),
-		);
-		expect(getUserTexts(harness)).not.toContain("PROBE-7150");
-		expect(persistedUserTexts).not.toContain("PROBE-7150");
-		expect(harness.eventsOfType("agent_start")).toHaveLength(0);
-		expect(harness.eventsOfType("agent_settled")).toHaveLength(0);
+		expect(acceptedReceipt.mock.calls).toEqual([["queued"]]);
+		expect(persistedUserMessages.map(getMessageText)).toEqual(["old user message", accepted]);
+		expect(persistedUserMessages.at(-1)?.origin).toEqual(origin);
+		expect(harness.session.pendingMessageCount).toBe(0);
+		expect(harness.eventsOfType("agent_start")).toHaveLength(1);
+		expect(harness.eventsOfType("agent_settled")).toHaveLength(1);
+		expect(harness.session.getLastAssistantText()).toBe("probe response");
 	});
 });

@@ -12,6 +12,8 @@
  */
 
 import * as crypto from "node:crypto";
+import type { MessageOrigin } from "@earendil-works/pi-ai";
+import { isMessageOrigin } from "@earendil-works/pi-ai/utils/message-origin";
 import { notifyCliReady } from "../../cli/restart-protocol.ts";
 import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
 import type {
@@ -40,6 +42,17 @@ import type {
 	RpcSessionState,
 	RpcSlashCommand,
 } from "./rpc-types.ts";
+
+const DEFAULT_RPC_ORIGIN: MessageOrigin = { kind: "client" };
+
+/** Validate optional origin metadata from a wire RPC command, defaulting to `{ kind: "client" }`. */
+function rpcOrigin(value: unknown): MessageOrigin {
+	if (value === undefined) return DEFAULT_RPC_ORIGIN;
+	if (!isMessageOrigin(value)) {
+		throw new Error("Invalid origin: expected { kind, name? } with a supported origin kind.");
+	}
+	return value.name !== undefined ? { kind: value.kind, name: value.name } : { kind: value.kind };
+}
 
 /** Check the effective media field before a wire command can enter the session. */
 function rpcAttachments({ attachments, images }: PromptAttachments) {
@@ -413,6 +426,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 
 			case "prompt": {
 				const attachments = rpcAttachments(command);
+				const origin = rpcOrigin(command.origin);
 				// Start prompt handling immediately, but emit the authoritative response only after
 				// prompt preflight succeeds. Queued and immediately handled prompts also count as success.
 				let responded = false;
@@ -430,6 +444,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 						attachments,
 						streamingBehavior: command.streamingBehavior,
 						source: "rpc",
+						origin,
 						preflightResult: (disposition) => respond(success(id, "prompt", { disposition })),
 						preflightRejected: rejectPreflight,
 					})
@@ -444,6 +459,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			case "steer": {
 				const disposition = await session.steer(command.message, rpcAttachments(command), {
 					source: "rpc",
+					origin: rpcOrigin(command.origin),
 				});
 				return success(id, "steer", { disposition });
 			}
@@ -451,6 +467,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			case "follow_up": {
 				const disposition = await session.followUp(command.message, rpcAttachments(command), {
 					source: "rpc",
+					origin: rpcOrigin(command.origin),
 				});
 				return success(id, "follow_up", { disposition });
 			}

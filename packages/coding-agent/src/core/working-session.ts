@@ -4,7 +4,7 @@ import { writeFileSync } from "node:fs";
 import { isDeepStrictEqual, types } from "node:util";
 import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { MediaContent } from "@earendil-works/pi-ai";
+import type { MediaContent, MessageOrigin } from "@earendil-works/pi-ai";
 import { ENV_AGENT_DIR, getAgentDir } from "../config.ts";
 import { raceWithAbortSignal } from "../utils/abort.ts";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
@@ -42,6 +42,7 @@ export type WorkingSessionCompactionInput =
 				streamingBehavior: "steer" | "followUp";
 				attachments?: MediaContent[];
 				source?: InputSource;
+				origin?: MessageOrigin;
 				expandPromptTemplates?: boolean;
 				command?: { kind: "expanded"; text: string };
 			};
@@ -62,8 +63,10 @@ export interface WorkingSession {
 	version: 1;
 	createdAt: string;
 	boundary: WorkingSessionBoundary;
-	/** Only for the continuation accompanying a managed restart; not part of subsequent captures. */
+	/** Legacy restart continuation source, retained for rollback to an older worker. */
 	restartMessageSource?: "user" | "shell";
+	/** Only for the continuation accompanying a managed restart; not part of subsequent captures. */
+	restartMessageOrigin?: MessageOrigin;
 	cwd: string;
 	sessionFile?: string;
 	sessionDir: string;

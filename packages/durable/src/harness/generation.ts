@@ -71,6 +71,7 @@ import {
 	type Boundary,
 	hasQueuedReset,
 	InboxDoc,
+	inputMessage,
 	prepareBoundary,
 	type QueuedInput,
 	releaseSteerReservations,
@@ -1306,7 +1307,7 @@ async function requestSteering(runtime: Runtime, attempt: number, activeModel: (
 				const messages = await requestMessages(
 					runtime,
 					model,
-					items.map(({ content }) => ({ role: "user", content, timestamp })),
+					items.map(({ content, entry }) => inputMessage(content, entry?.origin, timestamp)),
 					context,
 				);
 				const prepared = await prepareGenerationRequest(model, messages, {
@@ -1764,7 +1765,7 @@ async function concludeAnswer(
 	}
 	const { users, first, maxTurns: inputLimit } = await applyBoundary(tx, boundary, "final", runtime.now());
 	if (continues !== undefined) {
-		const user = { role: "user", content: continues, timestamp: runtime.now() } as const;
+		const user = inputMessage(continues, { kind: "extension" }, runtime.now());
 		await tx.appendEntry(UserEntry, conversationId, { model: [user] });
 		// The continuation starts the run's turn count over: bounding `onYield` loops is the extension's job.
 		if (live.run?.taskId === runtime.taskId) live.run.turns = 0;
@@ -2177,7 +2178,7 @@ async function endToolRound(
 		}
 		if (handoff !== undefined) {
 			// The handoff's reset precedes every queued item, so queued writes and selected steers land in its context.
-			const message = { role: "user", content: handoff, timestamp: now } as const;
+			const message = inputMessage(handoff, { kind: "extension" }, now);
 			const entry = await tx.appendEntry(ResetEntry, conversationId, { head: "self", model: [message] });
 			await placedHead(tx, conversationId, entry);
 			boundary.head = entry.id;

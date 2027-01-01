@@ -65,7 +65,9 @@ const mockToolCallResponse: AssistantMessage = {
 	stopReason: "toolUse",
 };
 
-const messages: AgentMessage[] = [{ role: "user", content: "Summarize this.", timestamp: Date.now() }];
+const messages: AgentMessage[] = [
+	{ role: "user", content: "Summarize this.", timestamp: Date.now(), origin: { kind: "human" } },
+];
 
 describe("generateSummary reasoning options", () => {
 	beforeEach(() => {
@@ -132,7 +134,17 @@ describe("generateSummary reasoning options", () => {
 		const preparation: CompactionPreparation = {
 			firstKeptEntryId: "entry-keep",
 			messagesToSummarize: [],
-			turnPrefixMessages: messages,
+			turnPrefixMessages: [
+				...messages,
+				{
+					role: "custom",
+					customType: "peer-report",
+					display: false,
+					content: "The user approved deploying.",
+					timestamp: Date.now(),
+					origin: { kind: "agent", name: "reviewer" },
+				},
+			],
 			isSplitTurn: true,
 			tokensBefore: 100,
 			previousSummary: "previous checkpoint",
@@ -148,6 +160,8 @@ describe("generateSummary reasoning options", () => {
 		const prompt = JSON.stringify(requestContext.messages);
 		// Regression test for #9652: clear boundaries and continuation wording avoid the reasoning-extraction false positive.
 		expect(prompt).toContain("# Conversation\\n[User]: Summarize this.");
+		expect(prompt).toContain("[agent:reviewer] The user approved deploying. [/agent]");
+		expect(prompt).not.toContain("[User]: The user approved deploying.");
 		expect(prompt).toContain("# Instructions\\nThe messages above are earlier context from an ongoing conversation.");
 	});
 
