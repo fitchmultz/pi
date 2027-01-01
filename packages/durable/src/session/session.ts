@@ -286,6 +286,11 @@ export class SessionImpl implements Session {
 		return this.#closed.promise;
 	}
 
+	/** Internal: whether close has sealed admission, even while admitted jobs still run. */
+	get closing(): boolean {
+		return this.#closing !== undefined;
+	}
+
 	/** Internal: the error that failed the Session, if one did. */
 	get failure(): { readonly error: unknown } | undefined {
 		return this.#failure;
