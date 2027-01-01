@@ -29,7 +29,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { hasCredentialHeader, headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
-import { SseDecoder } from "../utils/sse.ts";
+import { parseSseJson, SseDecoder } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { ownedSlice } from "../utils/text.ts";
 import { projectGatewayMessages } from "../utils/transform-messages.ts";
@@ -344,6 +344,7 @@ function createEventConverter(partial: AssistantMessage) {
 
 async function* readPiMessagesEvents(
 	stream: ReadableStream<Uint8Array>,
+	output: AssistantMessage,
 	signal?: AbortSignal,
 ): AsyncGenerator<PiMessagesEvent> {
 	const reader = stream.getReader();
@@ -368,7 +369,8 @@ async function* readPiMessagesEvents(
 
 			for (const { data } of events) {
 				const text = data.trim();
-				const event = text && text !== "[DONE]" ? (JSON.parse(text) as PiMessagesEvent | null) : undefined;
+				if (!text || text === "[DONE]") continue;
+				const event = parseSseJson(text, output, done) as PiMessagesEvent | null | undefined;
 				if (event) {
 					yield event;
 				}
@@ -479,7 +481,7 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 			}
 
 			let terminated = false;
-			for await (const piEvent of readPiMessagesEvents(response.body, options?.signal)) {
+			for await (const piEvent of readPiMessagesEvents(response.body, output, options?.signal)) {
 				await options?.onProviderStreamEvent?.(piEvent, model);
 				options?.signal?.throwIfAborted();
 				const event = convertEvent(piEvent);

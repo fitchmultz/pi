@@ -2,6 +2,7 @@ import type { RESPONSES_FAILURE_DIAGNOSTIC } from "../api/openai-responses-share
 import type { AssistantMessage } from "../types.ts";
 import { operationSignal } from "./abort.ts";
 import { sleep } from "./sleep.ts";
+import type { INVALID_SSE_JSON_DIAGNOSTIC } from "./sse.ts";
 
 function buildProviderErrorPattern(patterns: readonly string[]): RegExp {
 	return new RegExp(patterns.join("|"), "i");
@@ -191,7 +192,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// relayed over SSE or through a gateway without rawStopReason.
 	"deadline.?exceeded",
 	"deadline expired",
-	"terminated",
+	"\\bterminated\\b",
 
 	// Claude 5.6 and later output that never matched a strict schema. The request is valid and a new
 	// attempt can succeed; Anthropic's adapter also sends the session's preferred strict tools non-strict.
@@ -423,7 +424,12 @@ export function isRetryableAssistantError(message: AssistantMessage): boolean {
 		return true;
 	}
 	if (!errorMessage) return false;
-	return RETRYABLE_PROVIDER_ERROR_PATTERN.test(errorMessage);
+	// Parse errors can echo payload text and offsets that resemble transient provider errors.
+	return (
+		!message.diagnostics?.some(
+			(diagnostic) => diagnostic.type === ("invalid_sse_json" satisfies typeof INVALID_SSE_JSON_DIAGNOSTIC),
+		) && RETRYABLE_PROVIDER_ERROR_PATTERN.test(errorMessage)
+	);
 }
 
 /**

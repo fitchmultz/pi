@@ -185,9 +185,11 @@ describe("PIF-374: AI Ultra SSE at EOF", () => {
 		}
 	});
 
-	it("accepts complete unterminated JSON but rejects malformed terminated frames", async () => {
+	it("accepts a complete event at EOF but rejects malformed JSON followed by a blank line", async () => {
 		expect((await send(frame)).stopReason).toBe("stop");
-		const malformed = await send(new TextEncoder().encode("data: {bad\n\n"));
+		const malformed = await send(
+			new TextEncoder().encode('data: {"event_type":"interaction.completed","interaction":{"status":"complet\n\n'),
+		);
 		expect(malformed.stopReason).toBe("error");
 		expect(isRetryableAssistantError(malformed)).toBe(false);
 	});

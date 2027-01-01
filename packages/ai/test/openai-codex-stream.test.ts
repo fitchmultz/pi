@@ -233,10 +233,12 @@ describe("openai-codex SSE events", () => {
 		expect(result.usage.cost).toMatchObject({ input: multiplier, output: 2 * multiplier, total: 3 * multiplier });
 	});
 
+	// PIF-488: a JSON parse error at offset 500 is not an HTTP 500.
+	const truncatedDelta = `${'{"type":"response.output_text.delta","delta":"hello'.padEnd(499, "x")}"`;
 	it.each([
 		{
 			name: "dropped final closing brace at EOF",
-			trailingFrame: 'data: {"type":"response.output_text.delta","delta":"hello"',
+			trailingFrame: `data: ${truncatedDelta}`,
 		},
 		{
 			name: "truncated JSON object at EOF",
@@ -259,9 +261,10 @@ describe("openai-codex SSE events", () => {
 	);
 
 	it.each([
-		{ frame: "<html>", error: /^Invalid Codex SSE JSON:/ },
-		{ frame: "null", error: /Invalid Codex SSE event: expected a JSON object/ },
-	])("rejects the blank-line-terminated SSE frame $frame as a protocol error", async ({ frame, error }) => {
+		{ name: "HTML", frame: "<html>", error: /^Invalid Codex SSE JSON:/ },
+		{ name: "a missing closing brace", frame: truncatedDelta, error: /^Invalid Codex SSE JSON:/ },
+		{ name: "non-object JSON", frame: "null", error: /Invalid Codex SSE event: expected a JSON object/ },
+	])("rejects blank-line-terminated SSE with $name as a protocol error", async ({ frame, error }) => {
 		const result = await streamOpenAICodexResponses(buildCodexModel("test", customEndpoint), emptyContext, {
 			apiKey: mockToken(),
 			transport: "sse",

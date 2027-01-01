@@ -23,7 +23,7 @@ import { shortAlphanumericId9 } from "../utils/hash.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
-import { SseDecoder } from "../utils/sse.ts";
+import { parseSseJson, SseDecoder } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import { getCurrentTools, resolveTranscript } from "../utils/transcript.ts";
@@ -162,7 +162,7 @@ function streamResolved(
 			if (nextPayload !== undefined) {
 				payload = nextPayload as MistralChatPayload;
 			}
-			const mistralStream = await requestMistralStream(model, payload, apiKey, options);
+			const mistralStream = await requestMistralStream(model, payload, apiKey, output, options);
 			stream.push({ type: "start", partial: output });
 			await consumeChatStream(model, output, stream, mistralStream, options?.onProviderStreamEvent);
 
@@ -309,6 +309,7 @@ async function requestMistralStream(
 	model: Model<"mistral-conversations">,
 	payload: MistralChatPayload,
 	apiKey: string,
+	output: AssistantMessage,
 	options?: MistralOptions,
 ): Promise<AsyncIterable<MistralCompletionEvent>> {
 	const baseUrl = new URL(model.baseUrl);
@@ -367,7 +368,7 @@ async function requestMistralStream(
 		throw new Error("Mistral response has no body");
 	}
 
-	return readMistralEvents(response.body, options?.signal);
+	return readMistralEvents(response.body, output, options?.signal);
 }
 
 class MistralHttpError extends Error {
@@ -484,10 +485,9 @@ function isMistralRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const MISTRAL_STREAM_DONE = Symbol("mistral-stream-done");
-
 async function* readMistralEvents(
 	body: ReadableStream<Uint8Array>,
+	output: AssistantMessage,
 	signal: AbortSignal | undefined,
 ): AsyncGenerator<MistralCompletionEvent> {
 	const reader = body.getReader();
@@ -510,9 +510,16 @@ async function* readMistralEvents(
 			const events = done ? sse.end() : sse.push(value);
 
 			for (const { data } of events) {
-				const event = parseMistralEvent(data.trim());
-				if (event === MISTRAL_STREAM_DONE) return;
-				if (event) yield event;
+				const text = data.trim();
+				if (!text) continue;
+				if (text === "[DONE]") return;
+
+				const parsed = parseSseJson(text, output, done);
+				if (parsed === undefined) continue;
+				if (!isMistralRecord(parsed) || !Array.isArray(parsed.choices)) {
+					throw new Error("Invalid Mistral streaming event");
+				}
+				yield { data: parsed as MistralCompletionEvent["data"] };
 			}
 
 			if (done) break;
@@ -526,17 +533,6 @@ async function* readMistralEvents(
 			reader.releaseLock();
 		} catch {}
 	}
-}
-
-function parseMistralEvent(data: string): MistralCompletionEvent | typeof MISTRAL_STREAM_DONE | undefined {
-	if (!data) return undefined;
-	if (data === "[DONE]") return MISTRAL_STREAM_DONE;
-
-	const parsed: unknown = JSON.parse(data);
-	if (!isMistralRecord(parsed) || !Array.isArray(parsed.choices)) {
-		throw new Error("Invalid Mistral streaming event");
-	}
-	return { data: parsed as MistralCompletionEvent["data"] };
 }
 
 function buildChatPayload(

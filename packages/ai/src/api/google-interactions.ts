@@ -25,7 +25,7 @@ import { getIdentityHeaders } from "../utils/identity.ts";
 import { isContextOverflow } from "../utils/overflow.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { DEFAULT_AGENT_RETRY_BASE_DELAY_MS } from "../utils/retry.ts";
-import { SseDecoder } from "../utils/sse.ts";
+import { parseSseJson, SseDecoder } from "../utils/sse.ts";
 import {
 	createGoogleClient,
 	createGoogleFetch,
@@ -756,7 +756,7 @@ async function openPlanStream(
 				},
 			);
 			if (!response.body) throw new Error(`${model.provider} response has no body`);
-			return readPlanSse(response.body, signal);
+			return readPlanSse(response.body, output, signal);
 		} catch (error) {
 			if (!wire.preferred || !isGoogleStrictToolRejectionError(error)) throw error;
 			strictToolSessions.markExceeded(options?.sessionId);
@@ -766,7 +766,11 @@ async function openPlanStream(
 	}
 }
 
-async function* readPlanSse(body: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<SseEvent> {
+async function* readPlanSse(
+	body: ReadableStream<Uint8Array>,
+	output: AssistantMessage,
+	signal?: AbortSignal,
+): AsyncGenerator<SseEvent> {
 	const reader = body.getReader();
 	const sse = new SseDecoder();
 	let cancelPromise: Promise<void> | undefined;
@@ -785,14 +789,8 @@ async function* readPlanSse(body: ReadableStream<Uint8Array>, signal?: AbortSign
 			signal?.throwIfAborted();
 			for (const { data } of done ? sse.end() : sse.push(value)) {
 				if (!data || data === "[DONE]") continue;
-				let parsed: unknown;
-				try {
-					parsed = JSON.parse(data);
-				} catch (error) {
-					// Only an unterminated frame can be cut short by EOF. A complete malformed event is a protocol error.
-					if (!done) throw error;
-					continue;
-				}
+				const parsed = parseSseJson(data, output, done);
+				if (parsed === undefined) continue;
 				if (!isNonArrayObject(parsed) || typeof parsed.event_type !== "string") {
 					throw new Error("Invalid Google Interactions SSE event: expected an object with a string event_type");
 				}

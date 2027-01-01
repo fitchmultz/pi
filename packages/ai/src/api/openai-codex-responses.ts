@@ -35,7 +35,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { isProviderLimitError } from "../utils/retry.ts";
-import { SseDecoder } from "../utils/sse.ts";
+import { parseSseJson, SseDecoder } from "../utils/sse.ts";
 import { getDeclaredTools, normalizeContext } from "../utils/transcript.ts";
 import { uuidv7 } from "../utils/uuid.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
@@ -821,7 +821,7 @@ async function processStream(
 ): Promise<void> {
 	await processResponsesStream(
 		mapCodexEvents(
-			parseSSE(response, stream, options?.signal),
+			parseSSE(response, stream, output, options?.signal),
 			stream,
 			output,
 			model,
@@ -1015,6 +1015,7 @@ function nonBlankString(value: unknown): string | undefined {
 async function* parseSSE(
 	response: Response,
 	stream: AssistantMessageEventStream,
+	output: AssistantMessage,
 	signal?: AbortSignal,
 ): AsyncGenerator<Record<string, unknown>> {
 	if (!response.body) return;
@@ -1044,29 +1045,23 @@ async function* parseSSE(
 
 			for (const event of events) {
 				const data = event.data.trim();
-				if (data && data !== "[DONE]") {
-					let parsed: unknown;
-					try {
-						parsed = JSON.parse(data);
-					} catch (cause) {
-						if (done) {
-							// Incomplete trailing frame at EOF; discard per the WHATWG SSE spec so the caller
-							// reports the existing retryable missing-terminal-event error, while valid complete
-							// unterminated terminal frames (#9047) still parse above.
-							continue;
-						}
-						throw new CodexProtocolError(`Invalid Codex SSE JSON: ${formatThrownValue(cause)}`, {
-							cause,
-							payload: data,
-						});
-					}
-					if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-						throw new CodexProtocolError("Invalid Codex SSE event: expected a JSON object", {
-							payload: data,
-						});
-					}
-					yield parsed as Record<string, unknown>;
+				if (!data || data === "[DONE]") continue;
+				let parsed: unknown;
+				try {
+					parsed = parseSseJson(data, output, done);
+				} catch (cause) {
+					throw new CodexProtocolError(`Invalid Codex SSE JSON: ${formatThrownValue(cause)}`, {
+						cause,
+						payload: data,
+					});
 				}
+				if (parsed === undefined) continue;
+				if (!isPlainRecord(parsed)) {
+					throw new CodexProtocolError("Invalid Codex SSE event: expected a JSON object", {
+						payload: data,
+					});
+				}
+				yield parsed;
 			}
 
 			if (done) break;

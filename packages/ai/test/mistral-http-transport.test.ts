@@ -6,6 +6,7 @@ import { getModel, normalizeContext } from "../src/compat.ts";
 import { fauxAssistantMessage, fauxToolCall } from "../src/providers/faux.ts";
 import type { Api, DocumentAttachment, FetchFunction, Model, ProviderResponse } from "../src/types.ts";
 import { formatUserAgent } from "../src/utils/identity.ts";
+import { isRetryableAssistantError } from "../src/utils/retry.ts";
 
 const PI_USER_AGENT = formatUserAgent({ client: "" });
 
@@ -735,5 +736,28 @@ describe("Mistral HTTP transport", () => {
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toContain("hook rejected");
 		expect(cancel).toHaveBeenCalledOnce();
+	});
+
+	// PIF-488: SSE-delimited malformed JSON is non-retryable; EOF truncation retries; valid EOF terminal succeeds.
+	it("distinguishes delimited malformed JSON from EOF truncation and valid EOF events", async () => {
+		const model = getModel("mistral", "mistral-large-latest");
+		const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] });
+		const send = (wire: string) =>
+			streamMistral(model, context, {
+				apiKey: "test",
+				fetch: async () => new Response(wire, { headers: { "content-type": "text/event-stream" } }),
+			}).result();
+		const delta = 'data: {"choices":[{"index":0,"delta":{"content":"hel';
+
+		const delimited = await send(`${delta}\n\n`);
+		expect(delimited.stopReason).toBe("error");
+		expect(isRetryableAssistantError(delimited)).toBe(false);
+
+		const truncated = await send(delta);
+		expect(truncated.stopReason).toBe("error");
+		expect(truncated.errorMessage).toBe("Mistral stream ended without a finish reason");
+		expect(isRetryableAssistantError(truncated)).toBe(true);
+
+		expect((await send(`data: ${JSON.stringify(createTerminalEvent())}`)).stopReason).toBe("stop");
 	});
 });
