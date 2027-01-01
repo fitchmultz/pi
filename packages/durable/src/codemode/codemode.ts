@@ -59,7 +59,6 @@ import type {
 	CodemodeOutcome,
 	CodemodeResult,
 	CodemodeRun,
-	CodemodeRunOptions,
 	CodemodeSandboxBase,
 } from "@earendil-works/pi-codemode/portable";
 import {
@@ -140,7 +139,7 @@ export { CODEMODE_TOOL_NAME };
  * Bump for changes that affect replaying a recorded run, such as interpreting results or start data differently.
  * New globals, such as `models.docs`, do not affect replay: a run starts the VM with its saved list of globals.
  */
-export const CODEMODE_MODULE_VERSION = 7;
+export const CODEMODE_MODULE_VERSION = 8;
 
 export const CODEMODE_BACKGROUND_TASK_NAME = "pi.codemode.background";
 
@@ -171,8 +170,6 @@ type Start = {
 	maxOutputTokens: number;
 	/** Per-run random nonce used to mint deterministic yet unguessable attachment handles across replays. */
 	attachmentNonce?: string;
-	/** Legacy runs embedded the snapshot instead of using a task marker. */
-	store?: Record<string, JsonValue>;
 };
 
 type StoredSourceOptions = {
@@ -1148,10 +1145,11 @@ class CodemodeCall {
 		const attachmentNonce = randomHex(16);
 		type Found =
 			| { kind: "done"; done: ToolExecutionResult }
+			| { kind: "incompatible"; version: number; deadline: number | undefined }
 			| {
 					kind: "started";
 					start: Start;
-					storeOptions: Pick<CodemodeRunOptions, "store" | "serializedStore">;
+					serializedStore: Record<string, string>;
 					journal: JournalEntry[];
 					firstIssued: number | undefined;
 					rerun: boolean;
@@ -1161,6 +1159,9 @@ class CodemodeCall {
 			const run = await tx.doc(CodemodeRunDoc, api.taskId);
 			if (run.result !== undefined)
 				return { kind: "done", done: copyJson(run.result as JsonValue) as ToolExecutionResult };
+			if (run.start !== undefined && run.start.version !== CODEMODE_MODULE_VERSION) {
+				return { kind: "incompatible", version: run.start.version, deadline: run.start.deadline };
+			}
 			const rerun = run.start !== undefined;
 			if (run.start === undefined) {
 				await tx.doc(CodemodeStoreSnapshotDoc, api.taskId);
@@ -1186,10 +1187,7 @@ class CodemodeCall {
 			return {
 				kind: "started",
 				start,
-				storeOptions:
-					start.store === undefined
-						? { serializedStore: await loadCodemodeStore(tx, api.conversationId, rerun ? api.taskId : undefined) }
-						: { store: start.store },
+				serializedStore: await loadCodemodeStore(tx, api.conversationId, rerun ? api.taskId : undefined),
 				journal: copyJson(journal.entries as unknown as JsonValue) as unknown as JournalEntry[],
 				firstIssued: journal.firstIssued,
 				rerun,
@@ -1200,6 +1198,16 @@ class CodemodeCall {
 			};
 		}, context);
 		if (found.kind === "done") return found.done;
+		if (found.kind === "incompatible") {
+			if (found.deadline !== undefined) {
+				await this.findDeadline(found.deadline);
+			}
+			return this.decide(
+				errorResult(
+					`The script cannot resume: it started under code mode version ${found.version}, this is ${CODEMODE_MODULE_VERSION}.`,
+				),
+			);
+		}
 		this.start = found.start;
 		for (const [handle, record] of Object.entries(found.attachments)) {
 			this.attachments.set(handle, record);
@@ -1218,13 +1226,6 @@ class CodemodeCall {
 
 		if (this.start.deadline !== undefined) await this.findDeadline(this.start.deadline);
 
-		if (this.start.version !== CODEMODE_MODULE_VERSION) {
-			return this.decide(
-				errorResult(
-					`The script cannot resume: it started under code mode version ${this.start.version}, this is ${CODEMODE_MODULE_VERSION}.`,
-				),
-			);
-		}
 		const remaining = this.start.deadline === undefined ? undefined : this.start.deadline - this.api.now();
 		if (remaining !== undefined && remaining <= 0) return this.timedOut();
 
@@ -1243,7 +1244,7 @@ class CodemodeCall {
 					: { prepareImageField: (image) => prepareCodemodeImageField(image, this.options.images!) }),
 				reportParsePhase: true,
 				globals: this.start.globals,
-				...found.storeOptions,
+				serializedStore: found.serializedStore,
 				signal: this.controller.signal,
 				...(remaining === undefined ? {} : { timeoutMs: remaining }),
 				onStarted: (fingerprint) => void this.checkFingerprint(fingerprint),

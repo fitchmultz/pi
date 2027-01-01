@@ -233,7 +233,8 @@ describe("durable code mode execution", () => {
 		const start = vi.spyOn(chat.sandbox, "start");
 		const { harness, root } = await openChat(storage, chat.setup);
 		try {
-			const set = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`key_${i}`, { i }]));
+			const special = ["", "\0", "\ud800", "\udc00", "\ufffd", "😀", "__proto__"];
+			const set = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [special[i] ?? `key_${i}`, { i }]));
 			await harness.commit((tx) => applyCodemodeStoreWrites(tx, root.id, { set, delete: [] }), context);
 			const page = await storage.scanDocuments(
 				{
@@ -254,7 +255,10 @@ describe("durable code mode execution", () => {
 			expect(single.mock.calls.filter(([id]) => storeIds.has(id))).toHaveLength(0);
 			const [, launch] = required(start.mock.calls.at(0));
 			expect(launch.store).toBeUndefined();
-			expect(launch.serializedStore).toMatchObject({ key_0: '{"i":0}', key_299: '{"i":299}' });
+			expect(launch.serializedStore).toMatchObject({ key_299: '{"i":299}' });
+			for (const [i, key] of special.entries()) {
+				expect(launch.serializedStore?.[key]).toBe(`{"i":${i}}`);
+			}
 		} finally {
 			await harness.close(context);
 			await store?.close(context);

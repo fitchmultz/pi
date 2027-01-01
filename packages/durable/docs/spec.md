@@ -5297,9 +5297,12 @@ The code mode call uses these documents:
 - `pi.codemode.store.snapshot`: a task-scoped marker created in the same
   commit as `start`. Its creation sequence identifies the store state for
   that invocation and every replay without copying values into the run
-  document. Earlier runs may still have an embedded snapshot.
+  document. A start from an incompatible module version is rejected before
+  reading the journal or the store snapshot.
 - `pi.codemode.store`: one conversation document per key, with
-  `history: "rewindable"` and `fork: "asOf"`. A successful script's `store()`
+  `history: "rewindable"` and `fork: "asOf"`. The document address encodes UTF-16
+  code units as Base64 so escape-heavy keys stay within SQLite's row limit.
+  A successful script's `store()`
   writes and deletions commit with its `result`, preserving other keys
   written by concurrent scripts. Unchanged values in the old singleton
   remain readable; rewriting or deleting one removes it from that singleton.

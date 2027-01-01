@@ -55,6 +55,7 @@ import type {
 	Seq,
 	SessionDocFamilyToken,
 	SessionDocToken,
+	Storage,
 	StorageWrite,
 	StoredDocument,
 	SubmissionCreate,
@@ -75,7 +76,7 @@ import type {
 } from "../types.ts";
 import { ROOT_CONVERSATION_ID } from "../types.ts";
 import { prepareForkDocumentCopies } from "./forks.ts";
-import { documentKey, type GatedStorage, incarnationKey, scopeKey, tableKeys, taskKey } from "./keys.ts";
+import { documentKey, incarnationKey, scopeKey, tableKeys, taskKey } from "./keys.ts";
 
 type AnyTaskRecord = TaskRecord<JsonValue, JsonValue, JsonValue>;
 
@@ -142,7 +143,7 @@ export type AdoptedDocuments = {
 export interface TransactionHost {
 	readonly maxEntryBytes: number | undefined;
 	/** Reads wait while their key has an unpublished writer (`GatedStorage`). */
-	readonly storage: GatedStorage;
+	readonly storage: Storage & { readonly visitDocuments: NonNullable<Storage["visitDocuments"]> };
 	/** Wait while `key` has an unpublished writer; `undefined` when it has none. */
 	touch(key: string): Promise<void> | undefined;
 	/** Wall clock for task lifecycle times. */

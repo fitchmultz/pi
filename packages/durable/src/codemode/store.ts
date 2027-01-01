@@ -4,13 +4,48 @@ import type { CodemodeStoreWrites } from "@earendil-works/pi-codemode/portable";
 import { MAX_STORE_TOTAL_CHARS } from "@earendil-works/pi-codemode/store-limits";
 import { defineDoc, defineDocFamily, materializeDocument } from "../documents.ts";
 import { Transaction } from "../session/transaction.ts";
+import { fromBase64, toBase64 } from "../tools/image-processor.ts";
 import type { ConversationId, EntryId, JsonObject, Session, TaskId, Tx } from "../types.ts";
 
 const STORE_KIND = "pi.codemode.store";
 const CHECKPOINT_DELTAS = 64;
+const KEY_PREFIX = "u";
 
 type LegacyStore = { values: Record<string, JsonValue> };
 type StoreValue = { value: JsonValue };
+
+function encodeStoreKey(key: string): string {
+	// Native SQLite stores the address both as a column and in the JSON record. Base64 bounds both copies without
+	// JSON's worst-case escaping. Encode code units explicitly to preserve lone surrogates on every host.
+	const bytes = new Uint8Array(key.length * 2);
+	const units = new DataView(bytes.buffer);
+	for (let i = 0; i < key.length; i++) {
+		units.setUint16(i * 2, key.charCodeAt(i), true);
+	}
+	// Even the empty string has a nonempty document key, distinct from the unkeyed legacy document.
+	return KEY_PREFIX + toBase64(bytes);
+}
+
+function decodeStoreKey(encoded: string): string {
+	if (!encoded.startsWith(KEY_PREFIX)) {
+		throw new TypeError("Invalid codemode store key prefix");
+	}
+	const bytes = fromBase64(encoded.slice(KEY_PREFIX.length));
+	if (bytes.length % 2 !== 0) {
+		throw new TypeError("Invalid codemode store key length");
+	}
+	const units = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const parts: string[] = [];
+	const chunk = new Uint16Array(Math.min(8192, bytes.length / 2));
+	for (let start = 0; start < bytes.length; start += chunk.length * 2) {
+		const length = Math.min(chunk.length, (bytes.length - start) / 2);
+		for (let offset = 0; offset < length; offset++) {
+			chunk[offset] = units.getUint16(start + offset * 2, true);
+		}
+		parts.push(String.fromCharCode(...chunk.subarray(0, length)));
+	}
+	return parts.join("");
+}
 
 /** Legacy singleton, still read alongside the keyed documents until its keys are replaced or deleted. */
 export const LegacyCodemodeStoreDoc = defineDoc<LegacyStore>({
@@ -106,13 +141,12 @@ async function snapshotCodemodeStore<T>(
 					}
 				}
 			} else {
-				const decoded: unknown = JSON.parse(key);
 				const materialized = materializeDocument(CodemodeStoreValueDoc.definition, document);
-				if (typeof decoded !== "string" || !Object.hasOwn(materialized, "value")) {
+				if (!Object.hasOwn(materialized, "value")) {
 					throw new TypeError(`Invalid codemode store document ${document.record.id}`);
 				}
 				const { value } = materialized;
-				values[decoded] = project(value);
+				values[decodeStoreKey(key)] = project(value);
 			}
 		},
 		cut,
@@ -137,8 +171,7 @@ export async function applyCodemodeStoreWrites(
 		if (key.length >= MAX_STORE_TOTAL_CHARS) {
 			continue;
 		}
-		// JSON string keys distinguish "", NUL, and lone surrogates without putting them in a document identity.
-		await tx.retireDoc(CodemodeStoreValueDoc, conversationId, JSON.stringify(key));
+		await tx.retireDoc(CodemodeStoreValueDoc, conversationId, encodeStoreKey(key));
 	}
 	for (const [key, value] of Object.entries(writes.set)) {
 		if (legacy !== undefined) {
@@ -147,6 +180,6 @@ export async function applyCodemodeStoreWrites(
 		if (!isJsonValue(value)) {
 			throw new TypeError(`Invalid JSON in codemode store write ${JSON.stringify(key.slice(0, 100))}`);
 		}
-		(await tx.doc(CodemodeStoreValueDoc, conversationId, JSON.stringify(key), value)).value = value;
+		(await tx.doc(CodemodeStoreValueDoc, conversationId, encodeStoreKey(key), value)).value = value;
 	}
 }

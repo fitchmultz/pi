@@ -2,6 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { DurableObjectSqliteDatabase } from "@earendil-works/chord/sqlite/cloudflare";
+import { MAX_STORE_TOTAL_CHARS } from "@earendil-works/pi-codemode/store-limits";
 import {
 	AssistantEntry,
 	InboxDoc,
@@ -164,6 +165,23 @@ describe("Durable Object SQLite schema", () => {
 });
 
 describe("Durable Object SQLite driver in workerd", () => {
+	it("stores and deletes a maximum-budget key without exceeding the SQLite row limit", async () => {
+		await runInDurableObject(fresh(), async (instance: TestSession) => {
+			const root = await instance.root();
+			const key = "\0".repeat(MAX_STORE_TOTAL_CHARS - 1);
+			await root.commit(
+				(tx) => applyCodemodeStoreWrites(tx, root.id, { set: { [key]: 1 }, delete: [] }),
+				context,
+			);
+			expect((await readCodemodeStore(instance.harness, root.id, context))[key]).toBe(1);
+			await root.commit(
+				(tx) => applyCodemodeStoreWrites(tx, root.id, { set: {}, delete: [key] }),
+				context,
+			);
+			expect(Object.keys(await readCodemodeStore(instance.harness, root.id, context))).toHaveLength(0);
+		});
+	});
+
 	it("reads the Codemode store's revisions at the selected snapshot via the native cursor", async () => {
 		await runInDurableObject(fresh(), async (instance: TestSession) => {
 			const root = await instance.root();

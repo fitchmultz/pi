@@ -17,16 +17,22 @@ describe("built-in document checkpoint policies", () => {
 		const { session, storage } = openTestSession();
 		try {
 			const conversationId = await createConversation(session);
-			const key = JSON.stringify("counter");
 			let cutoff = await session.commit(async (tx) => {
 				await applyCodemodeStoreWrites(tx, conversationId, { set: { counter: 0 }, delete: [] });
 				return (await tx.appendEntry(conversationId, { kind: "test.counter" })).id;
 			}, context);
-			const record = await storage.findDocument(
-				{ kind: CodemodeStoreValueDoc.definition.kind, scope: { kind: "conversation", conversationId }, key },
-				"current",
+			const { items } = await storage.scanDocuments(
+				{
+					kind: CodemodeStoreValueDoc.definition.kind,
+					scope: { kind: "conversation", conversationId },
+					at: "current",
+				},
+				2,
+				undefined,
 				context,
 			);
+			expect(items).toHaveLength(1);
+			const record = items.at(0);
 			if (record === undefined) {
 				throw new Error("Expected codemode store");
 			}
