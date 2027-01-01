@@ -176,15 +176,23 @@ async function runOnce(
 	const started = performance.now();
 	try {
 		// Child close doesn't wait for parent-side file streams to open or finish writing.
-		await using events = await open(eventsPath, "w");
-		await using errors = await open(join(dir, `run-${index}.err`), "w");
-		const child = spawn(pi, piArgs, {
-			cwd,
-			env,
-			// pi -p reads piped stdin as part of the prompt and would wait for it to end.
-			stdio: ["ignore", events.fd, errors.fd],
-		});
-		await once(child, "close");
+		const events = await open(eventsPath, "w");
+		try {
+			const errors = await open(join(dir, `run-${index}.err`), "w");
+			try {
+				const child = spawn(pi, piArgs, {
+					cwd,
+					env,
+					// pi -p reads piped stdin as part of the prompt and would wait for it to end.
+					stdio: ["ignore", events.fd, errors.fd],
+				});
+				await once(child, "close");
+			} finally {
+				await errors.close();
+			}
+		} finally {
+			await events.close();
+		}
 	} finally {
 		rmSync(cwd, { recursive: true, force: true });
 	}
