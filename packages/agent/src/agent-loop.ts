@@ -290,6 +290,12 @@ async function runLoop(
 		request.model = model ?? request.model;
 		if (thinkingLevel !== undefined) request.reasoning = thinkingLevel === "off" ? undefined : thinkingLevel;
 	};
+	const finishAbortedTurn = async () => {
+		const message = runFailureMessage(request.model, signal?.reason, "aborted");
+		await appendInput(message, currentContext, newMessages, emit);
+		await config.finishTurn?.({ message, toolResults: [], context: currentContext, newMessages }, signal);
+		await emit({ type: "turn_end", message, toolResults: [] });
+	};
 	let lastCompletedTurn: PrepareNextTurnContext | undefined;
 	let receipts: ResultReceipt[] = [];
 	// Low-level callers retain their async polls. Agent's queues instead hand out restorable selections.
@@ -324,16 +330,12 @@ async function runLoop(
 					pendingMessages = (await config.getSteeringMessages?.()) || [];
 				}
 				if (signal?.aborted) break;
-				if (!selected || config.prepareNextTurn) {
-					additional = queues?.steering(selected ? "additional" : "first")?.take();
-				}
 				await emit({ type: "turn_start" });
-			} else if (!signal?.aborted) {
-				additional = queues?.steering(selected ? "additional" : "first")?.take();
 			}
 			if (!signal?.aborted) {
-				// A selected follow-up stays first, and any selected batch occupies the
-				// one-at-a-time slot. Later arrivals remain eligible for request admission.
+				// After awaited turn_start handlers, take native steering once. Keep
+				// selected input first and respect any occupied one-at-a-time slot.
+				additional = queues?.steering(selected ? "additional" : "first")?.take();
 				const messages = declareToolChanges(currentContext, [
 					...preparedMessages,
 					...pendingMessages,
@@ -393,7 +395,7 @@ async function runLoop(
 			);
 			if (!signal?.aborted && requestUpdate) applyRequestUpdate(requestUpdate);
 		}
-		let response = !signal?.aborted
+		const response = !signal?.aborted
 			? await streamAssistantResponse(
 					currentContext,
 					newMessages,
@@ -406,10 +408,8 @@ async function runLoop(
 				)
 			: undefined;
 		if (!response) {
-			// A turn that already started still finishes normally when Stop prevents dispatch.
-			const message = runFailureMessage(request.model, signal?.reason, "aborted");
-			await appendInput(message, currentContext, newMessages, emit);
-			response = { message, submittedToolResults: [] };
+			await finishAbortedTurn();
+			break;
 		}
 		const { message, submittedToolResults } = response;
 		if (request.renewPersistentDeadline) request.renewPersistentDeadline = false;
@@ -446,6 +446,9 @@ async function runLoop(
 			}
 		}
 
+		// Only cancellation of the tool batch itself requires a terminal reply.
+		// Stop during a later boundary handler just prevents the next turn.
+		const interruptedToolBatch = hasMoreToolCalls && signal?.aborted;
 		// Boundary handlers can edit the original objects. Retain only the immutable
 		// text and identity of this batch, never a copy of the request or tool details.
 		receipts = toolResults.flatMap((source) => {
@@ -464,7 +467,14 @@ async function runLoop(
 		const decision = await config.finishTurn?.(lastCompletedTurn, signal);
 		await emit({ type: "turn_end", message, toolResults });
 
-		if (signal?.aborted || decision?.action === "end" || isPersistentDeadlineExceeded(message)) break;
+		if (decision?.action === "end" || isPersistentDeadlineExceeded(message)) break;
+		if (signal?.aborted) {
+			if (interruptedToolBatch) {
+				await emit({ type: "turn_start" });
+				await finishAbortedTurn();
+			}
+			break;
+		}
 		// Natural work satisfies this turn's continuation; it never adds a later request.
 		if (queues) selected = queues.steering("first")?.take();
 		else pendingMessages = (await config.getSteeringMessages?.()) ?? [];

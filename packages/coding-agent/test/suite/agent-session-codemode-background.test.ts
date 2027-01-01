@@ -679,7 +679,8 @@ describe("codemode background runs", () => {
 		};
 		const harness = await setup([tool], [toolExtension(run.tool)]);
 		await promptTool(harness, "deferred_run");
-		const prompt = promptTool(harness, "foreground", ["aborted", "history", "turn", "after completion"]);
+		const requestCount = harness.faux.state.callCount;
+		const prompt = promptTool(harness, "foreground", ["history", "turn", "after completion"]);
 		await foreground.started;
 		harness.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
 
@@ -702,6 +703,7 @@ describe("codemode background runs", () => {
 		expect(completionText(await waitForCompletion(harness, "test-background"))).toBe("work output");
 		await harness.session.waitForIdle();
 		expect(harness.session.getLastAssistantText()).toBe("after completion");
+		expect(harness.faux.state.callCount - requestCount).toBe(4);
 		expect(
 			harness.events.filter((e) => e.type === "agent_start" || e.type === "compaction_end").map((e) => e.type),
 		).toEqual(["agent_start", "agent_start", "compaction_end", "agent_start"]);

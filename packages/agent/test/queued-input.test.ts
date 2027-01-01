@@ -3,9 +3,12 @@ import { Agent } from "../src/agent.ts";
 import { runAgentLoop } from "../src/agent-loop.ts";
 import type { AgentMessage } from "../src/types.ts";
 import {
+	createAssistantMessage,
 	createDoneStream,
 	createLoopConfig,
+	createNoopTool,
 	createTextAssistantMessage,
+	createToolCall,
 	createTurnStreamFn,
 	createUserMessage,
 	extractUserTexts,
@@ -139,6 +142,38 @@ describe("queued request input (PSA-330)", () => {
 		expect(requests).toEqual([["follow-up"], ["follow-up", "late steering"]]);
 	});
 
+	it("includes steering from awaited turn_start after the selected input on a normal tool continuation", async () => {
+		const tool = createNoopTool();
+		const response = createAssistantMessage([createToolCall("1", tool.name, {})], "toolUse");
+		const requests: string[][] = [];
+		const agent = new Agent({
+			steeringMode: "all",
+			initialState: {
+				tools: [
+					{
+						...tool,
+						execute: (id) => {
+							agent.steer(createUserMessage("selected"));
+							return tool.execute(id, {});
+						},
+					},
+				],
+			},
+			streamFn: createTurnStreamFn(
+				[() => createDoneStream(response, "toolUse"), () => createDoneStream(createTextAssistantMessage("done"))],
+				(_index, context) => requests.push(extractUserTexts(context.messages)),
+			),
+		});
+		agent.subscribe(async (event) => {
+			if (event.type === "turn_start" && requests.length === 1) {
+				await Promise.resolve();
+				agent.steer(createUserMessage("late steering"));
+			}
+		});
+		await agent.prompt(createUserMessage("start"));
+		expect(requests).toEqual([["start"], ["start", "selected", "late steering"]]);
+	});
+
 	it("only returns unjournaled input if Stop interrupts selected message application", async () => {
 		const first = createUserMessage("journaled");
 		const second = createUserMessage("interrupted");
@@ -194,6 +229,70 @@ describe("queued request input (PSA-330)", () => {
 		expect(events).toEqual(["turn_start", "finish:aborted", "turn_end", "agent_end"]);
 		expect(extractUserTexts(identityConverter(agent.state.messages))).toEqual(["start"]);
 	});
+
+	it.each(["tool execution", "turn_end"] as const)(
+		"settles Stop during %s without dispatching the queued input",
+		async (phase) => {
+			const events: string[] = [];
+			const steering = createUserMessage("queued steering");
+			const followUp = createUserMessage("queued follow-up");
+			const tool = createNoopTool();
+			const response = createAssistantMessage([createToolCall("1", tool.name, {})], "toolUse");
+			const agent = new Agent({
+				initialState: {
+					tools: [
+						{
+							...tool,
+							execute: async (id) => {
+								agent.steer(steering);
+								agent.followUp(followUp);
+								if (phase === "tool execution") {
+									agent.abort();
+								}
+								return tool.execute(id, {});
+							},
+						},
+					],
+				},
+				prepareNextTurn: (): undefined => {
+					events.push("prepare next turn");
+				},
+				prepareRequest: () => {
+					events.push("prepare request");
+				},
+				finishTurn: ({ message }) => {
+					events.push(`finish:${message.stopReason}`);
+				},
+				streamFn: createTurnStreamFn([() => createDoneStream(response, "toolUse")], () => events.push("request")),
+			});
+			agent.subscribe(async (event) => {
+				if (event.type === "turn_start" || event.type === "agent_end") {
+					events.push(event.type);
+				} else if (event.type === "message_end" && event.message.role === "toolResult") {
+					events.push("tool result");
+				} else if (event.type === "turn_end" && event.message.role === "assistant") {
+					events.push(`turn_end:${event.message.stopReason}`);
+					if (phase === "turn_end") {
+						await Promise.resolve();
+						agent.abort();
+					}
+				}
+			});
+			await agent.prompt(createUserMessage("start"));
+			expect(events).toEqual([
+				"turn_start",
+				"prepare request",
+				"request",
+				"tool result",
+				"finish:toolUse",
+				"turn_end:toolUse",
+				...(phase === "tool execution" ? ["turn_start", "finish:aborted", "turn_end:aborted"] : []),
+				"agent_end",
+			]);
+			expect(agent.getQueuedMessages()).toEqual({ steering: [steering], followUp: [followUp] });
+			expect(extractUserTexts(identityConverter(agent.state.messages))).toEqual(["start"]);
+		},
+	);
 
 	it.each(["all", "one-at-a-time"] as const)("stages then closes request admission in %s mode", async (mode) => {
 		const selected = createUserMessage("first correction");

@@ -397,6 +397,14 @@ function withoutDeletedHeaders(headers: ProviderHeaders | undefined): Record<str
 
 type CustomMessageOptions = Parameters<ReplacedSessionContext["sendMessage"]>[1];
 
+type DeferredSettledAction =
+	| { kind: "prompt"; action: () => Promise<void>; onError?: PromptOptions["preflightRejected"] }
+	| {
+			kind: "custom";
+			message: Pick<CustomMessage, "customType" | "details">;
+			action: (handoff: () => void) => Promise<void>;
+	  };
+
 interface ReloadOptions {
 	beforeRetire?: () => void;
 	beforeSessionStart?: () => void | Promise<void>;
@@ -795,11 +803,8 @@ export class AgentSession {
 	private _lastActivityOutcome: AgentActivityOutcome = "completed";
 	private _runLifecycle: RunLifecycle | undefined;
 	private _settledEmission: PromiseWithResolvers<void> | undefined;
-	private readonly _deferredSettledActions: Array<{
-		action: () => Promise<void>;
-		onError?: PromptOptions["preflightRejected"];
-	}> = [];
-	private readonly _settledBatches = new Set<{ remaining: number }>();
+	private readonly _deferredSettledActions: DeferredSettledAction[] = [];
+	private readonly _settledBatches = new Set<{ actions: DeferredSettledAction[]; next: number }>();
 
 	private _resourceLoader: ResourceLoader;
 	private _customTools: ToolDefinition[];
@@ -2745,10 +2750,15 @@ export class AgentSession {
 			this._cacheWarmer?.onAgentSettled();
 			if (aborted && runner.hasHandlers("agent_settled")) {
 				const { steering, followUp } = this.agent.getQueuedMessages();
+				const deferredActions = [
+					...this._deferredSettledActions,
+					...Array.from(this._settledBatches).flatMap(({ actions, next }) => actions.slice(next)),
+				];
 				const pendingCustomMessages = [
 					...[...steering, ...followUp].filter((message) => message.role === "custom"),
 					...this._compactionInputs.flatMap((input) => (input.kind === "custom" ? [input.payload.message] : [])),
 					...this._pendingNextTurnMessages,
+					...deferredActions.flatMap((input) => (input.kind === "custom" ? [input.message] : [])),
 				].map(({ customType, details }) => ({ customType, details }));
 				await runner.emit({ type: "agent_settled", aborted, pendingCustomMessages });
 			} else {
@@ -2762,23 +2772,32 @@ export class AgentSession {
 
 		const deferred = this._deferredSettledActions.splice(0);
 		if (deferred.length > 0) {
-			const batch = { remaining: deferred.length };
+			const batch = { actions: deferred, next: 0 };
 			this._settledBatches.add(batch);
 			try {
-				for (const { action, onError } of deferred) {
+				for (const [index, input] of deferred.entries()) {
 					// An accepted wake belongs to this session, not its extension generation. Keep
 					// it pending through reload so the incoming runner cannot replay it too.
 					// A run started by the incoming startup hook must not wait on its own caller.
 					const owner = runner === this._extensionRunner ? runner : this._reloadingRunner;
 					const reload = owner?.pendingUIReload;
 					if (reload) await reload;
-					// The action can itself settle a run. Only unstarted siblings are still pending.
-					batch.remaining--;
+					// The action can itself settle a run. A custom send stays pending through media
+					// preparation, then its new owner accounts for it.
+					const handoff = () => {
+						batch.next = index + 1;
+					};
 					try {
-						this.workingSessionGate.admitTurn(this._extensionRunner);
-						await action();
+						try {
+							if (input.kind === "prompt") handoff();
+							this.workingSessionGate.admitTurn(this._extensionRunner);
+							if (input.kind === "custom") await input.action(handoff);
+							else await input.action();
+						} finally {
+							handoff();
+						}
 					} catch (err) {
-						onError?.(err);
+						if (input.kind === "prompt") input.onError?.(err);
 						this._extensionRunner.emitError({
 							extensionPath: "<runtime>",
 							event: "agent_settled",
@@ -4541,11 +4560,11 @@ export class AgentSession {
 		const runner = this._extensionRunner;
 		this._assertPromptNotCancelled(generation);
 		if (this._settledEmission && this._compactionInputGeneration() === undefined) {
-			this._deferTurn(
-				runner,
-				() => this.workingSessionGate.run(() => this._prompt(text, options, generation)),
-				options?.preflightRejected,
-			);
+			this._deferTurn(runner, {
+				kind: "prompt",
+				action: () => this.workingSessionGate.run(() => this._prompt(text, options, generation)),
+				onError: options?.preflightRejected,
+			});
 			return;
 		}
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
@@ -4621,14 +4640,14 @@ export class AgentSession {
 				if (this._holdCompactionPrompt(prepared.text, options, prepared)) return Promise.resolve();
 			}
 			if (!dispatch && this._settledEmission) {
-				this._deferTurn(
-					runner,
-					() =>
+				this._deferTurn(runner, {
+					kind: "prompt",
+					action: () =>
 						this.workingSessionGate.run(() =>
 							this._submitPreparedPrompt(this._extensionRunner, prepared, options, generation),
 						),
-					options?.preflightRejected,
-				);
+					onError: options?.preflightRejected,
+				});
 				return Promise.resolve();
 			}
 			if (this.isStreaming || dispatch?.queueOnly) {
@@ -4668,13 +4687,9 @@ export class AgentSession {
 		while (this._settledEmission) await raceWithAbortSignal(this._settledEmission.promise, signal);
 	}
 
-	private _deferTurn(
-		runner: ExtensionRunner,
-		action: () => Promise<void>,
-		onError?: PromptOptions["preflightRejected"],
-	): void {
+	private _deferTurn(runner: ExtensionRunner, deferred: DeferredSettledAction): void {
 		if (!runner.isDrainingSettledHandler) this.workingSessionGate.admitTurn(runner);
-		this._deferredSettledActions.push({ action, onError });
+		this._deferredSettledActions.push(deferred);
 	}
 
 	/**
@@ -5193,6 +5208,7 @@ export class AgentSession {
 	private async _sendCustomMessage<T = unknown>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details" | "followUpKey">,
 		options?: CustomMessageOptions,
+		handoff?: () => void,
 	): Promise<void> {
 		const runner = this._extensionRunner;
 		const wakes = options?.triggerTurn && options.deliverAs !== "nextTurn";
@@ -5208,12 +5224,18 @@ export class AgentSession {
 				followUp,
 				payload: { kind: "draft", message: { customType, content: content ?? [], display, details, followUpKey } },
 			});
+			handoff?.();
 			return;
 		}
 		// Extension sends are fire-and-forget. Record the wake before image processing
 		// can outlive the handler that owns it, and normalize just once at delivery.
 		if (wakes && this._settledEmission && !this.isStreaming) {
-			this._deferTurn(runner, () => this.sendCustomMessage(message, options));
+			this._deferTurn(runner, {
+				kind: "custom",
+				message,
+				action: (take) => this.workingSessionGate.run(() => this._sendCustomMessage(message, options, take)),
+			});
+			handoff?.();
 			return;
 		}
 		const preparation = this._normalizeCustomMessage(message, followUp);
@@ -5230,9 +5252,11 @@ export class AgentSession {
 					followUp,
 					payload: { kind: "prepared", message: appMessage },
 				});
+				handoff?.();
 				return;
 			}
 		}
+		handoff?.();
 		await this._deliverCustomMessage(runner, appMessage, options);
 	}
 
@@ -5274,11 +5298,15 @@ export class AgentSession {
 		} else if (options?.triggerTurn) {
 			// A streaming send may have entered settlement while normalizing its images.
 			if (this._settledEmission) {
-				this._deferTurn(runner, () =>
-					this.workingSessionGate.run(() =>
-						this._deliverCustomMessage(this._extensionRunner, appMessage, options),
-					),
-				);
+				this._deferTurn(runner, {
+					kind: "custom",
+					message: appMessage,
+					action: (handoff) =>
+						this.workingSessionGate.run(() => {
+							handoff();
+							return this._deliverCustomMessage(this._extensionRunner, appMessage, options);
+						}),
+				});
 				return;
 			}
 			await this._startRun(runner, { messageType: "custom", message: appMessage });
@@ -5399,7 +5427,7 @@ export class AgentSession {
 			return true;
 		}
 		for (const batch of this._settledBatches) {
-			if (batch.remaining > 0) return true;
+			if (batch.next < batch.actions.length) return true;
 		}
 		return false;
 	}

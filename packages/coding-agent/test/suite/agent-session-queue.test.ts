@@ -826,6 +826,59 @@ describe("AgentSession queue characterization", () => {
 		expect(getAssistantTexts(harness)).toEqual(["interrupted", "reports handled"]);
 	});
 
+	it("reports deferred custom wakes that a stopped sibling has not handed off", async () => {
+		const started = Promise.withResolvers<void>();
+		const pending: AgentSettledEvent["pendingCustomMessages"][] = [];
+		let first = true;
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					const send = (id: string) =>
+						pi.sendMessage(
+							{ customType: "report", content: id, details: { id }, display: false },
+							{ triggerTurn: true },
+						);
+					pi.on("agent_settled", (event) => {
+						if (first) {
+							first = false;
+							send("first wake");
+							send("second wake");
+						} else if (event.aborted) {
+							pending.push(event.pendingCustomMessages);
+						}
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage("initial"),
+			async (_context, { signal } = {}) => {
+				started.resolve();
+				if (signal && !signal.aborted) {
+					await new Promise<void>((resolve) => {
+						signal.addEventListener("abort", () => resolve(), { once: true });
+					});
+				}
+				return fauxAssistantMessage("", { stopReason: "aborted" });
+			},
+			fauxAssistantMessage("resumed"),
+		]);
+
+		const turn = harness.session.prompt("start");
+		await started.promise;
+		await harness.session.abort();
+		await turn;
+
+		expect(pending).toEqual([[{ customType: "report", details: { id: "second wake" } }]]);
+		expect(harness.session.messages.filter((message) => message.role === "custom").map(getMessageText)).toEqual([
+			"first wake",
+			"second wake",
+		]);
+		expect(harness.faux.state.callCount).toBe(3);
+		expect(harness.session.hasPendingMessages).toBe(false);
+	});
+
 	it.each([
 		{ mode: "steer", options: { triggerTurn: true, deliverAs: "steer" as const }, responses: 2 },
 		{ mode: "followUp", options: { triggerTurn: true, deliverAs: "followUp" as const }, responses: 3 },
