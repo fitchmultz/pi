@@ -151,7 +151,7 @@ describe("InteractiveMode tree navigation availability", () => {
 		ui.session.isStreaming = true;
 		ui.session.navigateTree.mockImplementation(async () => {
 			expect(ui.session.isStreaming).toBe(false);
-			expect(ui.restoreQueuedMessagesToEditor).toHaveBeenCalledExactlyOnceWith({ scope: "user" });
+			expect(ui.restoreQueuedMessagesToEditor).toHaveBeenCalledExactlyOnceWith();
 			return { cancelled };
 		});
 

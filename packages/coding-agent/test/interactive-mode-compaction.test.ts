@@ -314,10 +314,11 @@ describe("InteractiveMode compaction events", () => {
 	test("routes interactive response aborts through AgentSession", () => {
 		const abort = vi.fn(async () => {});
 		const ui = {
-			clearAllQueues: () => ({ steering: [], followUp: [] }),
+			getQueuedEditorPrompts: () => ({ steering: [], followUp: [] }),
+			compactionQueuedMessages: [],
 			editorSubmissions: new Set(),
 			updatePendingMessagesDisplay: vi.fn(),
-			session: { abort },
+			session: { abort, clearQueue: vi.fn() },
 		};
 		const restoreQueuedMessagesToEditor = Reflect.get(InteractiveMode.prototype, "restoreQueuedMessagesToEditor") as (
 			this: typeof ui,
@@ -342,19 +343,17 @@ describe("InteractiveMode compaction events", () => {
 			origin: { kind: "unknown" as const },
 		};
 		const returnedHuman = { text: "in-flight human", origin: { kind: "human" as const } };
-		const returnedExt = { text: "in-flight ext", origin: { kind: "extension" as const } };
 
 		const clearQueue = vi.fn();
 		const prependPromptsToEditor = vi.fn();
 		const abort = vi.fn(async (reclaim?: (returned: Array<{ text: string; origin?: { kind: string } }>) => void) => {
-			reclaim?.([returnedHuman, returnedExt]);
+			reclaim?.([returnedHuman]);
 		});
 
 		const ui = {
 			compactionQueuedMessages: [humanSteer, agentSteer, legacyFollowUp],
 			editorSubmissions: new Set(),
-			getAllQueuedMessages: Reflect.get(InteractiveMode.prototype, "getAllQueuedMessages"),
-			clearAllQueues: Reflect.get(InteractiveMode.prototype, "clearAllQueues"),
+			getQueuedEditorPrompts: Reflect.get(InteractiveMode.prototype, "getQueuedEditorPrompts"),
 			prependPromptsToEditor,
 			updatePendingMessagesDisplay: vi.fn(),
 			session: {
@@ -371,10 +370,10 @@ describe("InteractiveMode compaction events", () => {
 		};
 		const restoreQueuedMessagesToEditor = Reflect.get(InteractiveMode.prototype, "restoreQueuedMessagesToEditor") as (
 			this: typeof ui,
-			options?: { abort?: boolean; scope?: "all" | "user" },
+			options?: { abort?: boolean },
 		) => number;
 
-		const restored = restoreQueuedMessagesToEditor.call(ui, { abort: true, scope: "user" });
+		const restored = restoreQueuedMessagesToEditor.call(ui, { abort: true });
 
 		expect(restored).toBe(2);
 		expect(clearQueue).toHaveBeenCalledWith("user");

@@ -212,7 +212,7 @@ describe("InteractiveMode pending user bash output", () => {
 		for (const name of [
 			"setToolsExpanded",
 			"updatePendingMessagesDisplay",
-			"getAllQueuedMessages",
+			"getQueuedEditorPrompts",
 			"flushPendingBashComponents",
 			"handleEvent",
 		]) {

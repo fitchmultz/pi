@@ -2797,7 +2797,7 @@ export class InteractiveMode {
 			mode: "tui",
 			managedHost: this.options?.managedRestart?.host,
 			abortHandler: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true, scope: "user" });
+				this.restoreQueuedMessagesToEditor({ abort: true });
 			},
 			commandContextActions: {
 				waitForIdle: () => this.session.waitForIdle(),
@@ -3220,7 +3220,7 @@ export class InteractiveMode {
 			isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
 			signal: this.session.agent.signal,
 			abort: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true, scope: "user" });
+				this.restoreQueuedMessagesToEditor({ abort: true });
 			},
 			hasPendingMessages: () => this.session.hasPendingMessages,
 			shutdown: () => {
@@ -4048,7 +4048,7 @@ export class InteractiveMode {
 				return;
 			}
 			if (this.session.isStreaming || [...this.editorSubmissions].some(({ kind }) => kind === "pending")) {
-				this.restoreQueuedMessagesToEditor({ abort: true, scope: "user" });
+				this.restoreQueuedMessagesToEditor({ abort: true });
 			} else if (this.session.isBashRunning) {
 				this.session.abortBash();
 			} else if (this.isBashMode) {
@@ -6199,7 +6199,7 @@ export class InteractiveMode {
 	}
 
 	private handleDequeue(): void {
-		const restored = this.restoreQueuedMessagesToEditor({ scope: "user" });
+		const restored = this.restoreQueuedMessagesToEditor();
 		if (restored === 0) {
 			this.showStatus("No queued prompts to restore");
 		} else {
@@ -6419,27 +6419,16 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	/**
-	 * Get queued prompts (read-only).
-	 * Combines session queue and compaction queue.
-	 */
-	private getAllQueuedMessages(scope?: "all" | "user"): { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } {
+	/** Combine human prompts in the session and local compaction queues. */
+	private getQueuedEditorPrompts(): { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } {
 		const queues = this.session.getQueuedUserPrompts();
-		const steering = scope === "user" ? queues.steering.filter(isHumanQueuedPrompt) : [...queues.steering];
-		const followUp = scope === "user" ? queues.followUp.filter(isHumanQueuedPrompt) : [...queues.followUp];
+		const steering = queues.steering.filter(isHumanQueuedPrompt);
+		const followUp = queues.followUp.filter(isHumanQueuedPrompt);
 		for (const prompt of this.compactionQueuedMessages) {
-			if (scope === "user" && !isHumanQueuedPrompt(prompt)) continue;
+			if (!isHumanQueuedPrompt(prompt)) continue;
 			(prompt.mode === "steer" ? steering : followUp).push(prompt);
 		}
 		return { steering, followUp };
-	}
-
-	private clearAllQueues(scope?: "all" | "user"): { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } {
-		const queues = this.getAllQueuedMessages(scope);
-		this.session.clearQueue(scope);
-		this.compactionQueuedMessages =
-			scope === "user" ? this.compactionQueuedMessages.filter((prompt) => !isHumanQueuedPrompt(prompt)) : [];
-		return queues;
 	}
 
 	private takeDraft(text: string, markers = this.editor.atomicMarkers): QueuedPrompt {
@@ -6456,7 +6445,7 @@ export class InteractiveMode {
 		this.pendingMessagesContainer.clear();
 		for (const component of this.pendingBashComponents) this.pendingMessagesContainer.addChild(component);
 		const submitted = this.session.getSubmittedSteeringPrompts().filter(isHumanQueuedPrompt);
-		const { steering: steeringMessages, followUp: followUpMessages } = this.getAllQueuedMessages("user");
+		const { steering: steeringMessages, followUp: followUpMessages } = this.getQueuedEditorPrompts();
 		const unsent = rejectedPrompts(this.editorSubmissions);
 		if (!submitted.length && !steeringMessages.length && !followUpMessages.length && !unsent.length) return;
 		populatePendingQueue(
@@ -6473,24 +6462,25 @@ export class InteractiveMode {
 		);
 	}
 
-	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; scope?: "all" | "user" }): number {
+	private restoreQueuedMessagesToEditor(options?: { abort?: boolean }): number {
 		if (options?.abort) this.options?.managedRestart?.interrupt();
-		const { steering, followUp } = this.clearAllQueues(options?.scope);
+		const { steering, followUp } = this.getQueuedEditorPrompts();
+		this.session.clearQueue("user");
+		this.compactionQueuedMessages = this.compactionQueuedMessages.filter((prompt) => !isHumanQueuedPrompt(prompt));
 		for (const submission of this.editorSubmissions) {
 			if (!options?.abort && submission.kind !== "rejected") continue;
 			const { prompt } = submission;
-			(prompt.mode === "steer" ? steering : followUp).push(prompt);
+			if (isHumanQueuedPrompt(prompt)) {
+				(prompt.mode === "steer" ? steering : followUp).push(prompt);
+			}
 			submission.kind = "recovered";
 			this.editorSubmissions.delete(submission);
 		}
-		const allQueued = [...steering, ...followUp].filter(isHumanQueuedPrompt);
+		const allQueued = [...steering, ...followUp];
 		if (allQueued.length) this.prependPromptsToEditor(allQueued);
 		this.updatePendingMessagesDisplay();
 		if (options?.abort) {
-			void this.session.abort((returned) => {
-				const human = returned.filter(isHumanQueuedPrompt);
-				if (human.length) this.prependPromptsToEditor(human);
-			});
+			void this.session.abort((returned) => this.prependPromptsToEditor(returned));
 		}
 		return allQueued.length;
 	}
@@ -7543,11 +7533,8 @@ export class InteractiveMode {
 
 					// The user committed to navigating: stop the active response first.
 					if (this.session.isStreaming) {
-						this.restoreQueuedMessagesToEditor({ scope: "user" });
-						await this.session.abort((returned) => {
-							const human = returned.filter(isHumanQueuedPrompt);
-							if (human.length) this.prependPromptsToEditor(human);
-						});
+						this.restoreQueuedMessagesToEditor();
+						await this.session.abort((returned) => this.prependPromptsToEditor(returned));
 					}
 
 					// Recheck after the dialogs and streaming abort, before replacing another operation's UI.
