@@ -1,4 +1,5 @@
 // Shared Darwin vnode watches for path resolution, file writes, and direct directory entries.
+import { AsyncResource } from "node:async_hooks";
 import { type BigIntStats, lstatSync, readlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -14,7 +15,19 @@ type Vnode = Pick<BigIntStats, "dev" | "ino">;
 type Registration = Vnode & { readonly close: () => void };
 type NativeWatch = (path: string, changes: boolean, notify: Notify) => Registration;
 type Changed = (paths: readonly string[], uncertain: ReadonlySet<string>) => void;
-type Binding = Registration & { revoked: boolean };
+type Shared = {
+	readonly key: string;
+	readonly handle: Registration;
+	ctime: bigint;
+	subscribers: Set<Binding>;
+	dispatching?: Set<Binding>;
+	revoked: boolean;
+};
+type Binding = {
+	readonly shared: Shared;
+	readonly notify: (binding: Binding, identity: boolean, error: NodeJS.ErrnoException | undefined) => void;
+	context: AsyncResource | undefined;
+};
 type Edge = { readonly stamp: string | undefined; readonly targets: Set<string> };
 type Interest = {
 	readonly binding: Binding;
@@ -27,12 +40,14 @@ type Node = { readonly path: string; readonly stats: BigIntStats };
 type Mode = "paths" | "directories" | "best-effort-files";
 type Coverage = { readonly fileContents: boolean; readonly directoryEntries: boolean };
 type Role = "identity" | "file" | "entries" | "edge";
-type Attach = (node: Node, step: Exclude<Role, "file"> | "terminal") => Interest | undefined;
+type Step = Exclude<Role, "file"> | "terminal";
+type Attach = (node: Node, step: Step) => Interest | undefined;
 
 const RETRY = new Error("path changed during registration");
 const MAX_SYNC_PASSES = 10; // Match the native file watchers' reconciliation budget.
 const MAX_SYMLINKS = 32; // Darwin's MAXSYMLINKS.
 const DENIED_CHECK_MS = 500;
+const registrations = new Map<string, Shared>();
 let nativeWatch: NativeWatch | undefined;
 
 function loadWatch(): NativeWatch {
@@ -99,6 +114,7 @@ function deniedStamp(stats: BigIntStats | undefined): string | undefined {
 /**
  * Watches the vnodes that resolve absolute paths, including writes to an explicit regular-file target. Directory
  * entry events are scoped to requested directories and to edges that are missing or cannot themselves be watched.
+ * A shared registration may already have a pending event when a watcher joins it.
  * Call sync before scanning and after invalidation.
  */
 export class DarwinPathWatcher {
@@ -132,23 +148,14 @@ export class DarwinPathWatcher {
 		if (this.#closed) {
 			return;
 		}
+		const previous = this.#interests;
 		const targets = watchTargets(paths, entryDirectories, this.#mode);
 		const watch = targets.size === 0 ? undefined : loadWatch();
 		const routes = new Map<string, string>();
 		const next = new Map<string, Interest>();
 		const denied = new Map<string, Edge>();
 		const observed = new Map<string, BigIntStats>();
-		const lookup = (path: string): BigIntStats | undefined => {
-			const known = observed.get(path);
-			if (known !== undefined) {
-				return known;
-			}
-			const stats = readNode(path);
-			if (stats !== undefined) {
-				observed.set(path, stats);
-			}
-			return stats;
-		};
+		const lookup = (path: string) => readObserved(path, observed);
 		for (let pass = 1; pass <= MAX_SYNC_PASSES; pass++) {
 			if (watch === undefined) {
 				break;
@@ -158,12 +165,7 @@ export class DarwinPathWatcher {
 					routes.set(
 						target,
 						trace(target, lookup, coverage, (node, step) => {
-							let role: Role;
-							if (step === "terminal") {
-								role = coverage.fileContents && node.stats.isFile() ? "file" : "identity";
-							} else {
-								role = step;
-							}
+							const role = resolveRole(step, node.stats, coverage);
 							const interest = this.#attach(watch, next, target, node, role);
 							if (interest === undefined && role !== "edge" && (role === "file" || node.stats.isDirectory())) {
 								recordEdge(denied, target, node.path, deniedStamp(node.stats));
@@ -175,6 +177,9 @@ export class DarwinPathWatcher {
 				break;
 			} catch (error) {
 				this.#closeUnused(next, this.#interests);
+				if (this.#superseded(previous)) {
+					return;
+				}
 				if (error !== RETRY) {
 					throw error;
 				}
@@ -188,26 +193,22 @@ export class DarwinPathWatcher {
 				observed.clear();
 			}
 		}
+		if (this.#superseded(previous)) {
+			this.#closeUnused(next, this.#interests);
+			return;
+		}
 		this.#closeUnused(this.#interests, next);
 		this.#interests = next;
 		this.#denied = denied;
+		this.#updateRoutes(routes);
 		this.#checkDeniedLater();
-		for (const [path, route] of this.#routes) {
-			// An ordinary re-sync can retire a vnode with a pending kernel event. Do not lose that invalidation.
-			const updated = routes.get(path);
-			if (updated !== undefined && updated !== route && !this.#reported.has(path)) {
-				this.#queue([path]);
-			}
-		}
-		this.#routes = routes;
-		this.#reported.clear();
 	}
 
 	/** Releases registrations and discards queued notifications. */
 	close(): void {
 		this.#closed = true;
 		for (const { binding } of this.#interests.values()) {
-			binding.close();
+			release(binding);
 		}
 		this.#interests.clear();
 		this.#denied.clear();
@@ -231,10 +232,11 @@ export class DarwinPathWatcher {
 		let interest = next.get(key);
 		if (interest === undefined) {
 			let binding = this.#interests.get(key)?.binding;
-			if (binding === undefined || binding.revoked) {
-				let opened: Registration;
+			if (binding === undefined || binding.shared.revoked) {
 				try {
-					opened = watch(path, changes, (identity, error) => this.#event(key, binding, identity, error));
+					binding = subscribe(watch, key, path, stats, changes, (token, identity, error) =>
+						this.#event(key, token, identity, error),
+					);
 				} catch (error) {
 					if (moved(error)) {
 						throw RETRY;
@@ -244,11 +246,6 @@ export class DarwinPathWatcher {
 					}
 					throw error;
 				}
-				if (opened.dev !== stats.dev || opened.ino !== stats.ino) {
-					opened.close();
-					throw RETRY;
-				}
-				binding = { ...opened, revoked: false };
 			}
 			interest = { binding, file: role === "file", targets: new Set(), edges: new Map() };
 			next.set(key, interest);
@@ -264,8 +261,30 @@ export class DarwinPathWatcher {
 	#closeUnused(from: Map<string, Interest>, keep: Map<string, Interest>): void {
 		for (const [key, { binding }] of from) {
 			if (keep.get(key)?.binding !== binding) {
-				binding.close();
+				release(binding);
 			}
+		}
+	}
+
+	#superseded(previous: Map<string, Interest>): boolean {
+		// An async init hook can close or re-sync this watcher during an open.
+		return this.#closed || this.#interests !== previous;
+	}
+
+	#updateRoutes(routes: Map<string, string>): void {
+		let changed: string[] | undefined;
+		for (const [path, route] of this.#routes) {
+			// An ordinary re-sync can retire a vnode with a pending kernel event. Do not lose that invalidation.
+			const updated = routes.get(path);
+			if (updated !== undefined && updated !== route && !this.#reported.has(path)) {
+				changed ??= [];
+				changed.push(path);
+			}
+		}
+		this.#routes = routes;
+		this.#reported.clear();
+		if (changed !== undefined) {
+			this.#queue(changed);
 		}
 	}
 
@@ -273,8 +292,15 @@ export class DarwinPathWatcher {
 		if (this.#denied.size === 0) {
 			clearInterval(this.#deniedTimer);
 			this.#deniedTimer = undefined;
-		} else {
-			this.#deniedTimer ??= setInterval(() => this.#checkDenied(), DENIED_CHECK_MS).unref();
+		} else if (this.#deniedTimer === undefined) {
+			const denied = this.#denied;
+			const timer = setInterval(() => this.#checkDenied(), DENIED_CHECK_MS).unref();
+			// An init hook may replace the denied set or close the watcher before setInterval returns.
+			if (this.#denied === denied && denied.size !== 0) {
+				this.#deniedTimer = timer;
+			} else {
+				clearInterval(timer);
+			}
 		}
 	}
 
@@ -298,23 +324,14 @@ export class DarwinPathWatcher {
 		this.#failed(error instanceof Error ? error : new Error(String(error)));
 	}
 
-	#event(
-		key: string,
-		binding: Binding | undefined,
-		identity: boolean,
-		error: NodeJS.ErrnoException | undefined,
-	): void {
+	#event(key: string, binding: Binding, identity: boolean, error: NodeJS.ErrnoException | undefined): void {
 		const interest = this.#interests.get(key);
 		if (interest === undefined || binding !== interest.binding) {
 			return;
 		}
-		if (error !== undefined) {
-			binding.revoked = true;
-			// Darwin removes the knote on REVOKE. Treat that as an invalidation, without reusing its dead registration.
-			if (!(identity && error.code === "ESTALE")) {
-				this.#fail(error);
-				return;
-			}
+		if (error !== undefined && !(identity && error.code === "ESTALE")) {
+			this.#fail(error);
+			return;
 		}
 		if (identity || interest.file) {
 			this.#queue(interest.targets);
@@ -369,6 +386,118 @@ export class DarwinPathWatcher {
 	}
 }
 
+function subscribe(
+	watch: NativeWatch,
+	vnode: string,
+	path: string,
+	stats: BigIntStats,
+	changes: boolean,
+	notify: Binding["notify"],
+): Binding {
+	const context = new AsyncResource("DarwinPathWatch", { requireManualDestroy: true });
+	try {
+		// Only share opens for the same spelling, and revalidate the open when metadata may reflect a chmod or ACL edit.
+		const key = `${vnode}:${path}`;
+		let shared = registrations.get(key);
+		if (shared === undefined) {
+			shared = register(watch, key, path, stats, changes);
+		} else {
+			const current = readNode(path);
+			if (current === undefined || current.dev !== stats.dev || current.ino !== stats.ino) {
+				throw RETRY;
+			}
+			if (current.ctimeNs !== shared.ctime) {
+				shared = register(watch, key, path, current, changes);
+			}
+		}
+		const binding = { shared, notify, context };
+		if (shared.subscribers === shared.dispatching) {
+			// A reentrant subscription must not receive the event already being dispatched.
+			shared.subscribers = new Set(shared.subscribers);
+		}
+		shared.subscribers.add(binding);
+		return binding;
+	} catch (error) {
+		context.emitDestroy();
+		throw error;
+	}
+}
+
+function register(watch: NativeWatch, key: string, path: string, stats: BigIntStats, changes: boolean): Shared {
+	// Native callbacks only run after this synchronous open has armed the queue.
+	const handle = watch(path, changes, (identity, error) => signal(opened, identity, error));
+	if (handle.dev !== stats.dev || handle.ino !== stats.ino) {
+		handle.close();
+		throw RETRY;
+	}
+	// A permission recheck or a reentrant open may leave an existing handle. Keep its pending kernel events.
+	const current = registrations.get(key);
+	if (current !== undefined) {
+		handle.close();
+		current.ctime = stats.ctimeNs;
+		return current;
+	}
+	const opened: Shared = { key, handle, ctime: stats.ctimeNs, subscribers: new Set(), revoked: false };
+	registrations.set(key, opened);
+	return opened;
+}
+
+function release(binding: Binding): void {
+	const { context, shared } = binding;
+	if (context === undefined) {
+		return;
+	}
+	binding.context = undefined;
+	shared.subscribers.delete(binding);
+	if (shared.subscribers.size === 0 && !shared.revoked) {
+		forget(shared);
+		shared.handle.close();
+	}
+	context.emitDestroy();
+}
+
+function forget(shared: Shared): void {
+	if (registrations.get(shared.key) === shared) {
+		registrations.delete(shared.key);
+	}
+}
+
+function signal(shared: Shared, identity: boolean, error: NodeJS.ErrnoException | undefined): void {
+	if (error !== undefined) {
+		// The addon has already removed the failed knote, including on REVOKE.
+		shared.revoked = true;
+		forget(shared);
+		if (!identity || error.code !== "ESTALE") {
+			// A failed queue reports each knote separately. Let it retire them all before a failure handler reopens one.
+			setImmediate(dispatch, shared, identity, error);
+			return;
+		}
+	}
+	dispatch(shared, identity, error);
+}
+
+function dispatch(shared: Shared, identity: boolean, error: NodeJS.ErrnoException | undefined): void {
+	const subscribers = shared.subscribers;
+	shared.dispatching = subscribers;
+	try {
+		for (const binding of subscribers) {
+			try {
+				binding.context?.runInAsyncScope(binding.notify, undefined, binding, identity, error);
+			} catch (cause) {
+				queueMicrotask(() => {
+					throw cause;
+				});
+			} finally {
+				if (error !== undefined) {
+					release(binding);
+				}
+			}
+		}
+	} finally {
+		delete shared.dispatching;
+	}
+}
+
 function watchTargets(paths: Iterable<string>, entryDirectories: Iterable<string>, mode: Mode): Map<string, Coverage> {
 	const targets = new Map<string, Coverage>();
 	for (const path of paths) {
@@ -383,6 +512,25 @@ function watchTargets(paths: Iterable<string>, entryDirectories: Iterable<string
 		}
 	}
 	return targets;
+}
+
+function resolveRole(step: Step, stats: BigIntStats, { fileContents }: Coverage): Role {
+	if (step !== "terminal") {
+		return step;
+	}
+	return fileContents && stats.isFile() ? "file" : "identity";
+}
+
+function readObserved(path: string, observed: Map<string, BigIntStats>): BigIntStats | undefined {
+	const known = observed.get(path);
+	if (known !== undefined) {
+		return known;
+	}
+	const stats = readNode(path);
+	if (stats !== undefined) {
+		observed.set(path, stats);
+	}
+	return stats;
 }
 
 /** Walk components rather than realpath alone: every link and the ancestry on both sides matters. */
@@ -405,9 +553,7 @@ function trace(
 			break;
 		}
 		const node = { path, stats };
-		if (attach(node, parts.length === 0 ? "terminal" : "identity") === undefined) {
-			observeEdge(parent, target, path, stats, attach);
-		}
+		observeNode(parent, target, node, parts.length === 0 ? "terminal" : "identity", attach);
 		if (stats.isSymbolicLink()) {
 			if (++followed > MAX_SYMLINKS) {
 				break;
@@ -443,6 +589,13 @@ function trace(
 		}
 	}
 	return route.join("\0");
+}
+
+function observeNode(parent: Node | undefined, target: string, node: Node, step: Step, attach: Attach): void {
+	// Darwin cannot open a UNIX socket as a vnode watch. Its parent still reports unlink and replacement.
+	if (node.stats.isSocket() || attach(node, step) === undefined) {
+		observeEdge(parent, target, node.path, node.stats, attach);
+	}
 }
 
 function observeEdge(
