@@ -56,7 +56,7 @@ export function tryAcquireSettingsLock(destination: string): SettingsLock {
 	const tokenPath = join(dirname(path), token);
 	// Create exclusively before SQLite opens the file. After that, only SQLite may open it:
 	// on POSIX closing another descriptor in this process can drop SQLite's byte-range locks.
-	writeFileSync(tokenPath, "", { flag: "wx" });
+	closeSync(openSync(tokenPath, "wx"));
 	return acquireToken(destination, path, token, { kind: "new" });
 }
 

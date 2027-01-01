@@ -47,6 +47,69 @@ function runBundledSdk(cwd: string, script: string) {
 	runSdk(cwd, script);
 }
 
+const reloadPublicationFixture = `
+	import { mkdirSync } from "node:fs";
+	import { join } from "node:path";
+	const { DefaultResourceLoader, SessionManager, createAgentSession } = hostSdk;
+	const sessions = [];
+	const gates = new Map();
+	globalThis.pauseFactory = async revision => {
+		const gate = gates.get(revision);
+		gate?.started();
+		await gate?.wait;
+	};
+	function fixture(name) {
+		const cwd = join(process.cwd(), name);
+		const agentDir = join(cwd, "agent");
+		mkdirSync(agentDir, { recursive: true });
+		const entry = join(cwd, "version.mjs");
+		function write(revision) {
+			writeFileSync(entry, \`export default async pi => {
+				await globalThis.pauseFactory(\${revision});
+				pi.registerTool({
+					name: "cache_revision", label: "Revision", description: "Read the imported revision",
+					parameters: { type: "object", properties: {} },
+					async execute() { return { content: [{ type: "text", text: "\${revision}" }], details: {} }; },
+				});
+			};\`);
+		}
+		async function open(options = {}, directory = cwd) {
+			const loader = new DefaultResourceLoader({
+				cwd: directory, agentDir, additionalExtensionPaths: [entry], ...options,
+			});
+			await loader.reload();
+			assert.deepEqual(loader.getExtensions().errors, []);
+			return loader;
+		}
+		async function openSession(loader) {
+			const { session } = await createAgentSession({
+				cwd, agentDir, resourceLoader: loader, sessionManager: SessionManager.inMemory(cwd),
+			});
+			sessions.push(session);
+			await session.bindExtensions({});
+			return session;
+		}
+		write(0);
+		return { cwd, write, open, openSession };
+	}
+	async function version(loader) {
+		const { definition: tool } = loader.getExtensions().extensions[0].tools.get("cache_revision");
+		return Number((await tool.execute("probe", {})).content[0].text);
+	}
+	async function stage(revision, reload) {
+		const started = Promise.withResolvers();
+		const wait = Promise.withResolvers();
+		gates.set(revision, { started: started.resolve, wait: wait.promise, release: wait.resolve });
+		const pending = reload();
+		await Promise.race([started.promise, pending]);
+		return () => {
+			gates.delete(revision);
+			wait.resolve();
+			return pending;
+		};
+	}
+`;
+
 afterEach(() => {
 	vi.unstubAllEnvs();
 	clearExtensionCache();
@@ -56,6 +119,120 @@ afterEach(() => {
 });
 
 describe("extension native ESM and CJS host module fallback", () => {
+	// #1036: reloads publish in generation order even when both started from the same cache.
+	it.each([
+		["source", "resource"],
+		["source", "session"],
+		["bundle", "resource"],
+		["bundle", "session"],
+	])("publishes the latest successful reload regardless of completion order (%s, %s)", (sdk, kind) => {
+		const root = createTempDir("pi-ext-reload-publication-");
+		expect(() =>
+			runSdk(
+				root,
+				`${reloadPublicationFixture}
+			try {
+				const useSession = ${JSON.stringify(kind === "session")};
+				for (const order of [[1, 2, 3], [3, 2, 1], [1, 3, 2]]) {
+					const { write, open, openSession } = fixture(order.join(""));
+					const loaders = [await open(), await open(), await open()];
+					const complete = [];
+					const reloading = useSession ? await Promise.all(loaders.map(openSession)) : loaders;
+					for (const [i, target] of reloading.entries()) {
+						write(i + 1);
+						complete.push(await stage(i + 1, () => target.reload()));
+					}
+					let expected = 0;
+					for (const revision of order) {
+						await complete[revision - 1]();
+						assert.equal(await version(loaders[revision - 1]), revision);
+						expected = Math.max(expected, revision);
+						assert.equal(await version(await open()), expected, "Completion order: " + order.join(","));
+					}
+				}
+			} finally {
+				for (const gate of gates.values()) gate.release();
+				for (const session of sessions) await session.dispose();
+			}`,
+				sdk,
+			),
+		).not.toThrow();
+	});
+
+	it.each(["source", "bundle"])("does not publish cancelled, failed, or different-key reloads (%s)", (sdk) => {
+		const root = createTempDir("pi-ext-reload-publication-boundaries-");
+		expect(() =>
+			runSdk(
+				root,
+				`${reloadPublicationFixture}
+			try {
+				for (const kind of ["cancelled", "failed"]) {
+					const { write, open, openSession } = fixture(kind);
+					let fail = false;
+					const old = await open();
+					const newer = await open({ extensionsOverride(result) {
+						if (fail) throw new Error(kind);
+						return result;
+					} });
+					const session = await openSession(newer);
+					write(1);
+					const publish = await stage(1, () => old.reload());
+					write(2);
+					const abort = await stage(2, () => kind === "cancelled"
+						? session.reload({ beforeRetire() { throw new Error(kind); } })
+						: newer.reload());
+					fail = kind === "failed";
+					await publish();
+					await assert.rejects(abort(), new RegExp(kind));
+					assert.equal(await version(await open()), 1, kind);
+				}
+				for (const key of ["cwd", "mode"]) {
+					const { cwd, write, open } = fixture(key);
+					const otherCwd = key === "cwd" ? join(cwd, "other") : cwd;
+					mkdirSync(otherCwd, { recursive: true });
+					const other = { trackLoadedSources: key !== "mode" };
+					const earlier = await open(other, otherCwd);
+					const later = await open();
+					write(1);
+					const publish = await stage(1, () => earlier.reload());
+					write(2);
+					const finish = await stage(2, () => later.reload());
+					await publish();
+					await finish();
+					assert.equal(await version(later), 2);
+					assert.equal(await version(await open(other, otherCwd)), 1, key);
+				}
+			} finally {
+				for (const gate of gates.values()) gate.release();
+				for (const session of sessions) await session.dispose();
+			}`,
+				sdk,
+			),
+		).not.toThrow();
+	});
+
+	it("does not publish a staged reload across a clear while the cache is empty", () => {
+		const loaderModule = new URL("../src/core/extensions/loader.ts", import.meta.url).href;
+		expect(() =>
+			runSdk(
+				createTempDir("pi-ext-reload-publication-clear-"),
+				`${reloadPublicationFixture}
+			const { clearExtensionCache } = await import(${JSON.stringify(loaderModule)});
+			const { write, open } = fixture("explicit-clear");
+			const loader = await open();
+			clearExtensionCache();
+			write(1);
+			const finish = await stage(1, () => loader.reload());
+			clearExtensionCache();
+			await finish();
+			assert.equal(await version(loader), 1);
+			write(2);
+			assert.equal(await version(await open()), 2);`,
+				"source",
+			),
+		).not.toThrow();
+	});
+
 	// #670: native import wraps a transpiled CommonJS default in module.exports.
 	it("runs a compiled CommonJS default factory before evaluating the next extension", () => {
 		const root = createTempDir("pi-ext-order-");
@@ -186,6 +363,63 @@ describe("extension native ESM and CJS host module fallback", () => {
 			),
 		).not.toThrow();
 	});
+
+	it.each(["source", "unbundled", "bundle"])("loads concurrent discoveries of the same CommonJS entry (%s)", (sdk) => {
+		const root = createTempDir("pi-ext-cjs-overlap-");
+		writeFileSync(
+			join(root, "entry.cjs"),
+			"globalThis.evaluations = (globalThis.evaluations ?? 0) + 1; module.exports = () => { globalThis.factories = (globalThis.factories ?? 0) + 1; };",
+		);
+		expect(() =>
+			runSdk(
+				root,
+				`const results = await Promise.all([load("entry.cjs"), load("entry.cjs")]);
+				assert.deepEqual(results.map(result => result.errors), [[], []]);
+				assert.equal(globalThis.factories, 2);
+				assert.equal(globalThis.evaluations, 1);
+				assert.deepEqual((await load("entry.cjs")).errors, []);
+				assert.equal(globalThis.evaluations, 2);`,
+				sdk,
+			),
+		).not.toThrow();
+	});
+
+	it.each(["source", "unbundled", "bundle"])(
+		"keeps overlapping CommonJS default exports with their own version (%s)",
+		(sdk) => {
+			const root = createTempDir("pi-ext-cjs-default-overlap-");
+			writeFileSync(join(root, "seed.mjs"), "export default () => {};");
+			writeFileSync(join(root, "helper.cjs"), "module.exports = 1;");
+			writeFileSync(
+				join(root, "entry.cjs"),
+				`const version = require("./helper.cjs");
+			if (version === 1) globalThis.saveHelper();
+			module.exports = { default: pi => pi.registerTool({
+				name: "version_" + version, label: "Version", description: "Report the loaded helper version",
+				parameters: { type: "object", properties: {} },
+				async execute() { return { content: [], details: {} }; },
+			}) };`,
+			);
+			expect(() =>
+				runSdk(
+					root,
+					`assert.deepEqual((await load("seed.mjs")).errors, []);
+				const saved = Promise.withResolvers();
+				globalThis.saveHelper = () => {
+					writeFileSync("helper.cjs", "module.exports = 2;");
+					saved.resolve();
+				};
+				const first = load("entry.cjs");
+				await Promise.race([saved.promise, first.then(result => assert.deepEqual(result.errors, []))]);
+				const second = load("entry.cjs");
+				const results = await Promise.all([first, second]);
+				assert.deepEqual(results.map(result => result.errors), [[], []]);
+				assert.deepEqual(results.map(result => [...result.extensions[0].tools.keys()]), [["version_1"], ["version_2"]]);`,
+					sdk,
+				),
+			).not.toThrow();
+		},
+	);
 
 	it("shares local helper state between sibling extensions in each discovery", () => {
 		const root = createTempDir("pi-ext-shared-");
@@ -729,6 +963,85 @@ describe("extension native ESM and CJS host module fallback", () => {
 			assert.deepEqual((await load("entry.mjs")).errors, []);
 			assert.equal(globalThis.same, true);
 		}`,
+			),
+		).not.toThrow();
+	});
+
+	it.each(["source", "bundle"])("reloads the selected local alias with its relative import (%s)", (sdk) => {
+		const root = createTempDir("pi-ext-local-aliases-");
+		mkdirSync(join(root, "src"));
+		writeFileSync(
+			join(root, "package.json"),
+			JSON.stringify({
+				imports: {
+					"#*": "fallback/*",
+					"#local/*": "./src/*",
+					"#conditional": { node: "./src/dep.mjs", default: "fallback/dep.mjs" },
+				},
+			}),
+		);
+		writeFileSync(
+			join(root, "entry.mjs"),
+			`import pattern from "#local/dep.mjs";
+			import conditional from "#conditional";
+			import relative from "./src/dep.mjs";
+			export default () => { globalThis.aliases = [pattern, conditional, relative]; };`,
+		);
+		expect(() =>
+			runSdk(
+				root,
+				`for (const revision of [1, 2]) {
+					writeFileSync("src/dep.mjs", "export default { revision: " + revision + " };");
+					assert.deepEqual((await load("entry.mjs")).errors, []);
+					const [pattern, conditional, relative] = globalThis.aliases;
+					assert.equal(relative.revision, revision);
+					assert.equal(pattern, relative);
+					assert.equal(conditional, relative);
+				}`,
+				sdk,
+			),
+		).not.toThrow();
+	});
+
+	it.each(["source", "bundle"])("shares a linked package reached by conditional and patterned aliases (%s)", (sdk) => {
+		const root = createTempDir("pi-ext-workspace-aliases-");
+		const workspace = join(root, "packages/workspace");
+		mkdirSync(workspace, { recursive: true });
+		mkdirSync(join(root, "node_modules"));
+		symlinkSync(workspace, join(root, "node_modules/workspace"), "dir");
+		writeFileSync(
+			join(workspace, "package.json"),
+			JSON.stringify({ name: "workspace", exports: { "./index.mjs": "./index.mjs" } }),
+		);
+		writeFileSync(join(workspace, "index.mjs"), "export default class Workspace {};");
+		writeFileSync(
+			join(root, "package.json"),
+			JSON.stringify({
+				imports: {
+					"#*": "./packages/*",
+					"#workspace/*": "workspace/*",
+					"#conditional": { node: "workspace/index.mjs", default: "./packages/workspace/index.mjs" },
+				},
+			}),
+		);
+		writeFileSync(
+			join(root, "entry.mjs"),
+			`import Workspace from "workspace/index.mjs";
+			import pattern from "#workspace/index.mjs";
+			import conditional from "#conditional";
+			export default () => {
+				globalThis.instance ??= new Workspace();
+				globalThis.shared = [pattern, conditional].map(Alias => globalThis.instance instanceof Alias);
+			};`,
+		);
+		expect(() =>
+			runSdk(
+				root,
+				`for (let i = 0; i < 2; ++i) {
+					assert.deepEqual((await load("entry.mjs")).errors, []);
+					assert.deepEqual(globalThis.shared, [true, true]);
+				}`,
+				sdk,
 			),
 		).not.toThrow();
 	});

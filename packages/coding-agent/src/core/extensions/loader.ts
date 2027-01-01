@@ -271,7 +271,10 @@ const linkedRequireEntries = new Set<string>();
 const cjsLoadGenerations = new Map<string, number>();
 
 function evictCommonJsTree(mod: NodeJS.Module, generation: number): void {
-	if ((cjsLoadGenerations.get(mod.filename) ?? -1) >= generation || require.cache[mod.filename] !== mod) return;
+	// An ES module translator can have linked this CommonJS instance without evaluating
+	// it yet. Node still needs that exact cache entry when the wrapper evaluates.
+	if (!mod.loaded || (cjsLoadGenerations.get(mod.filename) ?? -1) >= generation || require.cache[mod.filename] !== mod)
+		return;
 	delete require.cache[mod.filename];
 	for (const child of mod.children) {
 		if (
@@ -335,7 +338,10 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 					if ((parentGeneration || code.tracks(context.parentURL)) && isOutsideNodeModulesFileUrl(resolved.url)) {
 						// Package-local imports are part of the extension graph. A # alias may
 						// also resolve to an external package, whose instance must stay shared.
-						if (specifier.startsWith("#") && isLocalPackageImport(specifier, context.parentURL, resolved.url)) {
+						if (
+							specifier.startsWith("#") &&
+							isLocalPackageImport(specifier, context.parentURL, resolved.url, context.conditions)
+						) {
 							if (!parentGeneration) code.resolveDelegated(resolved.url, context.parentURL, false);
 							return { ...resolved, url: withReloadGeneration(resolved.url, parentGeneration) };
 						}
@@ -462,14 +468,18 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 				const cached = require.cache[filename];
 				const loaded = nextLoad(url, context);
 				const commonJs = loaded.format === "commonjs" || loaded.format === "commonjs-typescript";
+				const scope = state.nativeEntry?.getStore();
+				const entry =
+					commonJs && scope?.kind === "native" && url === withReloadGeneration(scope.url, scope.generation)
+						? scope
+						: undefined;
+				if (entry) {
+					entry.commonJs = true;
+				}
 				if (commonJs && generation !== undefined) {
 					cjsLoadGenerations.set(filename, Math.max(cjsLoadGenerations.get(filename) ?? -1, Number(generation)));
-					const entry = state.nativeEntry?.getStore();
-					if (entry?.kind === "native" && url === withReloadGeneration(entry.url, entry.generation)) {
-						entry.commonJs = true;
-					}
 				}
-				code.observe(url, filename, loaded.source, commonJs, cached, requiring);
+				code.observe(url, filename, loaded.source, commonJs, cached, requiring, entry);
 				return loaded;
 			}
 			const current = getExtensionHookState().mode;
@@ -685,6 +695,7 @@ export function isContextProjection(handler: HandlerFn): boolean {
 }
 
 let extensionCache: ExtensionCache | undefined;
+let extensionCacheEpoch = 0;
 
 export interface ExtensionCache {
 	cwd: string;
@@ -704,6 +715,7 @@ interface ImportGroup {
 }
 
 export function clearExtensionCache(): void {
+	extensionCacheEpoch++;
 	extensionCache = undefined;
 	alternatePiPackageParentCache.clear();
 	cachedJitiLoader = undefined;
@@ -720,14 +732,28 @@ function createExtensionCache(cwd: string, trackSources: boolean): ExtensionCach
 	};
 }
 
-/** A reload owns fresh imports until publication. Do not replace another session's newer cache. */
+function hasExtensionCacheKey(cache: ExtensionCache, cwd: string, trackSources: boolean): boolean {
+	return cache.trackSources === trackSources && pathsEqual(cache.cwd, cwd);
+}
+
+/** A successful reload may supersede an older publication for the same key. */
 export function stageExtensionCache(cwd: string, trackSources: boolean) {
 	const previous = extensionCache;
+	const epoch = extensionCacheEpoch;
 	const cache = createExtensionCache(cwd, trackSources);
 	return {
 		cache,
 		publish() {
-			if (extensionCache === previous) extensionCache = cache;
+			// Explicit invalidation also matters if the cache was already empty.
+			if (extensionCacheEpoch !== epoch) return;
+			if (
+				extensionCache === previous ||
+				(extensionCache &&
+					extensionCache.generation < cache.generation &&
+					hasExtensionCacheKey(extensionCache, cwd, trackSources))
+			) {
+				extensionCache = cache;
+			}
 		},
 	};
 }
@@ -735,10 +761,7 @@ export function stageExtensionCache(cwd: string, trackSources: boolean) {
 /** Select a generation that can stay pinned through multiple discovery passes. */
 export function selectExtensionCache(cwd: string, trackSources: boolean): ExtensionCache {
 	const resolvedCwd = resolvePath(cwd);
-	if (
-		extensionCache &&
-		(!pathsEqual(extensionCache.cwd, resolvedCwd) || extensionCache.trackSources !== trackSources)
-	) {
+	if (extensionCache && !hasExtensionCacheKey(extensionCache, resolvedCwd, trackSources)) {
 		clearExtensionCache();
 	}
 	extensionCache ??= createExtensionCache(resolvedCwd, trackSources);
@@ -1387,14 +1410,9 @@ function extensionHookMode(): NodeExtensionHookMode | Promise<NodeExtensionHookM
 }
 
 /** Runs the import of an extension's code and returns its factory and on-disk baseline. */
-function nativeExtensionFactory(exported: unknown, canonicalPath: string): ExtensionFactory | undefined {
+function nativeExtensionFactory(exported: unknown, commonJs: boolean): ExtensionFactory | undefined {
 	// Node exposes module.exports as the namespace default. Its "module.exports" marker is absent on Node 22.
-	if (
-		typeof exported === "object" &&
-		exported !== null &&
-		"default" in exported &&
-		require.cache[canonicalPath]?.exports === exported
-	) {
+	if (commonJs && typeof exported === "object" && exported !== null && "default" in exported) {
 		exported = exported.default;
 	}
 	return typeof exported === "function" ? (exported as ExtensionFactory) : undefined;
@@ -1434,10 +1452,12 @@ async function loadExtensionModule(
 					? state.nativeEntry.run(entry, () => import(targetUrl))
 					: import(targetUrl));
 				if (entry.commonJs) {
-					entry.module = require.cache[canonicalPath];
 					nativeEntry = entry;
 				}
-				return nativeExtensionFactory(loaded.default, canonicalPath);
+				// An already evaluated import can skip the hook; only the same exports
+				// object can establish CommonJS identity in that case.
+				const commonJs = entry.commonJs || require.cache[canonicalPath]?.exports === loaded.default;
+				return nativeExtensionFactory(loaded.default, commonJs);
 			} catch (error) {
 				if (!shouldFallbackToJiti(error)) {
 					throw error;

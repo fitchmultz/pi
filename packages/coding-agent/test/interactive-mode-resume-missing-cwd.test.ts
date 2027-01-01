@@ -17,13 +17,17 @@ type ResumeContext = {
 	showError: (message: string) => void;
 	showExtensionSelector: (title: string, options: string[]) => Promise<string | undefined>;
 	createProjectTrustContext: (cwd: string) => unknown;
-	handleFatalRuntimeError: (prefix: string, error: unknown) => Promise<never>;
+	handleRuntimeReplacementError: (prefix: string, error: unknown) => Promise<{ cancelled: true }>;
+	getCrashExtensionHint: () => undefined;
+	recordCrash: () => false;
+	stop: (output: "transcript") => Promise<never>;
 	promptForMissingSessionCwd: unknown;
 	switchToForkedSession: unknown;
 };
 
 type InteractiveModePrototype = {
 	handleResumeSession(this: ResumeContext, sessionPath: string): Promise<{ cancelled: boolean }>;
+	handleRuntimeReplacementError: ResumeContext["handleRuntimeReplacementError"];
 	promptForMissingSessionCwd: unknown;
 	switchToForkedSession: unknown;
 };
@@ -78,7 +82,10 @@ describe("InteractiveMode /resume with a missing session cwd", () => {
 				async (_title: string, labels: string[]) => labels[["continue", "fork", undefined].indexOf(options.choice)],
 			),
 			createProjectTrustContext: vi.fn(),
-			handleFatalRuntimeError: vi.fn(async () => {
+			handleRuntimeReplacementError: vi.fn(interactiveModePrototype.handleRuntimeReplacementError),
+			getCrashExtensionHint: () => undefined,
+			recordCrash: () => false,
+			stop: vi.fn(async () => {
 				throw new Error("unexpected fatal error");
 			}),
 			promptForMissingSessionCwd: interactiveModePrototype.promptForMissingSessionCwd,
@@ -94,7 +101,7 @@ describe("InteractiveMode /resume with a missing session cwd", () => {
 			cancelled: true,
 		});
 		expect(context.showError).toHaveBeenCalledWith(expect.stringContaining("Cycle in session parent links"));
-		expect(context.handleFatalRuntimeError).not.toHaveBeenCalled();
+		expect(context.handleRuntimeReplacementError).not.toHaveBeenCalled();
 	});
 
 	it("PEA-249 does not report a post-switch branch error as cancellation", async () => {
@@ -104,7 +111,7 @@ describe("InteractiveMode /resume with a missing session cwd", () => {
 		await expect(interactiveModePrototype.handleResumeSession.call(context, sessionPath)).rejects.toThrow(
 			"unexpected fatal error",
 		);
-		expect(context.handleFatalRuntimeError).toHaveBeenCalledWith("Failed to resume session", error);
+		expect(context.handleRuntimeReplacementError).toHaveBeenCalledWith("Failed to resume session", error);
 	});
 
 	it("forks the session into the current cwd and leaves the original unchanged", async () => {
