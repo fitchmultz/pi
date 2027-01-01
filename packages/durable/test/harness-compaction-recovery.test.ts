@@ -30,6 +30,7 @@ import {
 	script,
 	summary,
 	text,
+	userText,
 } from "./harness-compaction-support.ts";
 import { addHooks, addSection } from "./harness-support.ts";
 import { viewHistory } from "./live-support.ts";
@@ -235,7 +236,7 @@ describe("compaction recovery", () => {
 		await chat.harness.close(context);
 	});
 
-	it("keeps a generation waiting on its blocking compaction across reopen", async () => {
+	it("keeps a blocking compaction and its queued steering across reopen, then replays the same request", async () => {
 		const path = await sqlitePath();
 		let chat = await first(path);
 		const setup = chat.setup;
@@ -243,15 +244,40 @@ describe("compaction recovery", () => {
 		chat.faux.summaries.push(gated(deferred(), summary(), reached));
 		// The faux model window is 128k; this blocking threshold needs a small context window.
 		chat.setup.settings.compaction = { ...BLOCKING, reserveTokens: 128_000 - 700 };
+		chat.setup.settings.steeringMode = "all";
 		const input = await chat.root.submit({ type: "input", content: text("u4", 200) }, context);
 		await reached.promise;
+		const steer = await chat.root.submit(
+			{ type: "input", content: "queued peer message", whenBusy: "steer", onAbort: "keep", requestId: "peer-1" },
+			context,
+		);
 		await chat.harness.close(context);
-		chat = await reopen(path, setup, chat.faux);
+
+		const requesting = deferred();
 		chat.faux.summaries.push(summary());
-		chat.faux.agent.push(answer("a4"));
-		expect((await required(await chat.harness.submission(input.id, context)).wait(context)).status).toBe("done");
-		expect((await kinds(chat.root)).slice(-3)).toEqual(["pi.compaction", "pi.system", "pi.assistant"]);
+		chat.faux.agent.push(gated(deferred(), answer("discarded"), requesting));
+		chat = await reopen(path, setup, chat.faux);
+		await requesting.promise;
 		await chat.harness.close(context);
+
+		chat.faux.agent.push(answer("a4"), answer("late"));
+		chat = await reopen(path, setup, chat.faux);
+		try {
+			const inputSettlement = await required(await chat.harness.submission(input.id, context)).wait(context);
+			const steerSettlement = await required(await chat.harness.submission(steer.id, context)).wait(context);
+			expect(inputSettlement.status).toBe("done");
+			expect(steerSettlement.status).toBe("done");
+			expect(chat.faux.summaryRequests).toHaveLength(2);
+			expect(chat.faux.agentRequests).toHaveLength(5);
+			const requests = chat.faux.agentRequests.slice(3).map(({ messages }) => messages);
+			expect(requests[0].map(userText).filter((value) => value === "queued peer message")).toEqual([
+				"queued peer message",
+			]);
+			expect(requests[1]).toEqual(requests[0]);
+			expect((await kinds(chat.root)).slice(-4)).toEqual(["pi.compaction", "pi.user", "pi.system", "pi.assistant"]);
+		} finally {
+			await chat.harness.close(context);
+		}
 	});
 
 	it("keeps a queued summary across reopen and places it at the next boundary", async () => {

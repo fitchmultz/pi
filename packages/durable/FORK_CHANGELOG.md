@@ -53,3 +53,4 @@
 - Fixed a native `NodeExecutionEnv.watch` that falls back to polling while it starts, because the system is out of watches or file descriptors, scanning twice per poll interval and keeping a poll timer for one interval after `stop()`.
 - Codemode preserves known recording durations when showing or returning audio, including when large attachments are stored separately (PIF-470).
 - Compaction and meters account for edits and the selected API's tool layout, including inline changes. They reuse measurements only when the accounting model matches and the measured prefix still applies. Recorded usage and replay rules are unchanged.
+- With all-message steering, Durable includes eligible queued corrections and peer messages in the first request after a blocking summary.

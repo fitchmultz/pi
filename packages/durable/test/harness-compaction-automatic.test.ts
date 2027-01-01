@@ -244,6 +244,81 @@ describe("blocking threshold compaction", () => {
 		});
 	});
 
+	// PSA-328: a correction and a kept peer message queued during summarization belong in the first request in all mode.
+	it.each(["all", "one-at-a-time"] as const)("preserves %s steering across a blocking summary", async (mode) => {
+		const chat = await open({ contextWindow: 1000 });
+		await history(chat);
+		chat.setup.settings.compaction = BLOCKING;
+		chat.setup.settings.steeringMode = mode;
+		const gate = deferred();
+		const reached = deferred();
+		const original = text("u4", 200);
+		chat.faux.summaries.push(gated(gate, summary(), reached));
+		chat.faux.agent.push(answer("first"), answer("next"), answer("last"));
+		const input = await chat.root.submit({ type: "input", content: original }, context);
+		const first = input.wait(context);
+		expect(await Promise.race([reached.promise, first])).toBeUndefined();
+		const followUp = await chat.root.submit({ type: "input", content: "follow up", whenBusy: "followUp" }, context);
+		const steer = await chat.root.submit({ type: "input", content: "correction", whenBusy: "steer" }, context);
+		const peer = {
+			type: "input",
+			content: "peer message",
+			whenBusy: "steer",
+			onAbort: "keep",
+			requestId: "peer-1",
+		} as const;
+		const kept = await chat.root.submit(peer, context);
+		expect((await chat.root.submit(peer, context)).id).toBe(kept.id);
+		expect((await steer.status(context)).status).toBe("queued");
+		expect((await kept.status(context)).status).toBe("queued");
+		expect(chat.faux.agentRequests).toHaveLength(3);
+		gate.resolve();
+
+		const settlements = await Promise.all([first, steer.wait(context), kept.wait(context), followUp.wait(context)]);
+		const requests = chat.faux.agentRequests.slice(3).map(({ messages }) => messages);
+		expect(firstUserText(requests[0])).toContain("SUMMARY");
+		const contents = requests.map((messages) => messages.filter((message) => message.role === "user").map(userText));
+		const delivered = [original, "correction", "peer message", "follow up"];
+		expect(contents[0].filter((value) => delivered.includes(value))).toEqual(
+			mode === "all" ? delivered.slice(0, 3) : [original],
+		);
+		const [firstAnswer, nextAnswer, lastAnswer] = (await allEntries(chat.root))
+			.filter((entry) => entry.kind === "pi.assistant")
+			.slice(3)
+			.map((entry) => entry.id);
+		const answers =
+			mode === "all"
+				? [firstAnswer, firstAnswer, firstAnswer, nextAnswer]
+				: [firstAnswer, nextAnswer, lastAnswer, nextAnswer];
+		expect(settlements).toMatchObject(answers.map((answerId) => ({ status: "done", answer: answerId })));
+		expect(contents).toHaveLength(mode === "all" ? 2 : 3);
+		expect(chat.faux.summaryRequests).toHaveLength(1);
+	});
+
+	it("does not put steering meant for a queued reset into the compacted request", async () => {
+		const chat = await open({ contextWindow: 1000 });
+		await history(chat);
+		chat.setup.settings.compaction = BLOCKING;
+		chat.setup.settings.steeringMode = "all";
+		const gate = deferred();
+		const reached = deferred();
+		chat.faux.summaries.push(gated(gate, summary(), reached));
+		chat.faux.agent.push(answer("old answer"), answer("new answer"));
+		const input = await chat.root.submit({ type: "input", content: text("u4", 200) }, context);
+		await reached.promise;
+		const steer = await chat.root.submit({ type: "input", content: "new input", whenBusy: "steer" }, context);
+		await chat.root.reset("new context", context);
+		gate.resolve();
+		expect((await input.wait(context)).status).toBe("done");
+		expect((await steer.wait(context)).status).toBe("done");
+
+		const [first, second] = chat.faux.agentRequests.slice(3).map(({ messages }) => messages);
+		expect(firstUserText(first)).toContain("SUMMARY");
+		expect(first.map(userText)).not.toContain("new input");
+		expect(second.filter((message) => message.role === "user").map(userText)).toEqual(["new context", "new input"]);
+		expect(chat.faux.summaryRequests).toHaveLength(1);
+	});
+
 	it("sends the request once, without a second compaction, when the kept part is still above the threshold", async () => {
 		const chat = await open({ contextWindow: 1000 });
 		await history(chat);
@@ -332,14 +407,23 @@ describe("blocking threshold compaction", () => {
 		const chat = await open({ contextWindow: 1000 });
 		await history(chat);
 		chat.setup.settings.compaction = BLOCKING;
+		chat.setup.settings.steeringMode = "all";
 		const reached = deferred();
 		chat.faux.summaries.push(gated(deferred(), summary(), reached));
 		const views = await viewHistory(chat.harness, chat.root.id);
 		const input = await chat.root.submit({ type: "input", content: text("u4", 200) }, context);
 		await reached.promise;
+		const steer = await chat.root.submit({ type: "input", content: "correction", whenBusy: "steer" }, context);
+		const kept = await chat.root.submit(
+			{ type: "input", content: "peer message", whenBusy: "steer", onAbort: "keep" },
+			context,
+		);
 		const [child] = await compactionTasks(chat);
 		await chat.root.abort(context);
 		expect(await input.wait(context)).toMatchObject({ status: "unanswered", reason: "aborted" });
+		expect(await steer.wait(context)).toMatchObject({ status: "unanswered", reason: "aborted" });
+		expect((await kept.status(context)).status).toBe("queued");
+		expect(chat.faux.agentRequests).toHaveLength(3);
 		expect((await chat.harness.getTask(child.id, context))?.state).toMatchObject({ outcome: { status: "aborted" } });
 		views.detach();
 		// The compaction's status leaves before the run ends.
@@ -384,28 +468,39 @@ describe("overflow compaction", () => {
 		const chat = await open();
 		await history(chat);
 		chat.setup.settings.compaction = ENABLED;
-		chat.faux.summaries.push(summary());
+		chat.setup.settings.steeringMode = "all";
+		const gate = deferred();
+		const reached = deferred();
+		chat.faux.summaries.push(gated(gate, summary(), reached));
 		let attempt: number | undefined;
 		chat.faux.agent.push(failure(OVERFLOW));
 		chat.faux.agent.push(async () => {
 			attempt = (await live(chat)).generation?.attempt;
 			return answer("fits");
 		});
+		chat.faux.agent.push(answer("late"));
 		const input = await chat.root.submit({ type: "input", content: text("u4", 100) }, context);
+		await reached.promise;
+		const steer = await chat.root.submit({ type: "input", content: "correction", whenBusy: "steer" }, context);
+		gate.resolve();
 		expect((await input.wait(context)).status).toBe("done");
+		expect(await steer.wait(context)).toMatchObject({ status: "done" });
 		expect(attempt).toBe(1);
-		expect((await kinds(chat.root)).slice(-5)).toEqual([
+		expect((await kinds(chat.root)).slice(-6)).toEqual([
 			"pi.user",
 			"pi.assistant",
 			"pi.compaction",
+			"pi.user",
 			"pi.system",
 			"pi.assistant",
 		]);
 		const compaction = (await allEntries(chat.root)).find((record) => record.kind === "pi.compaction");
 		expect(compaction).toMatchObject({ data: { reason: "overflow" } });
+		expect(chat.faux.agentRequests).toHaveLength(5);
 		const retry = required(chat.faux.agentRequests.at(-1)).messages;
 		expect(retry[0]?.role).toBe("system");
 		expect(userText(retry[1])).toContain("SUMMARY");
+		expect(retry.map(userText).filter((value) => value === "correction")).toEqual(["correction"]);
 		expect(retry.some((message) => message.role === "assistant" && message.stopReason === "error")).toBe(false);
 	});
 
