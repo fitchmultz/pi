@@ -15,7 +15,7 @@ import fs, {
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises";
 import { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "@earendil-works/chord/files";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
@@ -265,9 +265,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		syncBuiltinESMExports();
 		try {
 			const h = await harness(owner);
-			await new Promise<void>((resolve) => {
-				setImmediate(resolve);
-			});
+			await nextTurn();
 			const sessionsWatchedBeforeJob = watch.mock.calls.some(
 				([path, listener]) => path === sessions && typeof listener === "function",
 			);
@@ -284,9 +282,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 				bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: owner.getSessionId() });
 				// The old deadline must not consume the recovery check while FSEvents is still attaching.
 				await vi.advanceTimersByTimeAsync(1);
-				await new Promise<void>((resolve) => {
-					setImmediate(resolve);
-				});
+				await nextTurn();
 			}
 			const rootWatchedBeforeJob = watch.mock.calls.some(
 				([path, listener]) => path === root && typeof listener === "function",
@@ -353,9 +349,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		syncBuiltinESMExports();
 		try {
 			const h = await harness(owner);
-			await new Promise<void>((resolve) => {
-				setImmediate(resolve);
-			});
+			await nextTurn();
 			expect(rejectedWatch).toHaveBeenCalled();
 			expect(existsSync(root)).toBe(false);
 
@@ -370,9 +364,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			} else {
 				polledWork = await listWork(h);
 			}
-			await new Promise<void>((resolve) => {
-				setImmediate(resolve);
-			});
+			await nextTurn();
 			expect(rejectedWatch).toHaveBeenCalledWith(root);
 			await until(() => notices(h).length === 1 && !lockfile.checkSync(root, { realpath: false }));
 			await h.session.waitForIdle();
@@ -381,15 +373,11 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 
 			watchesUnavailable = false;
 			await vi.advanceTimersByTimeAsync(5000);
-			await new Promise<void>((resolve) => {
-				setImmediate(resolve);
-			});
+			await nextTurn();
 			// Even after a failed ancestor watch, allow one recovery check after the root watch starts.
 			expect(vi.getTimerCount()).toBe(1);
 			await vi.advanceTimersByTimeAsync(5000);
-			await new Promise<void>((resolve) => {
-				setImmediate(resolve);
-			});
+			await nextTurn();
 			return { jobId: job.id, command, polledWork, timerCount: vi.getTimerCount() };
 		} finally {
 			watch.mockRestore();
@@ -1111,7 +1099,15 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 				if (fired) {
 					return;
 				}
-				pi.sendMessage({ customType: "first-deferred", content: "fail", display: false }, { triggerTurn: true });
+				// Reading a deferred attachment can fail after the extension has returned.
+				const image = {
+					type: "image" as const,
+					mimeType: "image/png",
+					get data() {
+						return readFileSync(join(h.tempDir, "missing.png"), "base64");
+					},
+				};
+				pi.sendMessage({ customType: "first-deferred", content: [image], display: false }, { triggerTurn: true });
 			});
 		};
 		const secondExtension: ExtensionFactory = (pi) => {
@@ -1130,29 +1126,17 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		const errors: Array<{ event: string; error: string }> = [];
 		h.session.extensionRunner.onError((err) => errors.push({ event: err.event, error: err.error }));
 
-		const originalSend = h.session.sendCustomMessage.bind(h.session);
-		let firstCalls = 0;
-		const sendSpy = vi.spyOn(h.session, "sendCustomMessage").mockImplementation(async (message, options) => {
-			if (message.customType === "first-deferred") {
-				firstCalls++;
-				// First call queues into _deferredSettledActions; second call is the deferred replay inside _emitAgentSettled.
-				if (firstCalls === 2) {
-					throw new Error("first deferred failed");
-				}
-			}
-			return originalSend(message, options);
-		});
-		try {
-			h.setResponses([fauxAssistantMessage("Initial"), fauxAssistantMessage("Second deferred woke")]);
-			await h.session.prompt("Start");
-			await h.session.waitForIdle();
+		h.setResponses([fauxAssistantMessage("Initial"), fauxAssistantMessage("Second deferred woke")]);
+		await h.session.prompt("Start");
+		await h.session.waitForSettled();
 
-			expect(errors).toContainEqual({ event: "agent_settled", error: "first deferred failed" });
-			expect(h.faux.state.callCount).toBe(2);
-			expect(h.session.getLastAssistantText()).toBe("Second deferred woke");
-		} finally {
-			sendSpy.mockRestore();
-		}
+		expect(errors.map(({ event }) => event)).toEqual(["agent_settled"]);
+		expect(errors[0]?.error).toContain("missing.png");
+		expect(
+			h.session.messages.filter((message) => message.role === "custom").map(({ customType }) => customType),
+		).toEqual(["second-deferred"]);
+		expect(h.faux.state.callCount).toBe(2);
+		expect(h.session.getLastAssistantText()).toBe("Second deferred woke");
 	});
 	it("un-wedges receipts.pending and retries delivery after a failed idle sendMessage", async () => {
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -1291,14 +1275,8 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		}
 	});
 	it("does not duplicate completion wakes when re-inspected while a deferred settled wake is queued", async () => {
-		let releaseSettled!: () => void;
-		let resolveSettledEntered!: () => void;
-		const settledEntered = new Promise<void>((resolve) => {
-			resolveSettledEntered = resolve;
-		});
-		const settledGate = new Promise<void>((resolve) => {
-			releaseSettled = resolve;
-		});
+		const settledEntered = Promise.withResolvers<undefined>();
+		const settledGate = Promise.withResolvers<undefined>();
 		let blockFirstSettled = true;
 		const slowSettledExtension: ExtensionFactory = (pi) => {
 			pi.on("agent_settled", async () => {
@@ -1306,41 +1284,42 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 					return;
 				}
 				blockFirstSettled = false;
-				resolveSettledEntered();
-				await settledGate;
+				settledEntered.resolve(undefined);
+				await settledGate.promise;
 			});
 		};
 		const h = await harness(undefined, [slowSettledExtension]);
 		const job = seedRunningJob(h);
-		const sendSpy = vi.spyOn(h.session, "sendCustomMessage");
+		const wakeNotices: string[] = [];
+		h.setResponses([
+			fauxAssistantMessage("Initial turn"),
+			(context) => {
+				wakeNotices.push(...context.messages.map(getMessageText).filter((text) => text.includes(job.id)));
+				return fauxAssistantMessage("Single wake");
+			},
+		]);
+		const firstRun = h.session.prompt("Run first turn");
 		try {
-			h.setResponses([fauxAssistantMessage("Initial turn"), fauxAssistantMessage("Single wake")]);
-			const firstRun = h.session.prompt("Run first turn");
-			await settledEntered;
-
-			// Finish the job while agent_settled is still in progress so the first inspect()
-			// queues a deferred settled wake while isIdle is true.
+			await settledEntered.promise;
+			expect(h.session.hasPendingMessages).toBe(false);
 			job.finish();
-			await until(() => sendSpy.mock.calls.length === 1);
+			await until(() => h.session.hasPendingMessages);
 
-			// Re-trigger inspect() while the deferred wake is still queued and unexecuted.
-			await listWork(h);
-			job.finish();
-			await delay(25);
-			expect(sendSpy).toHaveBeenCalledTimes(1);
-
-			releaseSettled();
-			await firstRun;
-			await until(() => notices(h).length === 1 && h.session.isIdle);
-			// Call 1 queued the deferred settled action; call 2 was that single deferred action running.
-			expect(sendSpy).toHaveBeenCalledTimes(2);
-			expect(notices(h)).toHaveLength(1);
-			expect(h.faux.state.callCount).toBe(2);
-			expect(h.session.getLastAssistantText()).toBe("Single wake");
+			// Polling background work schedules another inspection before the queued wake can run.
+			expect(await listWork(h)).toMatchObject([{ id: job.id }]);
+			await nextTurn();
+			expect(notices(h)).toEqual([]);
+			expect(h.faux.state.callCount).toBe(1);
 		} finally {
-			releaseSettled();
-			sendSpy.mockRestore();
+			settledGate.resolve(undefined);
+			await firstRun;
 		}
+		await h.session.waitForSettled();
+		expect(notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
+		expect(wakeNotices).toEqual([expect.stringContaining("Background commands finished:")]);
+		expect(h.faux.state.callCount).toBe(2);
+		expect(h.session.getLastAssistantText()).toBe("Single wake");
+		expect(await listWork(h)).toEqual([]);
 	});
 	function expectClockWakeEarlyResult(h: Harness) {
 		const clockEnd = h.eventsOfType("tool_execution_end").find((event) => event.toolName === "clock");
