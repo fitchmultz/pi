@@ -1,7 +1,7 @@
 import { createHook } from "node:async_hooks";
 import { execFileSync, spawnSync } from "node:child_process";
 import type * as fs from "node:fs";
-import { mkdirSync, mkdtempSync, rmSync, watchFile, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, watchFile, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -125,6 +125,10 @@ it.skipIf(!REFTABLE_SUPPORTED || !DARWIN_PATH_WATCH_AVAILABLE)(
 		const syncSpy = vi.spyOn(DarwinPathWatcher.prototype, "sync");
 		const syncCallsFor = (headPath: string): number =>
 			syncSpy.mock.calls.filter(([paths]) => [...paths].includes(headPath)).length;
+		const lastSyncPaths = (): string[] => {
+			const call = syncSpy.mock.calls.at(-1);
+			return call ? [...call[0]] : [];
+		};
 
 		try {
 			const { repo, checkouts } = createReftableFixture(root);
@@ -163,6 +167,50 @@ it.skipIf(!REFTABLE_SUPPORTED || !DARWIN_PATH_WATCH_AVAILABLE)(
 				await vi.waitFor(() => expect(changes).toEqual([otherBranch, branch]), { timeout: 4000 });
 				expect(syncCallsFor(headPath)).toBe(syncsBeforeSwitch + 2);
 			}
+
+			// Retain discovered tables.list across temporary reftable absence, recover without obsolete .git watches,
+			// and reset discovered reftable paths when switching cwd to an ordinary files-backend repo.
+			const [mainProvider, worktreeProvider] = providers;
+			worktreeProvider.dispose();
+			const mainChanges: Array<string | null> = [];
+			mainProvider.onBranchChange(() => mainChanges.push(mainProvider.getGitBranch()));
+			const mainHead = join(repo, ".git", "HEAD");
+			const reftableDir = join(repo, ".git", "reftable");
+			const movedReftableDir = join(root, "reftable-away");
+			const tablesListPath = join(reftableDir, "tables.list");
+
+			renameSync(reftableDir, movedReftableDir);
+			await vi.waitFor(() => expect(mainChanges).toEqual(["detached"]), { timeout: 4000 });
+			expect(lastSyncPaths()).toEqual([mainHead, tablesListPath]);
+
+			renameSync(movedReftableDir, reftableDir);
+			await vi.waitFor(() => expect(mainChanges).toEqual(["detached", "main"]), { timeout: 4000 });
+			expect(lastSyncPaths()).toEqual([mainHead, tablesListPath]);
+
+			darwinCallbacks = 0;
+			writeFileSync(join(repo, ".git", "FETCH_HEAD"), "1111111111111111111111111111111111111111\tnot-for-merge\n");
+			await delay(200);
+			expect(darwinCallbacks).toBe(0);
+
+			git(repo, "switch", "main-other");
+			await vi.waitFor(() => expect(mainChanges).toEqual(["detached", "main", "main-other"]), { timeout: 4000 });
+
+			const plainRepo = join(root, "plain-repo");
+			git(root, "init", "-b", "plain-main", plainRepo);
+			git(
+				plainRepo,
+				"-c",
+				"user.name=Pi Test",
+				"-c",
+				"user.email=pi@example.test",
+				"commit",
+				"--allow-empty",
+				"-m",
+				"Plain init",
+			);
+			mainProvider.setCwd(plainRepo);
+			expect(mainProvider.getGitBranch()).toBe("plain-main");
+			expect(lastSyncPaths()).toEqual([join(plainRepo, ".git", "HEAD")]);
 
 			expect(watchFile).not.toHaveBeenCalled();
 			expect(fsEventCreated).toBe(0);

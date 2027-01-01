@@ -691,14 +691,14 @@ describe("kept job holder recovery", () => {
 			// 2. Positive control: a slow raw attachment that resumes within budget receives full output and clean removal.
 			const triggerResumed = join(place.tmpdir, "go-resumed");
 			const resumedLog = logFile(place, "resumed-drain");
-			const resumedBody = "Z".repeat(512 * 1024);
+			const resumedBytes = 512 * 1024;
 			const resumedScript = [
 				"const fs = require('node:fs');",
 				"process.stdout.write('READY\\n');",
 				"const t = setInterval(() => {",
 				`  if (fs.existsSync(${JSON.stringify(triggerResumed)})) {`,
 				"    clearInterval(t);",
-				`    process.stdout.write(${JSON.stringify(`${resumedBody}END\n`)}, () => process.exit(0));`,
+				`    process.stdout.write('Z'.repeat(${resumedBytes}) + 'END\\n', () => process.exit(0));`,
 				"  }",
 				"}, 20);",
 			].join(" ");
@@ -748,7 +748,7 @@ describe("kept job holder recovery", () => {
 				expect(existsSync(resumedMeta.path)).toBe(false);
 				expect(existsSync(resumedMeta.path.replace(/\.json$/, ".claim"))).toBe(false);
 				await expect.poll(() => alive(resumedMeta.metadata.holder), { timeout: 5000 }).toBe(false);
-				expect(readFileSync(resumedLog, "utf8")).toBe(`READY\n${resumedBody}END\n`);
+				expect(readFileSync(resumedLog, "utf8")).toBe(`READY\n${"Z".repeat(resumedBytes)}END\n`);
 			} finally {
 				resumedClient.destroy();
 			}

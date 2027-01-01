@@ -84,6 +84,7 @@ export class FooterDataProvider {
 	private cachedBranch: string | null | undefined = undefined;
 	private gitPaths: GitPaths | null | undefined = undefined;
 	private darwinWatcher: DarwinPathWatcher | null = null;
+	private discoveredReftableTables = new Set<string>();
 	private headWatcher: FSWatcher | null = null;
 	private watchedFiles: Array<{ path: string; listener: (current: Stats, previous: Stats) => void }> = [];
 	private reftableWatchers: FSWatcher[] = [];
@@ -157,6 +158,7 @@ export class FooterDataProvider {
 			this.refreshTimer = null;
 		}
 		this.clearGitWatchers();
+		this.discoveredReftableTables.clear();
 		this.cachedBranch = undefined;
 		this.gitPaths = findGitPaths(resolve(cwd));
 		this.setupGitWatcher();
@@ -171,6 +173,7 @@ export class FooterDataProvider {
 			this.refreshTimer = null;
 		}
 		this.clearGitWatchers();
+		this.discoveredReftableTables.clear();
 		this.branchChangeCallbacks.clear();
 	}
 
@@ -300,14 +303,13 @@ export class FooterDataProvider {
 		const headPath = this.gitPaths.headPath;
 		const gitDir = dirname(headPath);
 		const commonGitDir = this.gitPaths.commonGitDir;
-		const paths = [headPath];
 		for (const dir of gitDir === commonGitDir ? [gitDir] : [commonGitDir, gitDir]) {
 			const reftableDir = join(dir, "reftable");
 			if (existsSync(reftableDir)) {
-				paths.push(join(reftableDir, "tables.list"));
+				this.discoveredReftableTables.add(join(reftableDir, "tables.list"));
 			}
 		}
-		return paths;
+		return [headPath, ...this.discoveredReftableTables];
 	}
 
 	private handleDarwinWatchChange(paths: readonly string[], uncertain: ReadonlySet<string>): void {
