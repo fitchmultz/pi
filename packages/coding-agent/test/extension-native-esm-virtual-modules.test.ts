@@ -977,6 +977,8 @@ describe("extension native ESM and CJS host module fallback", () => {
 					"#*": "fallback/*",
 					"#local/*": "./src/*",
 					"#conditional": { node: "./src/dep.mjs", default: "fallback/dep.mjs" },
+					"#array": ["./src/dep.mjs", "fallback/dep.mjs"],
+					"#array-pattern/*": [{ browser: "fallback/*" }, { node: [null, "./src/*", "fallback/*"] }],
 				},
 			}),
 		);
@@ -984,8 +986,10 @@ describe("extension native ESM and CJS host module fallback", () => {
 			join(root, "entry.mjs"),
 			`import pattern from "#local/dep.mjs";
 			import conditional from "#conditional";
+			import array from "#array";
+			import arrayPattern from "#array-pattern/dep.mjs";
 			import relative from "./src/dep.mjs";
-			export default () => { globalThis.aliases = [pattern, conditional, relative]; };`,
+			export default () => { globalThis.aliases = { relative, aliases: [pattern, conditional, array, arrayPattern] }; };`,
 		);
 		expect(() =>
 			runSdk(
@@ -993,10 +997,9 @@ describe("extension native ESM and CJS host module fallback", () => {
 				`for (const revision of [1, 2]) {
 					writeFileSync("src/dep.mjs", "export default { revision: " + revision + " };");
 					assert.deepEqual((await load("entry.mjs")).errors, []);
-					const [pattern, conditional, relative] = globalThis.aliases;
+					const { relative, aliases } = globalThis.aliases;
 					assert.equal(relative.revision, revision);
-					assert.equal(pattern, relative);
-					assert.equal(conditional, relative);
+					for (const alias of aliases) assert.equal(alias, relative);
 				}`,
 				sdk,
 			),
@@ -1021,6 +1024,8 @@ describe("extension native ESM and CJS host module fallback", () => {
 					"#*": "./packages/*",
 					"#workspace/*": "workspace/*",
 					"#conditional": { node: "workspace/index.mjs", default: "./packages/workspace/index.mjs" },
+					"#array": ["workspace/index.mjs", "./packages/workspace/index.mjs"],
+					"#invalid-first": ["./packages/./workspace/index.mjs", "workspace/index.mjs"],
 				},
 			}),
 		);
@@ -1029,9 +1034,11 @@ describe("extension native ESM and CJS host module fallback", () => {
 			`import Workspace from "workspace/index.mjs";
 			import pattern from "#workspace/index.mjs";
 			import conditional from "#conditional";
+			import array from "#array";
+			import invalidFirst from "#invalid-first";
 			export default () => {
 				globalThis.instance ??= new Workspace();
-				globalThis.shared = [pattern, conditional].map(Alias => globalThis.instance instanceof Alias);
+				globalThis.shared = [pattern, conditional, array, invalidFirst].map(Alias => globalThis.instance instanceof Alias);
 			};`,
 		);
 		expect(() =>
@@ -1039,7 +1046,7 @@ describe("extension native ESM and CJS host module fallback", () => {
 				root,
 				`for (let i = 0; i < 2; ++i) {
 					assert.deepEqual((await load("entry.mjs")).errors, []);
-					assert.deepEqual(globalThis.shared, [true, true]);
+					assert.deepEqual(globalThis.shared, [true, true, true, true]);
 				}`,
 				sdk,
 			),

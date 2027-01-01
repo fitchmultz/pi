@@ -3,16 +3,19 @@ import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { isPathWithin } from "../../utils/paths.ts";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { canonicalizePath, isPathWithin, pathsEqual } from "../../utils/paths.ts";
 
 const require = nodeModule.createRequire(import.meta.url);
 
-function matchingImportTarget(specifier: string, entries: ReadonlyArray<readonly [string, unknown]>): unknown {
+function matchingImportTarget(
+	specifier: string,
+	entries: ReadonlyArray<readonly [string, unknown]>,
+): { target: unknown; pattern?: string } | undefined {
 	if (!specifier.includes("*")) {
 		const direct = entries.find(([key]) => key === specifier);
 		if (direct) {
-			return direct[1];
+			return { target: direct[1] };
 		}
 	}
 	// Node prefers the longest pattern prefix, then the longest key. Only classify
@@ -35,7 +38,44 @@ function matchingImportTarget(specifier: string, entries: ReadonlyArray<readonly
 			bestTarget = target;
 		}
 	}
-	return bestTarget;
+	if (bestPrefix >= 0) {
+		return {
+			target: bestTarget,
+			pattern: specifier.slice(bestPrefix, specifier.length - bestLength + bestPrefix + 1),
+		};
+	}
+	return undefined;
+}
+
+function classifyImportPath(
+	target: string,
+	manifest: URL,
+	pattern: string | undefined,
+	filename: string,
+): boolean | null {
+	if (!target.startsWith("./")) {
+		// An earlier bare target may be a package link to the same file.
+		return target.startsWith("../") || target.startsWith("/") || URL.canParse(target) ? null : false;
+	}
+	try {
+		// Validate before URL normalization, which can erase an invalid dot segment.
+		if (
+			target
+				.slice(2)
+				.split(/[/\\]/)
+				.some((segment) => {
+					const decoded = decodeURIComponent(segment).toLowerCase();
+					return decoded === "." || decoded === ".." || decoded === "node_modules";
+				})
+		) {
+			return null;
+		}
+		const url = new URL(target, manifest);
+		const path = fileURLToPath(pattern === undefined ? url : new URL(url.href.replaceAll("*", () => pattern)));
+		return pathsEqual(path, filename) || pathsEqual(canonicalizePath(path), filename) ? true : null;
+	} catch {
+		return null;
+	}
 }
 
 /** Only version an alias when the selected declaration points inside the package. */
@@ -46,26 +86,34 @@ export function isLocalPackageImport(
 	conditions: readonly string[],
 ): boolean {
 	const manifest = nodeModule.findPackageJSON("./", parent);
-	if (manifest === undefined || !isPathWithin(dirname(manifest), fileURLToPath(url))) {
+	const filename = fileURLToPath(url);
+	if (manifest === undefined || !isPathWithin(dirname(manifest), filename)) {
 		return false;
 	}
+	const manifestUrl = pathToFileURL(manifest);
 	// Node already resolved the URL. It can canonicalize a local path or a linked bare
 	// package to the same file. Preserve identity if we cannot prove local ownership.
-	const localTarget = (target: unknown): boolean | undefined => {
+	// null is skipped in fallback arrays; undefined also lets conditions keep looking.
+	const localTarget = (target: unknown, pattern: string | undefined): boolean | null | undefined => {
 		if (typeof target === "string") {
-			return target.startsWith("./");
+			return classifyImportPath(target, manifestUrl, pattern, filename);
 		}
 		if (Array.isArray(target)) {
-			// Leave mixed fallbacks to Node. Resolving those requires validating targets.
-			return target.every((item: unknown) => item === null || localTarget(item) !== false);
+			for (const item of target) {
+				const selected = localTarget(item, pattern);
+				if (selected !== null && selected !== undefined) {
+					return selected;
+				}
+			}
+			return null;
 		}
 		if (target === null || typeof target !== "object") {
-			return false;
+			return null;
 		}
 		const entries: Array<[string, unknown]> = Object.entries(target);
 		for (const [condition, item] of entries) {
 			if (condition === "default" || conditions.includes(condition)) {
-				const selected = localTarget(item);
+				const selected = localTarget(item, pattern);
 				if (selected !== undefined) {
 					return selected;
 				}
@@ -82,7 +130,8 @@ export function isLocalPackageImport(
 		if (typeof imports !== "object" || imports === null) {
 			return false;
 		}
-		return localTarget(matchingImportTarget(specifier, Object.entries(imports))) === true;
+		const declaration = matchingImportTarget(specifier, Object.entries(imports));
+		return declaration !== undefined && localTarget(declaration.target, declaration.pattern) === true;
 	} catch {
 		// Native resolution can retain a manifest that changed on disk since it was read.
 	}
