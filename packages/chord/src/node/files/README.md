@@ -30,6 +30,16 @@ await files.verify(ctx);                  // the same, every wanted file read wh
 files.close();
 ```
 
+On Apple Silicon with Node.js (`DARWIN_PATH_WATCH_AVAILABLE`), `DarwinPathWatcher` is the narrower primitive for exact paths.
+`guard.sync(paths, entryDirectories)` adds each absolute path in `entryDirectories` even if it is not in `paths`.
+It reports identity changes and changes to those directories' direct entries (create, remove, move, and replace), not
+writes to existing children or changes below them. Registrations can be shared, but callbacks name the requested
+paths, including aliases. Paths that still have a missing component may be reported in the callback's `uncertain`
+set alongside confirmed paths. Sync before scanning and after invalidation, and close the guard when finished.
+Callers that can use the accessible subset of their file targets can use the constructor's `"best-effort-files"` mode.
+Denied files keep parent entry coverage and share the existing unref'd permission check, so restoring access reports
+the requested path. The default mode still fails when access to open an explicit regular file is denied.
+
 ## How it works
 
 - **What a target covers** (`file-targets.ts`): a tree is a directory and everything under it but what lies in
@@ -78,10 +88,10 @@ files.close();
   ancestors from being renamed, so per-directory watches made plugin folders impossible to rename; one at the tree's top
   leaves everything inside it renamable). Linux and Android: one watch per directory of a tree, made right before a scan
   lists the directory and closed once no target wants it (Node's recursive watch there walks `node_modules` too and adds
-  its watches asynchronously). A directory target: one watch on it. On Apple Silicon, even a non-recursive directory
-  watch subscribes to its whole subtree before libuv filters events, so only target directories and trees have FSEvents
-  watches. kqueue shares path-component watches across targets so it can see a target appear, disappear, or be
-  replaced without an FSEvents notification. It watches directory entries where it cannot yet watch the next component.
+  its watches asynchronously). A directory target: one watch on it. On Apple Silicon with Node.js, even a non-recursive
+  directory watch subscribes to its whole subtree before libuv filters events, so only target directories and trees
+  have FSEvents watches. kqueue shares path-component watches across targets so it can see a target appear, disappear,
+  or be replaced without an FSEvents notification. It watches directory entries where it cannot yet watch the next component.
   A regular file blocking a directory target is watched for replacement, not for writes. If permissions prevent
   opening a directory vnode, one unref'd check stats only those denied directories until access returns, since changing
   a child's permissions does not notify its parent's vnode.
@@ -100,6 +110,7 @@ files.close();
 ## Inside the directory
 
 `index.ts` (the export), `content-reads.ts` (the limiter and the non-blocking reads: contents hashed in 64 KiB steps,
-listings, stats, link targets, discovery's calls), `file-targets.ts` (what a target covers), `file-scan.ts` (one scan:
-what it saw, to commit), `file-snapshot.ts` (the entries, the layout, a commit), `file-watcher.ts` (the targets, the
-watches, the scans and their waiters).
+listings, stats, link targets, discovery's calls), `darwin-paths.ts` (shared vnode registrations for exact paths and
+direct directory entries), `file-targets.ts` (what a target covers), `file-scan.ts` (one scan: what it saw, to commit),
+`file-snapshot.ts` (the entries, the layout, a commit), `file-watcher.ts` (the targets, the watches, the scans and their
+waiters).

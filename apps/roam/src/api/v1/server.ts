@@ -56,6 +56,8 @@ export { uuidv7 } from "@earendil-works/chord";
 // Chord Delta's ops, for a store that takes changes as ops from a page or a model (the HTML widgets' state), checked at
 // the boundary (`assertDeltaOp`); the store applies them through its document's draft.
 export { assertValidOp as assertDeltaOp, type Op as DeltaOp } from "@earendil-works/chord/delta";
+// Exact startup paths and snippet directory entries, without a subtree event stream where Chord ships vnode watches.
+export { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "@earendil-works/chord/files";
 export * from "@earendil-works/chord/http";
 // Whether a value is strict JSON (finite numbers, plain objects and arrays, no cycles): stored by a JSON column as is.
 export { isJsonValue } from "@earendil-works/chord/json";

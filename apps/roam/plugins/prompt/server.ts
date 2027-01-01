@@ -14,6 +14,7 @@ import {
 	InstructionsToolsKind,
 	SWITCHES,
 } from "./contract.ts";
+import { serveInstructionSources } from "./instruction-server.ts";
 import { promptPlugin } from "./plugin.ts";
 import { PluginSkillCatalog, pluginSkillCatalogProvider } from "./plugin-skills.ts";
 import { serveSkillsList } from "./skills-object.ts";
@@ -84,7 +85,9 @@ export default defineFacet((host) => {
 		),
 	});
 	// Reads only files by their full paths: its working folder is never used.
-	serveAgentsFilesList(host, new NodeExecutionEnv({ cwd: "/" }));
+	const server = new NodeExecutionEnv({ cwd: "/" });
+	serveAgentsFilesList(host, server);
+	serveInstructionSources(host, server);
 	serveSwitchesKinds(host);
 	host.serve(PluginSkillCatalog, pluginSkillCatalogProvider);
 	serveSkillsList(host);

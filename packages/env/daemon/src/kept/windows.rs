@@ -23,8 +23,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
-    FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION,
-    SECURITY_SQOS_PRESENT, WriteFile,
+    FILE_ID_INFO, FileIdInfo, FlushFileBuffers, GetFileInformationByHandleEx, OPEN_EXISTING,
+    PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
@@ -472,6 +472,21 @@ pub fn create_folder(path: &Path) -> io::Result<()> {
 /// anywhere).
 pub fn is_private(metadata: &fs::Metadata) -> bool {
     metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+}
+
+/// An open file's identity, unaffected by the creation timestamp inherited through NTFS name tunneling.
+pub(super) fn log_identity(file: &fs::File) -> Option<(u64, [u8; 16])> {
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: the file outlives the query and `info` is the writable buffer for FileIdInfo.
+    let found = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    (found != FALSE).then_some((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
 /// Why `is_private` refused a folder, for the error.

@@ -412,7 +412,9 @@ describe("the entry points", () => {
 		assert.deepEqual(own(server, http, ai, durable), [
 			"ConfigFiles",
 			"Connection",
+			"DARWIN_PATH_WATCH_AVAILABLE",
 			"DaemonCommandsExecutionEnv",
+			"DarwinPathWatcher",
 			"FileError",
 			"FileSyncStateStore",
 			"FileSystemSyncRemote",

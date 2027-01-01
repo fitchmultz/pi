@@ -10,6 +10,7 @@ import { type Context, withTicks } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv, PromptSection } from "@earendil-works/pi-roam/v1/worker";
 import type { HeldThing } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { AgentsFilesKind, AgentsFilesSwitches } from "./contract.ts";
+import type { InstructionFile } from "./instruction-sources.ts";
 import type { AgentsLoads } from "./loads.ts";
 
 /** An AGENTS.md files thing the agent holds. */
@@ -36,10 +37,12 @@ type AgentsFile = {
 export type ContextFile = {
 	readonly key: string;
 	readonly tagged: string;
+	/** The key in the already built section set if the machine was just renamed. */
+	readonly registeredKey?: string;
 };
 
 /** A folder to look in (its full path), and the environment that reads it. */
-type Folder = { readonly fs: ExecutionEnv; readonly path: string };
+type Folder = { readonly fs: ExecutionEnv; readonly path: string; readonly file?: InstructionFile };
 
 /**
  * The sections of `nearest`, the nearest AGENTS.md files thing the agent holds (`undefined`: none held): the heading,
@@ -51,15 +54,27 @@ export function projectContextSections(
 	loads: AgentsLoads,
 	keys: readonly string[],
 ): readonly PromptSection[] {
-	const files = async ({ env, conversationId }: PromptInput, context: Context): Promise<readonly ContextFile[]> => {
+	// Every section renders from the same turn's files, including an unwatched source read on demand.
+	const names = loads.names();
+	const requests = new WeakMap<PromptInput, Promise<readonly ContextFile[]>>();
+	const files = (input: PromptInput, context: Context): Promise<readonly ContextFile[]> => {
+		const prior = requests.get(input);
+		if (prior !== undefined) return prior;
 		const read = nearest === undefined ? undefined : withTicks(nearest.ref, "read");
-		if (read === undefined) return NO_FILES;
-		const switches = {
-			serverGlobal: read.serverGlobal.value,
-			machineGlobal: read.machineGlobal.value,
-			workingFolder: read.workingFolder.value,
-		};
-		return loads.files(conversationId, env, switches, context);
+		if (read === undefined) return Promise.resolve(NO_FILES);
+		const reading = loads.files(
+			input.conversationId,
+			input.env,
+			{
+				serverGlobal: read.serverGlobal.value,
+				machineGlobal: read.machineGlobal.value,
+				workingFolder: read.workingFolder.value,
+			},
+			context,
+			names,
+		);
+		requests.set(input, reading);
+		return reading;
 	};
 	return [
 		{
@@ -71,7 +86,8 @@ export function projectContextSections(
 			(key): PromptSection => ({
 				key,
 				tag: false,
-				render: async (input, context) => (await files(input, context)).find((file) => file.key === key)?.tagged,
+				render: async (input, context) =>
+					(await files(input, context)).find((file) => (file.registeredKey ?? file.key) === key)?.tagged,
 			}),
 		),
 	];
@@ -99,32 +115,26 @@ export async function projectContextFiles(
 	env: ExecutionEnv | undefined,
 	context: Context,
 	machine?: string,
+	provided?: {
+		readonly serverGlobal: readonly InstructionFile[] | undefined;
+		readonly machineGlobal: readonly InstructionFile[] | undefined;
+		readonly workingFolder: readonly InstructionFile[] | undefined;
+		readonly remote: boolean;
+		readonly registeredName: string | undefined;
+	},
 ): Promise<readonly ContextFile[]> {
-	return (await agentsFiles(switches, server, env, context)).map((file) => ({
-		key: file.fs.id === server.id ? file.path : `${machine ?? file.fs.id}:${file.path}`,
-		tagged: tagged(file),
-	}));
-}
-
-/**
- * What to watch for the files a read could take on `fs` (`server`: the global ones only; else also every folder from
- * `/` down to the working folder): each folder's file under every one of `NAMES`, missing ones too (creating one is a
- * change).
- */
-export async function watchTargets(
-	fs: ExecutionEnv,
-	working: boolean,
-	context: Context,
-): Promise<readonly WatchTarget[]> {
-	const folders = [...(await resolved(fs, GLOBAL_FOLDER, context)), ...(working ? await walk(fs, context) : [])];
-	const targets: WatchTarget[] = [];
-	for (const { path: folder } of folders) {
-		for (const name of NAMES) {
-			const path = await fs.joinPath([folder, name], context);
-			if (path.ok) targets.push({ path: path.value });
-		}
-	}
-	return targets;
+	return (await agentsFiles(switches, server, env, context, provided)).map((file) => {
+		const local = file.fs === server || !(provided?.remote ?? file.fs.id !== server.id);
+		const key = local ? file.path : `${machine ?? file.fs.id}:${file.path}`;
+		const registered = provided?.registeredName;
+		return {
+			key,
+			tagged: tagged(file),
+			...(!local && registered !== undefined && registered !== machine
+				? { registeredKey: `${registered}:${file.path}` }
+				: {}),
+		};
+	});
 }
 
 /** The global file's folder on the machine, before `~` is resolved. */
@@ -136,15 +146,34 @@ async function agentsFiles(
 	server: ExecutionEnv,
 	env: ExecutionEnv | undefined,
 	context: Context,
+	provided: Parameters<typeof projectContextFiles>[5],
 ): Promise<readonly AgentsFile[]> {
+	const source = (
+		fs: ExecutionEnv,
+		files: readonly InstructionFile[] | undefined,
+		read: () => Promise<readonly Folder[]>,
+	) => (files === undefined ? read() : files.map((file) => ({ fs, path: file.realFolder, file })));
 	const [serverGlobal, machineGlobal, workingFolder] = await Promise.all([
-		switches.serverGlobal ? resolved(server, GLOBAL_FOLDER, context) : [],
+		switches.serverGlobal
+			? source(server, provided?.serverGlobal, () => resolved(server, GLOBAL_FOLDER, context))
+			: [],
 		// On This device the hands' global file is the server's: its own switch decides it alone.
-		switches.machineGlobal && env !== undefined && env.id !== server.id ? resolved(env, GLOBAL_FOLDER, context) : [],
-		switches.workingFolder && env !== undefined ? walk(env, context) : [],
+		switches.machineGlobal && env !== undefined && (provided?.remote ?? env.id !== server.id)
+			? source(env, provided?.machineGlobal, () => resolved(env, GLOBAL_FOLDER, context))
+			: [],
+		switches.workingFolder && env !== undefined ? source(env, provided?.workingFolder, () => walk(env, context)) : [],
 	]);
-	const folders = await distinct([...serverGlobal, ...machineGlobal, ...workingFolder], context);
-	const found = await Promise.all(folders.map((folder) => fileIn(folder, context)));
+	const folders = await distinct(
+		[...serverGlobal, ...machineGlobal, ...workingFolder],
+		context,
+		server,
+		provided?.remote,
+	);
+	const found = await Promise.all(
+		folders.map((folder) =>
+			folder.file === undefined ? fileIn(folder, context) : { fs: folder.fs, ...folder.file },
+		),
+	);
 	// A read that failed for the abort counted as no file: the section is not rendered from what was left.
 	context.abortSignal?.throwIfAborted();
 	return found.filter((file): file is AgentsFile => file !== undefined && file.text !== "");
@@ -178,16 +207,28 @@ async function fromRoot(env: ExecutionEnv, folder: string, context: Context): Pr
  * real path: the global folder reached again by the walk, or through a link), keeping its path as shown. A file linked
  * from another folder is not followed: its folders differ, so it can come twice.
  */
-async function distinct<F extends Folder>(folders: readonly F[], context: Context): Promise<readonly F[]> {
-	const real = await Promise.all(folders.map(({ fs, path }) => fs.canonicalPath(path, context)));
+async function distinct(
+	folders: readonly Folder[],
+	context: Context,
+	server: ExecutionEnv,
+	remote: boolean | undefined,
+): Promise<readonly Folder[]> {
+	const real = await Promise.all(
+		folders.map(async ({ fs, path, file }) => {
+			if (file !== undefined) return file.realFolder;
+			const canonical = await fs.canonicalPath(path, context);
+			return canonical.ok ? canonical.value : undefined;
+		}),
+	);
 	const seen = new Map<string, Set<string>>();
 	return folders.filter(({ fs }, i) => {
-		const path = real[i]!;
+		const path = real[i];
 		// A folder that doesn't resolve doesn't exist (or can't be reached): it holds no file to read.
-		if (!path.ok) return false;
-		const paths = seen.get(fs.id) ?? new Set<string>();
-		if (paths.has(path.value)) return false;
-		seen.set(fs.id, paths.add(path.value));
+		if (path === undefined) return false;
+		const namespace = remote === undefined ? fs.id : fs === server || !remote ? "server" : "machine";
+		const paths = seen.get(namespace) ?? new Set<string>();
+		if (paths.has(path)) return false;
+		seen.set(namespace, paths.add(path));
 		return true;
 	});
 }
@@ -211,6 +252,6 @@ async function fileIn({ fs, path: folder }: Folder, context: Context): Promise<A
 const BOM = "\uFEFF";
 
 /** `file` as the section shows it: tagged with its path, as pi does. */
-function tagged({ path, text }: AgentsFile): string {
+export function tagged({ path, text }: Pick<AgentsFile, "path" | "text">): string {
 	return `<project_instructions path="${path}">\n${text}\n</project_instructions>`;
 }

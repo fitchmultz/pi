@@ -16,10 +16,11 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "@earendil-works/chord/files";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import lockfile from "proper-lockfile";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ExtensionFactory } from "../../src/core/extensions/types.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { BACKGROUND_COMMAND_NOTICE } from "../../src/extensions/background-command/index.ts";
@@ -46,8 +47,11 @@ import {
 	quote,
 	requireSessionFile,
 	until,
+	usePortableBackgroundCommandWatch,
 } from "./background-command-session.test-support.ts";
 import { createTestUiContext, getMessageText, type Harness } from "./harness.ts";
+
+const watchBackends: ("native" | "portable")[] = DARWIN_PATH_WATCH_AVAILABLE ? ["native", "portable"] : ["portable"];
 
 // Most tests here start one or two detached worker processes from TypeScript source. A start takes
 // 0.2 s on an idle machine and about 9 s on one starved enough to reproduce the CI timeouts, where the
@@ -91,7 +95,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await vi.waitFor(() => expect(lockfile.checkSync(root, { realpath: false })).toBe(false));
 	});
 
-	async function waitForWatchStartup() {
+	async function waitForPortableWatchStartup() {
 		await expect.poll(() => vi.getTimerCount()).toBe(1);
 		// FSEvents attaches asynchronously. Don't fake away the very interval that covers that race
 		// before requiring the next job to arrive through the filesystem alone.
@@ -100,8 +104,25 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		vi.setTimerTickMode("manual");
 	}
 
-	it("stops recovery with no jobs directory and delivers a later job through the ancestor watch", async () => {
+	function watchStartup(backend: "native" | "portable") {
+		if (backend === "portable") {
+			usePortableBackgroundCommandWatch();
+			return waitForPortableWatchStartup;
+		}
+		const sync = vi.spyOn(DarwinPathWatcher.prototype, "sync");
+		onTestFinished(() => {
+			sync.mockRestore();
+		});
+		return async () => {
+			await expect.poll(() => sync.mock.calls.length).toBeGreaterThan(0);
+			sync.mockClear();
+			expect(vi.getTimerCount()).toBe(0);
+		};
+	}
+
+	it.each(watchBackends)("delivers a later job with no startup recovery timer left (%s)", async (backend) => {
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const waitForWatchStartup = watchStartup(backend);
 		const h = await harness();
 		const root = backgroundCommandDirectory(h.sessionManager);
 		await waitForWatchStartup();
@@ -115,32 +136,37 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		await h.session.waitForIdle();
 	});
 
-	it.each(["rename", "delete"])("rediscovers a missing job root after ancestor %s", async (action) => {
-		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-moved-")));
-		roots.push(directory);
-		const owner = SessionManager.create(directory, join(directory, "sessions"));
-		const parent = dirname(backgroundCommandDirectory(owner));
-		mkdirSync(parent, { recursive: true });
-		const h = await harness(owner);
-		await waitForWatchStartup();
-		if (action === "rename") {
-			renameSync(parent, join(directory, "previous"));
-		} else {
-			rmdirSync(parent);
-		}
-		mkdirSync(parent);
-		// Reattachment gets just one guard. The new job must then arrive with intervals frozen.
-		await waitForWatchStartup();
-		h.setResponses([fauxAssistantMessage("Replacement job consumed")]);
-		const job = seedRunningJob(h);
-		job.finish();
-		await expect.poll(() => notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
-		await h.session.waitForIdle();
-	});
+	it.each(watchBackends.flatMap((backend) => ["rename", "delete"].map((action) => ({ backend, action }))))(
+		"rediscovers a missing job root after ancestor $action ($backend)",
+		async ({ backend, action }) => {
+			vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+			const waitForWatchStartup = watchStartup(backend);
+			const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-moved-")));
+			roots.push(directory);
+			const owner = SessionManager.create(directory, join(directory, "sessions"));
+			const parent = dirname(backgroundCommandDirectory(owner));
+			mkdirSync(parent, { recursive: true });
+			const h = await harness(owner);
+			await waitForWatchStartup();
+			if (action === "rename") {
+				renameSync(parent, join(directory, "previous"));
+			} else {
+				rmdirSync(parent);
+			}
+			mkdirSync(parent);
+			// The new job must arrive with intervals frozen after reattachment.
+			await waitForWatchStartup();
+			h.setResponses([fauxAssistantMessage("Replacement job consumed")]);
+			const job = seedRunningJob(h);
+			job.finish();
+			await expect.poll(() => notices(h)).toMatchObject([{ details: { jobIds: [job.id] } }]);
+			await h.session.waitForIdle();
+		},
+	);
 
-	it("stops polling after watch startup and only changes the footer when the running count changes", async () => {
+	it.each(watchBackends)("keeps the idle timer off and only reports footer changes (%s)", async (backend) => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+		const waitForWatchStartup = watchStartup(backend);
 		const h = await harness();
 		const root = backgroundCommandDirectory(h.sessionManager);
 		mkdirSync(root, { recursive: true });
@@ -208,6 +234,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 
 	// PIF-447: on macOS, fs.watch can succeed before FSEvents starts reporting changes.
 	async function runMissedExternalJobCase(missed: "ancestor" | "handoff" | "ENOSPC" | "existing root") {
+		usePortableBackgroundCommandWatch();
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-ancestor-")));
 		roots.push(directory);
@@ -303,6 +330,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 	});
 
 	async function runUnwatchedExternalJobCase(trigger: "recovery timer" | "SDK poll") {
+		usePortableBackgroundCommandWatch();
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-unwatched-")));
 		roots.push(directory);
@@ -381,6 +409,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 	});
 
 	it.skipIf(process.platform === "win32")("recovers a killed worker that never wrote final state", async () => {
+		usePortableBackgroundCommandWatch();
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-background-worker-loss-")));
 		// No journal recovery should still be in flight when the worker is killed.

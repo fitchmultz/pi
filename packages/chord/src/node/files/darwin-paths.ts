@@ -1,11 +1,13 @@
+// Shared Darwin vnode watches for path resolution, file writes, and direct directory entries.
 import { type BigIntStats, lstatSync, readlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { codeOf } from "./content-reads.ts";
 import { joinPath } from "./file-targets.ts";
 
-/** The platform shipped with Chord's vnode binding. Importing this module does not load it. */
-export const DARWIN_PATH_WATCH_AVAILABLE = process.platform === "darwin" && process.arch === "arm64";
+/** Chord's vnode binding needs the Node libuv loop on Apple Silicon. Importing this module does not load it. */
+export const DARWIN_PATH_WATCH_AVAILABLE =
+	process.platform === "darwin" && process.arch === "arm64" && process.versions.bun === undefined;
 
 type Notify = (identity: boolean, error?: NodeJS.ErrnoException) => void;
 type Vnode = Pick<BigIntStats, "dev" | "ino">;
@@ -19,9 +21,13 @@ type Interest = {
 	readonly file: boolean;
 	readonly targets: Set<string>;
 	readonly edges: Map<string, Edge>;
+	entries?: Set<string>;
 };
 type Node = { readonly path: string; readonly stats: BigIntStats };
-type Attach = (node: Node, changes: boolean) => Interest | undefined;
+type Mode = "paths" | "directories" | "best-effort-files";
+type Coverage = { readonly fileContents: boolean; readonly directoryEntries: boolean };
+type Role = "identity" | "file" | "entries" | "edge";
+type Attach = (node: Node, step: Exclude<Role, "file"> | "terminal") => Interest | undefined;
 
 const RETRY = new Error("path changed during registration");
 const MAX_SYNC_PASSES = 10; // Match the native file watchers' reconciliation budget.
@@ -92,13 +98,13 @@ function deniedStamp(stats: BigIntStats | undefined): string | undefined {
 
 /**
  * Watches the vnodes that resolve absolute paths, including writes to an explicit regular-file target. Directory
- * entry events are needed only where an exact edge is absent or cannot itself be watched. Call sync before scanning
- * and after topology changes; callers keep their own watches for directory content.
+ * entry events are scoped to requested directories and to edges that are missing or cannot themselves be watched.
+ * Call sync before scanning and after invalidation.
  */
 export class DarwinPathWatcher {
 	readonly #changed: Changed;
 	readonly #failed: (error: Error) => void;
-	readonly #mode: "paths" | "directories";
+	readonly #mode: Mode;
 	#interests = new Map<string, Interest>();
 	#denied = new Map<string, Edge>();
 	#deniedTimer: ReturnType<typeof setInterval> | undefined;
@@ -107,24 +113,26 @@ export class DarwinPathWatcher {
 	readonly #reported = new Set<string>();
 	#closed = false;
 
-	/** `uncertain` paths still have a missing edge: kqueue cannot distinguish its short-lived creation from a sibling. */
-	constructor(changed: Changed, failed: (error: Error) => void, mode: "paths" | "directories" = "paths") {
+	/**
+	 * `uncertain` paths still have a missing edge: kqueue cannot distinguish its short-lived creation from a sibling.
+	 * `best-effort-files` keeps watching when access to open a requested file is denied.
+	 */
+	constructor(changed: Changed, failed: (error: Error) => void, mode: Mode = "paths") {
 		this.#changed = changed;
 		this.#failed = failed;
 		this.#mode = mode;
 	}
 
-	/** Arms new coverage synchronously before releasing old coverage. Throws ESTALE if repeated races prevent setup. */
-	sync(paths: Iterable<string>): void {
-		const targets = new Set(paths);
+	/**
+	 * Arms new coverage before releasing old coverage. Also reports each `entryDirectories` path for changes to its
+	 * direct entries, even if absent from `paths`; writes inside existing children do not count. Throws ESTALE if
+	 * repeated races prevent setup.
+	 */
+	sync(paths: Iterable<string>, entryDirectories: Iterable<string> = []): void {
 		if (this.#closed) {
 			return;
 		}
-		for (const target of targets) {
-			if (!target.startsWith("/")) {
-				throw new Error(`Expected an absolute watch path: ${target}`);
-			}
-		}
+		const targets = watchTargets(paths, entryDirectories, this.#mode);
 		const watch = targets.size === 0 ? undefined : loadWatch();
 		const routes = new Map<string, string>();
 		const next = new Map<string, Interest>();
@@ -146,12 +154,18 @@ export class DarwinPathWatcher {
 				break;
 			}
 			try {
-				for (const target of targets) {
+				for (const [target, coverage] of targets) {
 					routes.set(
 						target,
-						trace(target, lookup, this.#mode === "paths", (node, changes) => {
-							const interest = this.#attach(watch, next, target, node, changes);
-							if (interest === undefined && !changes && node.stats.isDirectory()) {
+						trace(target, lookup, coverage, (node, step) => {
+							let role: Role;
+							if (step === "terminal") {
+								role = coverage.fileContents && node.stats.isFile() ? "file" : "identity";
+							} else {
+								role = step;
+							}
+							const interest = this.#attach(watch, next, target, node, role);
+							if (interest === undefined && role !== "edge" && (role === "file" || node.stats.isDirectory())) {
 								recordEdge(denied, target, node.path, deniedStamp(node.stats));
 							}
 							return interest;
@@ -189,6 +203,7 @@ export class DarwinPathWatcher {
 		this.#reported.clear();
 	}
 
+	/** Releases registrations and discards queued notifications. */
 	close(): void {
 		this.#closed = true;
 		for (const { binding } of this.#interests.values()) {
@@ -207,38 +222,42 @@ export class DarwinPathWatcher {
 		next: Map<string, Interest>,
 		target: string,
 		{ path, stats }: Node,
-		changes: boolean,
+		role: Role,
 	): Interest | undefined {
 		// Keep the identity registration when adding or removing an entry watch on the same directory, so any
 		// coalesced rename there survives. Shared ancestors (and alternate spellings of a vnode) share registrations.
+		const changes = role !== "identity";
 		const key = `${changes ? "changes" : "identity"}:${vnodeKey(stats)}`;
-		const file = changes && stats.isFile();
-		const enlisted = next.get(key);
-		if (enlisted !== undefined) {
-			enlisted.targets.add(target);
-			return enlisted;
-		}
-		let binding = this.#interests.get(key)?.binding;
-		if (binding === undefined || binding.revoked) {
-			try {
-				const opened = watch(path, changes, (identity, error) => this.#event(key, binding, identity, error));
+		let interest = next.get(key);
+		if (interest === undefined) {
+			let binding = this.#interests.get(key)?.binding;
+			if (binding === undefined || binding.revoked) {
+				let opened: Registration;
+				try {
+					opened = watch(path, changes, (identity, error) => this.#event(key, binding, identity, error));
+				} catch (error) {
+					if (moved(error)) {
+						throw RETRY;
+					}
+					if ((role !== "file" || this.#mode === "best-effort-files") && unavailable(error)) {
+						return undefined;
+					}
+					throw error;
+				}
 				if (opened.dev !== stats.dev || opened.ino !== stats.ino) {
 					opened.close();
 					throw RETRY;
 				}
 				binding = { ...opened, revoked: false };
-			} catch (error) {
-				if (error === RETRY || moved(error)) {
-					throw RETRY;
-				}
-				if (!file && unavailable(error)) {
-					return undefined;
-				}
-				throw error;
 			}
+			interest = { binding, file: role === "file", targets: new Set(), edges: new Map() };
+			next.set(key, interest);
 		}
-		const interest = { binding, file, targets: new Set([target]), edges: new Map<string, Edge>() };
-		next.set(key, interest);
+		interest.targets.add(target);
+		if (role === "entries") {
+			interest.entries ??= new Set();
+			interest.entries.add(target);
+		}
 		return interest;
 	}
 
@@ -260,7 +279,7 @@ export class DarwinPathWatcher {
 	}
 
 	#checkDenied(): void {
-		// chmod/ACL changes on a directory we could not open do not notify its parent's vnode.
+		// chmod/ACL changes on a path we could not open do not notify its parent's vnode.
 		try {
 			for (const [path, edge] of this.#denied) {
 				if (deniedStamp(readNode(path)) !== edge.stamp) {
@@ -300,6 +319,9 @@ export class DarwinPathWatcher {
 		if (identity || interest.file) {
 			this.#queue(interest.targets);
 			return;
+		}
+		if (interest.entries !== undefined) {
+			this.#queue(interest.entries);
 		}
 		try {
 			for (const [path, edge] of interest.edges) {
@@ -347,11 +369,27 @@ export class DarwinPathWatcher {
 	}
 }
 
+function watchTargets(paths: Iterable<string>, entryDirectories: Iterable<string>, mode: Mode): Map<string, Coverage> {
+	const targets = new Map<string, Coverage>();
+	for (const path of paths) {
+		targets.set(path, { fileContents: mode !== "directories", directoryEntries: false });
+	}
+	for (const path of entryDirectories) {
+		targets.set(path, { fileContents: targets.get(path)?.fileContents ?? false, directoryEntries: true });
+	}
+	for (const target of targets.keys()) {
+		if (!target.startsWith("/")) {
+			throw new Error(`Expected an absolute watch path: ${target}`);
+		}
+	}
+	return targets;
+}
+
 /** Walk components rather than realpath alone: every link and the ancestry on both sides matters. */
 function trace(
 	target: string,
 	lookup: (path: string) => BigIntStats | undefined,
-	fileContents: boolean,
+	{ directoryEntries }: Coverage,
 	attach: Attach,
 ): string {
 	const route: string[] = [];
@@ -366,7 +404,8 @@ function trace(
 			observeEdge(parent, target, path, undefined, attach);
 			break;
 		}
-		if (attach({ path, stats }, fileContents && stats.isFile() && parts.length === 0) === undefined) {
+		const node = { path, stats };
+		if (attach(node, parts.length === 0 ? "terminal" : "identity") === undefined) {
 			observeEdge(parent, target, path, stats, attach);
 		}
 		if (stats.isSymbolicLink()) {
@@ -390,13 +429,16 @@ function trace(
 			name = parts.pop();
 		}
 		if (name === undefined) {
+			if (directoryEntries) {
+				attach(node, "entries");
+			}
 			break;
 		}
 		if (name === "..") {
 			path = dirname(path);
 			parent = undefined;
 		} else {
-			parent = { path, stats };
+			parent = node;
 			path = joinPath(path, name);
 		}
 	}
@@ -413,7 +455,7 @@ function observeEdge(
 	if (parent === undefined) {
 		return;
 	}
-	const interest = attach(parent, true);
+	const interest = attach(parent, "edge");
 	if (interest === undefined) {
 		return;
 	}

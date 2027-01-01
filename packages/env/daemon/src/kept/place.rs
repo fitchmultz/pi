@@ -22,7 +22,7 @@ const LONGEST_BELOW: usize = 1 + HASH_LENGTH + 1 + ID_LENGTH + ".bind".len();
 /// In the temporary folder (`temp_folder`: `TMPDIR`, or on macOS the per-user one when that is too long; on Windows
 /// `TEMP`, which is the user's own), never `XDG_RUNTIME_DIR`: systemd-logind removes that when the user's last session
 /// ends (an SSH connection dropping), and the next connection would not find the holders.
-fn runtime_folder() -> PathBuf {
+pub(super) fn runtime_folder() -> PathBuf {
     let name = format!("pi-env-{}", user_tag());
     temp_folder(1 + name.len() + LONGEST_BELOW).join(name)
 }
@@ -44,7 +44,7 @@ pub fn scope_folder(scope: &str, create: bool) -> Result<Option<PathBuf>, Failur
 }
 
 /// Whether the folder exists (created first with `create`); `EACCES` unless it is private (`is_private`).
-fn private_folder(path: &Path, create: bool) -> Result<bool, Failure> {
+pub(super) fn private_folder(path: &Path, create: bool) -> Result<bool, Failure> {
     let display = path.to_string_lossy();
     if create {
         match create_folder(path) {

@@ -1,16 +1,11 @@
 // Following environment variables of the login shell (`EnvWatch`): tells what changed since its last read, waking only
 // on a change, never on a clock.
 //
-// Startup files are watched through their folders (for a linked dotfile the link's and its target's; a missing folder
-// through its nearest existing parent); on macOS each file itself too, as a folder's watch there can miss a change. An
-// event waits 500 ms for more; the shell is read again only when a file's size, time or content hash differs from the
-// read's, or a watched folder went. Windows' registry has no files: a helper waits on its changes.
-//
-// Cost while nothing followed changes: on Linux an inotify watch reports the folder's own entries only. On macOS a
-// folder's `fs.watch` is an FSEvents stream over everything below it (the whole home), and libuv drops what is not the
-// folder's own entries before any JavaScript runs: measured 0.7 ms of CPU against 0.5 ms unwatched during an
-// `npm install` writing 73,000 files below it. fseventsd records those changes whether or not anything watches. The
-// macOS file watches hold one descriptor each (a dozen files) and wake only for their file.
+// On Apple Silicon, Chord watches startup paths and fish snippet folders with vnodes: unrelated subtrees never
+// reach a filesystem event stream. Elsewhere startup files are watched through their folders (a link's and its
+// target's; a missing folder through its nearest existing parent). macOS's fallback watches the files themselves too.
+// An event waits 500 ms for more; the shell is read again only when startup files changed or a watched folder went.
+// Windows' registry has no files: a helper waits on its changes.
 //
 // A failed watch or first read starts over once (every watch closed, the shell read again); a second failure stops the
 // watch, logs one line (the folder and the code, never a value) and follows nothing until its owner starts again.
@@ -21,8 +16,9 @@
 import { createHash } from "node:crypto";
 import { constants, type FSWatcher, statSync, watch } from "node:fs";
 import { open, readdir, realpath, stat } from "node:fs/promises";
-import { basename, dirname } from "node:path";
-import { readLoginShell, type ShellRead, type ShellSetup, systemShellSetup } from "./login-shell-env.ts";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "@earendil-works/pi-roam/v1/server";
+import { isFishSnippet, readLoginShell, type ShellRead, type ShellSetup, systemShellSetup } from "./login-shell-env.ts";
 import {
 	type RegistryHandlers,
 	type RegistryWatch,
@@ -50,13 +46,15 @@ export type WatchStart =
 	| { readonly kind: "failed"; readonly code: string };
 
 /**
- * What a watch uses: reading the variables, watching a folder (no event after a `gone` or `failed` one), watching a
- * file itself where a folder's watch can miss its change (`undefined`: not watched so, the folder's watch alone),
- * watching Windows' registry (its helper), a path's stamp (`Stamp`), a path's target (itself when it is no link), its
- * settle timer and its log.
+ * What a watch uses: reading variables, watching exact paths when available, otherwise watching folders and files
+ * individually, watching Windows' registry, a path's stamp and target, its settle timer, and its log.
  */
 export type WatchDeps = {
 	readonly read: (names: ReadonlySet<string>) => Promise<ShellRead>;
+	readonly openPaths?: (
+		changed: (paths: readonly string[], uncertain: ReadonlySet<string>) => void,
+		failed: (error: Error) => void,
+	) => Pick<DarwinPathWatcher, "sync" | "close">;
 	readonly watchFolder: (folder: string, onEvent: (event: FolderEvent) => void) => WatchStart;
 	readonly watchFile: (file: string, onChange: () => void) => Watch | undefined;
 	readonly watchRegistry: (handlers: RegistryHandlers) => RegistryWatch;
@@ -67,11 +65,12 @@ export type WatchDeps = {
 };
 
 /**
- * Why a watch stopped following: a folder's watch failed (`code`, an error code), the registry's helper failed or ended
+ * Why a watch stopped following: a path or folder watch failed (`code`), the registry's helper failed or ended
  * (`code`: its exit or error), the login shell could not be read, or it is a shell that is not read.
  */
 export type StopReason =
 	| { readonly kind: "folder"; readonly folder: string; readonly code: string }
+	| { readonly kind: "paths"; readonly code: string }
 	| { readonly kind: "registry"; readonly code: string }
 	| { readonly kind: "unread" }
 	| { readonly kind: "skipped"; readonly shell: string };
@@ -94,6 +93,9 @@ export const SETTLE_MS = 500;
 
 /** One folder watched: which entries of it count (`undefined`: every one) and its watch. */
 type Watched = { readonly names: ReadonlySet<string> | undefined; readonly watch: Watch };
+
+/** Startup files and snippet folders returned by the most recent shell read. */
+type TracedPaths = Pick<Extract<ShellRead, { kind: "shell" }>, "files" | "folders">;
 
 /**
  * What a path is as of a look: missing (or neither a regular file nor a folder: a pipe, a device), a regular file (its
@@ -139,23 +141,25 @@ export class EnvWatch {
 	#names: ReadonlySet<string> = new Set();
 	readonly #last = new Map<string, string | undefined>();
 	/** The startup files and folders the last read named, watched since. */
-	#traced: { readonly files: readonly string[]; readonly folders: readonly string[] } | undefined;
+	#traced: TracedPaths | undefined;
 	/** The stamps of the paths watched, as of the last read. */
 	#stamps = new Map<string, Stamp>();
 	#folders = new Map<string, Watched>();
 	/** The files watched themselves (`watchFile`), by path: a change of one drops its watch, started again at once. */
 	#files = new Map<string, Watch>();
+	#pathWatch: ReturnType<NonNullable<WatchDeps["openPaths"]>> | undefined;
+	#pathChanges = new Set<string>();
 	#registry: RegistryWatch | undefined;
-	/** Work asked for and not done yet: a read (which watches again too), or a comparison. */
+	/** Work asked for and not done yet: a read or a comparison. */
 	#wantRead = false;
 	#wantCompare = false;
 	/** A watched folder went: the next comparison reads again whatever the stamps say. */
 	#retrace = false;
 	/**
-	 * The files that changed while the last read's shell ran: one changing again during the next read is the startup's
-	 * own write (fish's `set -U`, zsh's `compinit` change theirs at every read) and reads nothing more.
+	 * Files whose contents changed during the last read. A repeated write may be the startup's own (fish's `set -U`,
+	 * zsh's `compinit`), but it cannot account for a startup file appearing or disappearing or snippet names changing.
 	 */
-	#changedLast: ReadonlySet<string> = new Set();
+	#changedLast = new Set<string>();
 	#busy = false;
 	/** Closed by its owner, or stopped by a second failure: nothing runs or is told after. */
 	#ended = false;
@@ -185,7 +189,7 @@ export class EnvWatch {
 		this.#unwatch();
 	}
 
-	/** Asks for a read or a comparison; one runs at a time, a read doing a comparison's work too. */
+	/** Asks for a read or a comparison; one runs at a time. */
 	#schedule(work: "read" | "compare"): void {
 		if (work === "read") this.#wantRead = true;
 		else this.#wantCompare = true;
@@ -200,7 +204,7 @@ export class EnvWatch {
 			while (!this.#ended && (this.#wantRead || this.#wantCompare)) {
 				if (this.#wantRead) {
 					this.#wantRead = false;
-					this.#wantCompare = false;
+					// Keep a pending comparison: a read might fail before it can check the watched paths.
 					await this.#readOnce();
 				} else {
 					this.#wantCompare = false;
@@ -216,22 +220,24 @@ export class EnvWatch {
 	 * One read: watches what it named, then tells what changed. A file of the last read that changed while the shell
 	 * ran (its stamp before the read differs from the one after) reads again: the shell may have read it before the
 	 * change; so does a file watched for the first time (the first read's every file), whose stamp came after the shell
-	 * read it. A file that changed during the last read too is not read again for: a startup that writes a watched file
-	 * itself would read for good; the stamps after the read hold its write, so a change after it still reads again
-	 * through its event, and any other file's change during a read still reads again.
+	 * read it. Repeated changes to a file's contents are not read again for: a startup writing its own file would
+	 * read for good. Changes in which startup files exist, including the snippet names, must still be verified.
 	 */
 	async #readOnce(): Promise<void> {
 		const names = this.#names;
 		if (names.size === 0) return;
+		const previous = this.#traced;
 		const before = await this.#stampAll(new Set(this.#stamps.keys()));
+		if (this.#ended || this.#traced !== previous) return;
 		let read: ShellRead;
 		try {
 			read = await this.#deps.read(names);
 		} catch {
-			if (this.#ended) return;
+			if (this.#ended || this.#traced !== previous) return;
 			// With watches in place a later change reads again; with none, nothing would.
-			if (this.#folders.size === 0 && this.#registry === undefined) this.#fail({ kind: "unread" });
-			else if (!this.#unread) {
+			if (this.#pathWatch === undefined && this.#folders.size === 0 && this.#registry === undefined) {
+				this.#fail({ kind: "unread" });
+			} else if (!this.#unread) {
 				// The values last told may be stale now: forgotten, so the next good read tells every one again.
 				this.#unread = true;
 				this.#last.clear();
@@ -240,7 +246,7 @@ export class EnvWatch {
 			}
 			return;
 		}
-		if (this.#ended) return;
+		if (this.#ended || this.#traced !== previous) return;
 		switch (read.kind) {
 			case "skipped":
 				this.#stop({ kind: "skipped", shell: read.shell });
@@ -249,27 +255,36 @@ export class EnvWatch {
 				this.#registry ??= this.#watchRegistry();
 				break;
 			case "shell": {
-				this.#traced = { files: read.files, folders: read.folders };
-				const watched = await this.#watch(read.files, read.folders);
-				if (this.#ended) return;
+				const absolute = (path: string) => (isAbsolute(path) ? path : resolve(path));
+				const traced =
+					this.#deps.openPaths === undefined
+						? { files: read.files, folders: read.folders }
+						: { files: read.files.map(absolute), folders: read.folders.map(absolute) };
+				this.#traced = traced;
+				const watched = await this.#watch(traced);
+				if (this.#ended || this.#traced !== traced) return;
 				if (watched.kind === "failed") {
 					this.#fail(watched.reason);
 					return;
 				}
 				this.#stamps = watched.stamps;
-				const changed = new Set(
-					[...before]
-						.filter(([path, stamp]) => this.#stamps.has(path) && !sameStamp(this.#stamps.get(path), stamp))
-						.map(([path]) => path),
-				);
+				const changed = new Set<string>();
+				let changedStructure = false;
+				for (const [path, beforeStamp] of before) {
+					const stamp = this.#stamps.get(path);
+					if (stamp === undefined || sameStamp(stamp, beforeStamp)) continue;
+					if (stamp.kind !== beforeStamp.kind || (stamp.kind === "folder" && traced.folders.includes(path))) {
+						changedStructure = true;
+					} else {
+						changed.add(path);
+					}
+				}
 				// A path first watched now was read by the shell before its stamp: changed in between, the stamp holds
 				// the new content and the read the old value, so one read against these stamps verifies it.
 				const discovered = [...this.#stamps.keys()].some((path) => !before.has(path));
-				// A file that changed during this read and not during the last is newly dirty: read again. One that
-				// changed during both is the startup writing it.
 				const dirty = [...changed].some((path) => !this.#changedLast.has(path));
 				this.#changedLast = changed;
-				if (discovered || dirty) this.#wantRead = true;
+				if (discovered || dirty || changedStructure) this.#wantRead = true;
 				break;
 			}
 		}
@@ -290,27 +305,71 @@ export class EnvWatch {
 	 * again when a path's stamp differs from the last read's, or a watched folder went.
 	 */
 	async #compareOnce(): Promise<void> {
-		if (this.#traced === undefined) return;
-		const watched = await this.#watch(this.#traced.files, this.#traced.folders);
-		if (this.#ended) return;
+		const traced = this.#traced;
+		if (traced === undefined) return;
+		const changes = this.#pathChanges;
+		this.#pathChanges = new Set();
+		const watched = await this.#watch(traced, changes);
+		if (this.#ended || this.#traced !== traced) return;
 		if (watched.kind === "failed") {
 			this.#fail(watched.reason);
 			return;
 		}
 		const retrace = this.#retrace;
 		this.#retrace = false;
-		const paths = new Set([...watched.stamps.keys(), ...this.#stamps.keys()]);
-		if (retrace || [...paths].some((path) => !sameStamp(watched.stamps.get(path), this.#stamps.get(path)))) {
+		if (
+			retrace ||
+			(watched.stamps !== this.#stamps &&
+				(watched.stamps.size !== this.#stamps.size ||
+					[...watched.stamps].some(([path, stamp]) => !sameStamp(stamp, this.#stamps.get(path)))))
+		) {
 			this.#wantRead = true;
 		}
+	}
+
+	/** Arms coverage before scanning. A snippet directory alone needs its entry names checked, not every file's hash. */
+	async #watch({ files, folders }: TracedPaths, changes?: ReadonlySet<string>): Promise<WatchResult> {
+		const openPaths = this.#deps.openPaths;
+		if (openPaths !== undefined) {
+			try {
+				this.#pathWatch ??= openPaths(
+					(paths, uncertain) => {
+						// A path still missing is not a changed startup file. A lasting creation is confirmed by Chord.
+						const confirmed = paths.filter((path) => !uncertain.has(path));
+						if (confirmed.length === 0) return;
+						for (const path of confirmed) this.#pathChanges.add(path);
+						this.#settleThenCompare();
+					},
+					(error) => this.#fail({ kind: "paths", code: codeOf(error) }),
+				);
+				this.#pathWatch.sync(files, folders);
+			} catch (error) {
+				return { kind: "failed", reason: { kind: "paths", code: codeOf(error) } };
+			}
+			if (changes !== undefined && changes.size > 0 && [...changes].every((path) => folders.includes(path))) {
+				const current = await this.#stampAll(changes);
+				if ([...current].every(([path, stamp]) => sameStamp(stamp, this.#stamps.get(path)))) {
+					return { kind: "watching", stamps: this.#stamps };
+				}
+			}
+		}
+		const filePaths = new Set(files);
+		for (const file of files) filePaths.add(await this.#deps.target(file));
+		if (this.#ended) return { kind: "watching", stamps: new Map() };
+		if (openPaths === undefined) {
+			const failed = this.#watchFolders(filePaths, folders);
+			if (failed !== undefined) return { kind: "failed", reason: failed };
+			this.#watchFiles(filePaths);
+		}
+		return { kind: "watching", stamps: await this.#stampAll(new Set([...filePaths, ...folders])) };
 	}
 
 	/**
 	 * Watches `files` (through their folders, each link's target's too) and `folders` (every entry, and their parent
 	 * for the folder itself), a missing folder through its nearest existing parent; keeps the watches it has, closes
-	 * those not wanted, and stamps every path.
+	 * those not wanted.
 	 */
-	async #watch(files: readonly string[], folders: readonly string[]): Promise<WatchResult> {
+	#watchFolders(files: ReadonlySet<string>, folders: readonly string[]): StopReason | undefined {
 		const wanted = new Map<string, Set<string> | undefined>();
 		const add = (folder: string, name: string | undefined) => {
 			if (wanted.has(folder) && wanted.get(folder) === undefined) return;
@@ -322,22 +381,11 @@ export class EnvWatch {
 			names.add(name);
 			wanted.set(folder, names);
 		};
-		const paths = new Set<string>();
-		const filePaths = new Set<string>();
-		for (const file of files) {
-			const target = await this.#deps.target(file);
-			for (const path of new Set([file, target])) {
-				paths.add(path);
-				filePaths.add(path);
-				add(dirname(path), basename(path));
-			}
-		}
+		for (const file of files) add(dirname(file), basename(file));
 		for (const folder of folders) {
-			paths.add(folder);
 			add(folder, undefined);
 			add(dirname(folder), basename(folder));
 		}
-		if (this.#ended) return { kind: "watching", stamps: new Map() };
 		const watching = new Map<string, Watched>();
 		let failed: StopReason | undefined;
 		// A folder found missing adds its parent, which is then started too (each folder once).
@@ -362,9 +410,7 @@ export class EnvWatch {
 			if (watching.get(folder)?.watch !== watched.watch) watched.watch.close();
 		}
 		this.#folders = watching;
-		if (failed !== undefined) return { kind: "failed", reason: failed };
-		this.#watchFiles(filePaths);
-		return { kind: "watching", stamps: await this.#stampAll(paths) };
+		return failed;
 	}
 
 	/**
@@ -443,7 +489,7 @@ export class EnvWatch {
 		this.#retried = true;
 		this.#traced = undefined;
 		this.#stamps = new Map();
-		this.#changedLast = new Set();
+		this.#changedLast.clear();
 		this.#schedule("read");
 	}
 
@@ -462,6 +508,9 @@ export class EnvWatch {
 		this.#folders = new Map();
 		for (const watch of this.#files.values()) watch.close();
 		this.#files = new Map();
+		this.#pathWatch?.close();
+		this.#pathWatch = undefined;
+		this.#pathChanges.clear();
 		this.#registry?.stop();
 		this.#registry = undefined;
 	}
@@ -469,7 +518,16 @@ export class EnvWatch {
 	/** The stamps of `paths`. */
 	async #stampAll(paths: ReadonlySet<string>): Promise<Map<string, Stamp>> {
 		const stamps = new Map<string, Stamp>();
-		for (const path of paths) stamps.set(path, await this.#deps.stamp(path));
+		const folders = this.#traced?.folders;
+		for (const path of paths) {
+			const stamp = await this.#deps.stamp(path);
+			stamps.set(
+				path,
+				stamp.kind === "folder" && folders?.includes(path)
+					? { kind: "folder", entries: stamp.entries.filter(isFishSnippet) }
+					: stamp,
+			);
+		}
 		return stamps;
 	}
 }
@@ -479,6 +537,8 @@ function why(reason: StopReason): string {
 	switch (reason.kind) {
 		case "folder":
 			return `the watch of ${reason.folder} failed (${reason.code})`;
+		case "paths":
+			return `the startup path watches failed (${reason.code})`;
 		case "registry":
 			return `the registry's watch failed (${reason.code})`;
 		case "unread":
@@ -499,6 +559,9 @@ export function systemWatchDeps(setup: ShellSetup = systemShellSetup()): WatchDe
 	};
 	return {
 		read: (names) => readLoginShell(names, setup),
+		...(DARWIN_PATH_WATCH_AVAILABLE && {
+			openPaths: (changed, failed) => new DarwinPathWatcher(changed, failed, "best-effort-files"),
+		}),
 		watchFolder,
 		watchFile: process.platform === "darwin" ? watchFile : () => undefined,
 		watchRegistry: (handlers) => startRegistryWatch(runHelper, process.env, process.pid, handlers, timers),

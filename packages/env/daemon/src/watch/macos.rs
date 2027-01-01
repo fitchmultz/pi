@@ -600,3 +600,96 @@ fn register(queue: &OwnedFd, change: &libc::kevent) -> io::Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    struct Tree(PathBuf);
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // #1031: notify drops deep events only after FSEvents has delivered them to the process.
+    #[test]
+    fn subscribes_only_requested_stream_roots_and_ignores_sibling_writes() {
+        let prefix = std::env::temp_dir().join("pi-env-watch-");
+        let tree = Tree(
+            crate::sys::mkdtemp(prefix.to_str().unwrap())
+                .unwrap()
+                .into(),
+        );
+        let root = tree.0.canonicalize().unwrap();
+        let directories: Vec<_> = (0..32).map(|i| root.join(format!("tree-{i}"))).collect();
+        for path in &directories {
+            fs::create_dir(path).unwrap();
+        }
+        let file = root.join("watched-file");
+        fs::write(&file, "initial").unwrap();
+        let targets: Vec<_> = directories
+            .iter()
+            .map(|path| (path, true))
+            .chain([(&file, false)])
+            .map(|(path, recursive)| Target {
+                path: path.to_str().unwrap().into(),
+                recursive,
+                hidden: false,
+                names: HashSet::new(),
+            })
+            .collect();
+        let mut native = Native::new().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        assert!(native.reconcile(&targets, &sender).is_ok());
+
+        let unrelated: HashSet<_> = (0..128)
+            .map(|i| root.join(format!("sibling-{i}")))
+            .collect();
+        for path in &unrelated {
+            fs::write(path, "unrelated").unwrap();
+        }
+        fs::write(&file, "kqueue control").unwrap();
+        let signals = native.wait(Duration::ZERO).unwrap();
+        assert_eq!(signals.files, [file]);
+        assert_eq!(
+            signals.entries.len() + signals.invalidated.len() + usize::from(signals.probe),
+            0
+        );
+
+        // The control write follows the sibling writes on the same volume. Wait for its native event
+        // instead of asserting silence after an arbitrary delay.
+        let marker = directories[0].join("stream-control");
+        fs::write(&marker, "FSEvents control").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut unrelated_events = 0;
+        loop {
+            let event = receiver
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("FSEvents did not report the control write")
+                .unwrap();
+            unrelated_events += event
+                .paths
+                .iter()
+                .filter(|path| unrelated.contains(*path))
+                .count();
+            if event.paths.contains(&marker) {
+                break;
+            }
+        }
+        assert_eq!(unrelated_events, 0);
+
+        // Check the paths committed to the stream as well as the events that survived notify's filter.
+        assert_eq!(
+            native
+                .streams
+                .iter()
+                .map(|stream| (&stream.canonical, stream.recursive))
+                .collect::<HashSet<_>>(),
+            directories.iter().map(|path| (path, true)).collect(),
+        );
+    }
+}

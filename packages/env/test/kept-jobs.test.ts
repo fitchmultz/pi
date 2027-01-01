@@ -4,12 +4,13 @@ import {
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { RemoteError } from "../src/connection.ts";
 import { attachJob, cancelJob, getJob, listJobs, readJobLog, removeJob, startJob, waitJob } from "../src/jobs.ts";
@@ -18,6 +19,7 @@ import {
 	alive,
 	collector,
 	connectTo,
+	findJobMetadata,
 	logFile,
 	newPlace,
 	node,
@@ -560,6 +562,340 @@ describe("kept jobs", () => {
 		expect((await waitJob(connection, scope, id)).state).toBe("exited");
 		expect(readFileSync(logPath, "utf8")).toBe("ran once");
 	});
+
+	it("retires post-exit holders across terminal states while keeping active holders alive, and preserves reconnect reads, idempotency, and removal", async () => {
+		const place = newPlace();
+		const scope = trackScope(place, "retire-lifecycle");
+		const first = connectTo(place);
+
+		const runningLog = logFile(place, "still-running");
+		await startJob(first, {
+			scope,
+			id: "still-running",
+			cwd: place.tmpdir,
+			command: node("process.stdout.write('RUNNING\\n'); setInterval(() => {}, 100_000)"),
+			logPath: runningLog,
+			tag: { role: "control" },
+		});
+		await until(
+			() => getJob(first, scope, "still-running"),
+			(job) => job.end >= Buffer.byteLength("RUNNING\n", "utf8"),
+		);
+		const runningMeta = findJobMetadata(place, "still-running");
+		expect(alive(runningMeta.metadata.holder)).toBe(true);
+		expect(windows || existsSync(runningMeta.path.replace(/\.json$/, ".sock"))).toBe(true);
+
+		const exitedLog = logFile(place, "retired-exited");
+		await startJob(first, {
+			scope,
+			id: "retired-exited",
+			cwd: place.tmpdir,
+			command: node("process.stdout.write('OUT-1\\n'); process.stderr.write('ERR-2\\n'); process.exitCode = 3;"),
+			logPath: exitedLog,
+			tag: { kind: "exited" },
+		});
+		const exitedDone = await waitJob(first, scope, "retired-exited");
+		expect(exitedDone).toMatchObject({ state: "exited", exitCode: 3, tag: { kind: "exited" } });
+
+		const timedOutLog = logFile(place, "retired-timeout");
+		await startJob(first, {
+			scope,
+			id: "retired-timeout",
+			cwd: place.tmpdir,
+			command: node("process.stdout.write('TIMEOUT\\n'); setInterval(() => {}, 100_000)"),
+			timeoutMs: windows ? 1500 : 400,
+			logPath: timedOutLog,
+		});
+		const timedOutDone = await waitJob(first, scope, "retired-timeout");
+		expect(timedOutDone.state).toBe("timed_out");
+
+		const cancelledLog = logFile(place, "retired-cancel");
+		await startJob(first, {
+			scope,
+			id: "retired-cancel",
+			cwd: place.tmpdir,
+			command: node("process.stdout.write('CANCEL\\n'); setInterval(() => {}, 100_000)"),
+			logPath: cancelledLog,
+		});
+		await until(
+			() => getJob(first, scope, "retired-cancel"),
+			(job) => job.end >= Buffer.byteLength("CANCEL\n", "utf8"),
+		);
+		const cancelledDone = await cancelJob(first, scope, "retired-cancel");
+		expect(cancelledDone.state).toBe("cancelled");
+
+		const missingBin = join(place.tmpdir, "missing-retired-bin");
+		await expect(
+			startJob(first, {
+				scope,
+				id: "retired-failed",
+				cwd: place.tmpdir,
+				command: [missingBin],
+				logPath: logFile(place, "retired-failed"),
+			}),
+		).rejects.toMatchObject({ code: "spawn_error" });
+		const failedDone = await getJob(first, scope, "retired-failed");
+		expect(failedDone.state).toBe("failed");
+
+		const terminalIds = ["retired-exited", "retired-timeout", "retired-cancel", "retired-failed"] as const;
+		const terminalMetas = terminalIds.map((id) => ({ id, ...findJobMetadata(place, id) }));
+		for (const entry of terminalMetas) {
+			await expect.poll(() => alive(entry.metadata.holder), { timeout: 5000 }).toBe(false);
+			expect(existsSync(entry.path)).toBe(true);
+			expect(existsSync(entry.path.replace(/\.json$/, ".claim"))).toBe(true);
+			expect(windows || !existsSync(entry.path.replace(/\.json$/, ".sock"))).toBe(true);
+		}
+
+		// Positive control: the active job's holder remains alive while all completed holders exited.
+		expect(alive(runningMeta.metadata.holder)).toBe(true);
+		expect(windows || existsSync(runningMeta.path.replace(/\.json$/, ".sock"))).toBe(true);
+
+		// Reconnect from a fresh daemon connection after closing the original one.
+		await first.close();
+		const second = connectTo(place);
+
+		const listed = await listJobs(second, scope);
+		expect(listed.map((job) => job.id)).toEqual(["still-running", ...terminalIds]);
+		expect(await getJob(second, scope, "retired-exited")).toEqual(exitedDone);
+		expect(await waitJob(second, scope, "retired-exited")).toEqual(exitedDone);
+
+		const fullLog = await readJobLog(second, scope, "retired-exited");
+		expect(Buffer.from(fullLog.bytes).toString("utf8")).toBe("OUT-1\nERR-2\n");
+		expect(fullLog.eof).toBe(true);
+		const sliceLog = await readJobLog(second, scope, "retired-exited", { offset: 6, length: 64 });
+		expect(Buffer.from(sliceLog.bytes).toString("utf8")).toBe("ERR-2\n");
+		expect(sliceLog.eof).toBe(true);
+		await expect(readJobLog(second, scope, "retired-exited", { offset: exitedDone.end + 1 })).rejects.toMatchObject({
+			code: "ERANGE",
+		});
+
+		const replay = collector();
+		const attached = await attachJob(second, {
+			scope,
+			id: "retired-exited",
+			from: 6,
+			onData: replay.onData,
+		});
+		expect(await attached.done).toEqual(exitedDone);
+		expect(replay.text()).toBe("ERR-2\n");
+		expect(replay.offsets[0]).toBe(6);
+		await expect(
+			attachJob(second, { scope, id: "retired-exited", from: exitedDone.end + 1, onData: () => {} }),
+		).rejects.toMatchObject({ code: "ERANGE" });
+
+		// Idempotent startJob never reruns retired terminal jobs, and repeat cancelJob preserves terminal state.
+		const sentinel = join(place.tmpdir, "must-not-rerun");
+		const rerunExited = await startJob(second, {
+			scope,
+			id: "retired-exited",
+			cwd: place.tmpdir,
+			command: node(`require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, 'ran')`),
+			logPath: logFile(place, "rerun-exited"),
+		});
+		expect(rerunExited).toEqual(exitedDone);
+		const rerunFailed = await startJob(second, {
+			scope,
+			id: "retired-failed",
+			cwd: place.tmpdir,
+			command: node(`require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, 'ran')`),
+			logPath: logFile(place, "rerun-failed"),
+		});
+		expect(rerunFailed).toEqual(failedDone);
+		expect(existsSync(sentinel)).toBe(false);
+
+		expect((await cancelJob(second, scope, "retired-exited")).state).toBe("exited");
+		expect((await cancelJob(second, scope, "retired-timeout")).state).toBe("timed_out");
+		expect((await cancelJob(second, scope, "retired-cancel")).state).toBe("cancelled");
+		expect((await cancelJob(second, scope, "retired-failed")).state).toBe("failed");
+
+		// None of the reconnect reads or idempotent operations spawned a replacement holder.
+		for (const entry of terminalMetas) {
+			const current = findJobMetadata(place, entry.id);
+			expect(current.metadata.holder).toBe(entry.metadata.holder);
+			expect(alive(current.metadata.holder)).toBe(false);
+			expect(windows || !existsSync(entry.path.replace(/\.json$/, ".sock"))).toBe(true);
+		}
+
+		// Explicit removal deletes runtime records while preserving caller-owned log files.
+		for (const entry of terminalMetas) {
+			await removeJob(second, scope, entry.id);
+			expect(existsSync(entry.path)).toBe(false);
+			expect(existsSync(entry.path.replace(/\.json$/, ".claim"))).toBe(false);
+			await expect(getJob(second, scope, entry.id)).rejects.toMatchObject({ code: "ENOENT" });
+			await expect(removeJob(second, scope, entry.id)).rejects.toMatchObject({ code: "ENOENT" });
+		}
+		expect(readFileSync(exitedLog, "utf8")).toBe("OUT-1\nERR-2\n");
+
+		// Cancelling the remaining active job retires its holder too; removing it cleans the scope folder.
+		const stoppedRunning = await cancelJob(second, scope, "still-running");
+		expect(stoppedRunning.state).toBe("cancelled");
+		await expect.poll(() => alive(runningMeta.metadata.holder), { timeout: 5000 }).toBe(false);
+		expect(windows || !existsSync(runningMeta.path.replace(/\.json$/, ".sock"))).toBe(true);
+		await removeJob(second, scope, "still-running");
+		expect(existsSync(dirname(runningMeta.path))).toBe(false);
+		expect(readFileSync(runningLog, "utf8")).toBe("RUNNING\n");
+	}, 30_000);
+
+	it("drains in-flight multi-chunk attachments before retiring the post-exit holder", async () => {
+		const place = newPlace();
+		const scope = trackScope(place, "retire-drain");
+		const first = connectTo(place);
+		const second = connectTo(place);
+
+		const trigger = join(place.tmpdir, "drain-go");
+		const payloadSize = 300_000;
+		const logPath = logFile(place, "drain-payload");
+		const script = [
+			"const fs = require('node:fs');",
+			"process.stdout.write('READY\\n');",
+			"const t = setInterval(() => {",
+			`  if (fs.existsSync(${JSON.stringify(trigger)})) {`,
+			"    clearInterval(t);",
+			`    process.stdout.write('B'.repeat(${payloadSize}) + 'FINAL\\n', () => process.exit(2));`,
+			"  }",
+			"}, 20);",
+		].join(" ");
+
+		await startJob(first, {
+			scope,
+			id: "drain-job",
+			cwd: place.tmpdir,
+			command: node(script),
+			logPath,
+		});
+		const out = collector();
+		const attached = await attachJob(first, { scope, id: "drain-job", from: 0, onData: out.onData });
+		await out.waitFor("READY\n");
+		const meta = findJobMetadata(place, "drain-job");
+		expect(alive(meta.metadata.holder)).toBe(true);
+
+		const waiting = waitJob(second, scope, "drain-job");
+		writeFileSync(trigger, "go");
+
+		const [attachedDone, waitedDone] = await Promise.all([attached.done, waiting]);
+		const expectedText = `READY\n${"B".repeat(payloadSize)}FINAL\n`;
+		expect(attachedDone).toMatchObject({
+			state: "exited",
+			exitCode: 2,
+			end: Buffer.byteLength(expectedText, "utf8"),
+		});
+		expect(waitedDone).toEqual(attachedDone);
+		expect(out.text()).toBe(expectedText);
+
+		await expect.poll(() => alive(meta.metadata.holder), { timeout: 5000 }).toBe(false);
+		expect(windows || !existsSync(meta.path.replace(/\.json$/, ".sock"))).toBe(true);
+
+		const tail = await readJobLog(second, scope, "drain-job", {
+			offset: attachedDone.end - 6,
+			length: 16,
+		});
+		expect(Buffer.from(tail.bytes).toString("utf8")).toBe("FINAL\n");
+		expect(tail.eof).toBe(true);
+		await removeJob(second, scope, "drain-job");
+		expect(readFileSync(logPath, "utf8")).toBe(expectedText);
+	}, 25_000);
+
+	it("rejects nonempty reads on rotated same-size or deleted logs after retirement while preserving metadata and removal", async () => {
+		const place = newPlace();
+		const scope = trackScope(place, "log-rotation");
+		const first = connectTo(place);
+
+		const originalText = "ORIGINAL-LOG-DATA\n";
+		const unrelatedSameSize = "UNRELATED-PAYLOAD\n";
+		expect(Buffer.byteLength(unrelatedSameSize, "utf8")).toBe(Buffer.byteLength(originalText, "utf8"));
+
+		const rotatedLogPath = logFile(place, "rotated");
+		await startJob(first, {
+			scope,
+			id: "rotated-job",
+			cwd: place.tmpdir,
+			command: node(`process.stdout.write(${JSON.stringify(originalText)})`),
+			logPath: rotatedLogPath,
+		});
+		const rotatedDone = await waitJob(first, scope, "rotated-job");
+		const rotatedMeta = findJobMetadata(place, "rotated-job");
+		await expect.poll(() => alive(rotatedMeta.metadata.holder), { timeout: 5000 }).toBe(false);
+		expect(Buffer.from((await readJobLog(first, scope, "rotated-job")).bytes).toString("utf8")).toBe(originalText);
+
+		// Rotate logPath away and create an unrelated file of the exact same byte length.
+		const archivedPath = join(place.tmpdir, "archived.log");
+		renameSync(rotatedLogPath, archivedPath);
+		writeFileSync(rotatedLogPath, unrelatedSameSize);
+
+		const missingLogPath = logFile(place, "missing");
+		await startJob(first, {
+			scope,
+			id: "missing-log-job",
+			cwd: place.tmpdir,
+			command: node("process.stdout.write('GONE-LOG\\n')"),
+			logPath: missingLogPath,
+		});
+		const missingDone = await waitJob(first, scope, "missing-log-job");
+		const missingMeta = findJobMetadata(place, "missing-log-job");
+		await expect.poll(() => alive(missingMeta.metadata.holder), { timeout: 5000 }).toBe(false);
+		rmSync(missingLogPath);
+
+		await first.close();
+		const second = connectTo(place);
+
+		// Metadata, listing, waitJob, and zero-byte reads at EOF stay available for rotated logs.
+		expect(await getJob(second, scope, "rotated-job")).toEqual(rotatedDone);
+		expect((await listJobs(second, scope)).map((job) => job.id)).toEqual(["rotated-job", "missing-log-job"]);
+		expect(await waitJob(second, scope, "rotated-job")).toEqual(rotatedDone);
+		const emptyRead = await readJobLog(second, scope, "rotated-job", { offset: rotatedDone.end, length: 64 });
+		expect(emptyRead.bytes.length).toBe(0);
+		expect(emptyRead.eof).toBe(true);
+		const zeroReplay = collector();
+		const zeroAttach = await attachJob(second, {
+			scope,
+			id: "rotated-job",
+			from: rotatedDone.end,
+			onData: zeroReplay.onData,
+		});
+		expect(await zeroAttach.done).toEqual(rotatedDone);
+		expect(zeroReplay.bytes().length).toBe(0);
+
+		// Nonempty reads and attach replay must fail with EIO instead of serving unrelated bytes.
+		await expect(readJobLog(second, scope, "rotated-job", { offset: 0, length: 64 })).rejects.toMatchObject({
+			code: "EIO",
+		});
+		const rotatedReplay = collector();
+		const rotatedAttach = await attachJob(second, {
+			scope,
+			id: "rotated-job",
+			from: 0,
+			onData: rotatedReplay.onData,
+		});
+		expect(rotatedAttach.attached.job).toEqual(rotatedDone);
+		await expect(rotatedAttach.done).rejects.toMatchObject({ code: "EIO" });
+		expect(rotatedReplay.bytes().length).toBe(0);
+
+		// Missing log keeps metadata and zero-byte reads but fails nonempty reads/attach with ENOENT.
+		expect(await getJob(second, scope, "missing-log-job")).toEqual(missingDone);
+		expect(await waitJob(second, scope, "missing-log-job")).toEqual(missingDone);
+		const missingZero = await readJobLog(second, scope, "missing-log-job", { offset: missingDone.end, length: 64 });
+		expect(missingZero.bytes.length).toBe(0);
+		expect(missingZero.eof).toBe(true);
+		await expect(readJobLog(second, scope, "missing-log-job", { offset: 0, length: 64 })).rejects.toMatchObject({
+			code: "ENOENT",
+		});
+		const missingReplay = collector();
+		const missingAttach = await attachJob(second, {
+			scope,
+			id: "missing-log-job",
+			from: 0,
+			onData: missingReplay.onData,
+		});
+		expect(missingAttach.attached.job).toEqual(missingDone);
+		await expect(missingAttach.done).rejects.toMatchObject({ code: "ENOENT" });
+		expect(missingReplay.bytes().length).toBe(0);
+
+		// Removal still succeeds without deleting the caller's replacement file or archived original.
+		await removeJob(second, scope, "rotated-job");
+		await removeJob(second, scope, "missing-log-job");
+		expect(readFileSync(rotatedLogPath, "utf8")).toBe(unrelatedSameSize);
+		expect(readFileSync(archivedPath, "utf8")).toBe(originalText);
+	}, 25_000);
 
 	it("isolates scopes, refuses removeJob on active jobs, reports ENOENT for unknown ids, and preserves logPath", async () => {
 		const place = newPlace();

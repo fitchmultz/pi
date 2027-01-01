@@ -31,8 +31,11 @@ import {
 	defineFacet,
 	type ThingId,
 	ThingsList,
+	until,
 } from "@earendil-works/pi-roam/v1";
-import { Machine, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { Machine, type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { OneThing } from "@earendil-works/pi-roam/v1/server";
 import {
 	builtInPlugin,
 	ids,
@@ -43,6 +46,7 @@ import {
 	testHarness,
 	testServer,
 	thingsStore,
+	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, ROOT_CONVERSATION_ID } from "@earendil-works/pi-roam/v1/worker";
 import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
@@ -58,8 +62,10 @@ import {
 	SENDER,
 	SETTINGS,
 } from "../../../test/harness-world.ts";
+import { agentThingOf } from "../../../test/sessions-server.ts";
 import { eventually } from "../../../test/until.ts";
 import { AgentsFilesKind, InstructionsKind } from "../contract.ts";
+import { LocationInstructions } from "../instruction-sources.ts";
 import promptWorker from "../worker.ts";
 
 /** The prompt plugin's worker facet. */
@@ -154,9 +160,22 @@ async function ask(harness: OpenHarness, text: string): Promise<void> {
 }
 
 /** The sections of each system message of the main conversation, in order: the model's prompt, request by request. */
-async function systemSections(harness: OpenHarness): Promise<Record<string, string | null>[]> {
-	const { messages } = await (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!.context(context);
+async function systemSections(
+	harness: OpenHarness,
+	conversation = ROOT_CONVERSATION_ID,
+): Promise<Record<string, string | null>[]> {
+	const { messages } = await (await harness.durable.conversation(conversation, context))!.context(context);
 	return messages.flatMap((message) => (message.role === "system" ? [message.sections ?? {}] : []));
+}
+
+/** The test server's real This device thing, as a session is placed on it. */
+async function thisDevice(server: TestServer): Promise<MachineId> {
+	const one = await server.host.get(OneThing, { kind: ThisDevice.name }, context);
+	try {
+		return (await until(one.thing, (thing) => thing !== "", within("This device", context))) as MachineId;
+	} finally {
+		one.release();
+	}
 }
 
 describe("instructions in the harness", () => {
@@ -294,34 +313,51 @@ describe("AGENTS.md files in the harness", () => {
 		const deep = join(folder, "work/app/web");
 		await mkdir(join(folder, "home"), { recursive: true });
 		await mkdir(deep, { recursive: true });
-		await writeFile(join(folder, "work/AGENTS.md"), "Use npm.");
+		const upper = join(folder, "work/AGENTS.md");
+		await writeFile(upper, "Use npm.");
 		await writeFile(join(deep, "AGENTS.md"), "Use pnpm.");
-		world = await harnessWorld(context, {
-			settings: { ...SETTINGS, location: { machine: DEVICE, folder: ids.folder(deep) } },
-			facets: [await pluginFacet(builtInPlugin("environments"), "worker", context), PROMPT_WORKER, MENTIONS_WORKER],
-		});
-		world.hold(
-			holdingOf({
-				[ModelProviderKind.name]: [PROVIDER],
-				[ThisDevice.name]: [DEVICE_HELD],
-				[MACHINES_SLOT]: [DEVICE_HELD],
-				[AgentsFilesKind.name]: [AGENTS_FILES],
-			}),
-		);
-		const harness = await world.harness(context);
-		await ask(harness, "before");
-		const middle = join(folder, "work/app/AGENTS.md");
-		await writeFile(middle, "Use yarn.");
-		// No request in between: the part gets the file's section once the load read again on its watcher's report.
-		const root = (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!;
-		await eventually(
-			async () => (await root.agent(context)).sections.map(({ key }) => key),
-			(keys) => keys.includes(middle),
-		);
-		await ask(harness, "after");
-		const last = (await systemSections(harness)).at(-1)!;
-		assert.match(last[middle] ?? "", /\nUse yarn\.\n/, "the new file's section in the next request");
-		assert.deepEqual(world.errors, []);
+		const t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
+		let h: TestHarness | undefined;
+		try {
+			const machine = await thisDevice(t);
+			h = await testHarness(
+				t,
+				{ plugins: [PROMPT, ENVIRONMENTS, MENTIONS], location: { machine, folder: ids.folder(deep) } },
+				context,
+			);
+			const harness = await h.harness(context);
+			h.respond([fauxAssistantMessage("ok")]);
+			assert.equal((await h.ask("before", context)).status, "done");
+			assert.match(h.sections().get(join(deep, "AGENTS.md")) ?? "", /\nUse pnpm\.\n/);
+			const agent = await agentThingOf(t.host, h.session, context);
+			await assert.rejects(
+				h.host.get(
+					LocationInstructions,
+					{ session: h.session, agent, machine, folder: ids.folder(folder) },
+					context,
+				),
+				/current location/,
+			);
+			const middle = join(folder, "work/app/AGENTS.md");
+			await writeFile(middle, "Use yarn.");
+			// No request in between: the shared source reads again on its watcher's report.
+			const root = (await harness.durable.conversation(ROOT_CONVERSATION_ID, context))!;
+			const keys = await eventually(
+				async () => (await root.agent(context)).sections.map(({ key }) => key),
+				(keys) => keys.includes(middle),
+			);
+			assert.ok(
+				keys.indexOf(upper) < keys.indexOf(middle) && keys.indexOf(middle) < keys.indexOf(join(deep, "AGENTS.md")),
+				"the new key between its folders'",
+			);
+			h.respond([fauxAssistantMessage("ok")]);
+			assert.equal((await h.ask("after", context)).status, "done");
+			assert.match(h.sections().get(middle) ?? "", /\nUse yarn\.\n/, "the new file's section in the next request");
+			assert.deepEqual(h.errors, []);
+		} finally {
+			await h?.close(context);
+			await t.close(context);
+		}
 	});
 
 	it("a move to a folder without AGENTS.md and back sends patches, never the whole prompt again", async () => {
@@ -334,38 +370,72 @@ describe("AGENTS.md files in the harness", () => {
 		await mkdir(work);
 		await mkdir(bare);
 		await writeFile(join(work, "AGENTS.md"), "Use npm.");
-		const at = (path: string) => ({ ...SETTINGS, location: { machine: DEVICE, folder: ids.folder(path) } });
-		world = await harnessWorld(context, {
-			settings: at(work),
-			facets: [await pluginFacet(builtInPlugin("environments"), "worker", context), PROMPT_WORKER, MENTIONS_WORKER],
-		});
-		world.hold(
-			holdingOf({
-				[ModelProviderKind.name]: [PROVIDER],
-				[ThisDevice.name]: [DEVICE_HELD],
-				[MACHINES_SLOT]: [DEVICE_HELD],
-				[AgentsFilesKind.name]: [AGENTS_FILES],
-				[InstructionsKind.name]: [held("project-rules", 1, { text: { value: "Write tests." } })],
-			}),
-		);
-		const harness = await world.harness(context);
-		await ask(harness, "in work");
-		// Each move applies from the next request: every ask makes one.
-		world.settle(at(bare));
-		await ask(harness, "in bare");
-		world.settle(at(work));
-		await ask(harness, "back in work");
-		const [first, ...later] = await systemSections(harness);
-		assert.ok(first?.senders !== undefined);
-		assert.ok(later.length >= 2, "a patch for each move");
-		const workFile = join(work, "AGENTS.md");
-		for (const patch of later) assert.ok(!("senders" in patch), "a patch, never the whole prompt again");
-		assert.ok(
-			later.some((patch) => patch[workFile] === null),
-			"the working folder's file removed in the folder without one",
-		);
-		assert.match(String(later.at(-1)![workFile]), /Use npm\./, "back with its file");
-		assert.deepEqual(world.errors, []);
+		const t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
+		let h: TestHarness | undefined;
+		try {
+			const machine = await thisDevice(t);
+			const to = (path: string) => ({ machine, folder: ids.folder(path) });
+			h = await testHarness(
+				t,
+				{ plugins: [PROMPT, ENVIRONMENTS, MENTIONS], location: to(work), settings: "agent thing" },
+				context,
+			);
+			const harness = await h.harness(context);
+			const subFolder = join(folder, "helper");
+			await mkdir(subFolder);
+			const subFile = join(subFolder, "AGENTS.md");
+			await writeFile(subFile, "Helper rules.");
+			const helper = await harness.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
+			const subLocation = to(subFolder);
+			await harness.moveLocation({ conversation: conversationKey(helper.id), location: subLocation }, context);
+			const agent = await agentThingOf(t.host, h.session, context);
+			const source = await h.host.get(LocationInstructions, { session: h.session, agent, ...subLocation }, context);
+			try {
+				h.respond([fauxAssistantMessage("ok")]);
+				const id = await harness.submit(
+					conversationKey(helper.id),
+					{ text: "help", requestId: "helper-rules", author: SENDER },
+					context,
+				);
+				assert.equal((await (await harness.durable.submission(id, context))!.wait(context)).status, "done");
+				const [prompt] = await systemSections(harness, helper.id);
+				assert.match(prompt?.[subFile] ?? "", /Helper rules\./);
+				assert.equal(prompt?.[join(work, "AGENTS.md")], undefined, "a helper gets only its own location's file");
+				await harness.moveLocation({ conversation: conversationKey(helper.id), location: null }, context);
+				await until(
+					source.state,
+					(state) => state.kind === "ended" || (state.kind === "failed" && state.cause.kind === "denied"),
+					within("helper relinquishes its old location", context),
+				);
+				await assert.rejects(source.workingNow({}, context));
+			} finally {
+				source.release();
+			}
+			for (const [label, path] of [
+				["in work", work],
+				["in bare", bare],
+				["back in work", work],
+			] as const) {
+				if (label !== "in work") await harness.moveLocation({ location: to(path) }, context);
+				h.respond([fauxAssistantMessage("ok")]);
+				assert.equal((await h.ask(label, context)).status, "done");
+			}
+			const [first, ...later] = await systemSections(harness);
+			assert.ok(first?.senders !== undefined);
+			assert.equal(first[subFile], undefined, "the main conversation never gets the helper's rules");
+			assert.ok(later.length >= 2, "a patch for each move");
+			const workFile = join(work, "AGENTS.md");
+			for (const patch of later) assert.ok(!("senders" in patch), "a patch, never the whole prompt again");
+			assert.ok(
+				later.some((patch) => patch[workFile] === null),
+				"the working folder's file removed in the folder without one",
+			);
+			assert.match(String(later.at(-1)![workFile]), /Use npm\./, "back with its file");
+			assert.deepEqual(h.errors, []);
+		} finally {
+			await h?.close(context);
+			await t.close(context);
+		}
 	});
 });
 

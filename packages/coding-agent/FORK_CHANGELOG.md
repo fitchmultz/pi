@@ -390,6 +390,8 @@
 - Pi fits video soundtracks and audio recordings into the same OpenAI Responses request budget, so mixing them no longer overflows the audio limit. The saved session is unchanged (PIF-474).
 - Model catalog updates no longer drop the image limits Pi and Roam use to resize oversized screenshots in Claude conversations with many images (PIF-476).
 - Fixed unnecessary retries when Pi's stream parser reported an unterminated JSON string in an otherwise complete event. Dropped connections still follow your retry settings (PIF-488).
+- On Apple Silicon with Node.js, `background_command` monitors only its own session's job directory entries and active status and lock files with vnode watches instead of broad directory watches; Bun and other platforms keep standard `fs.watch`.
+- On Apple Silicon with Node.js, the CLI Git branch footer watches only `HEAD` (and `reftable/tables.list` when present, including linked worktrees) instead of whole `.git` directories; Bun, other platforms, and WSL `/mnt` mounts keep their existing watch and polling behavior.
 
 ### Removed
 

@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { vi } from "vitest";
+import * as chordFiles from "@earendil-works/chord/files";
+import { onTestFinished, vi } from "vitest";
 import { type SessionEntry, SessionManager } from "../../src/core/session-manager.ts";
 import backgroundCommand, { BACKGROUND_COMMAND_NOTICE } from "../../src/extensions/background-command/index.ts";
 import {
@@ -20,6 +21,14 @@ import {
 import { createHarness, getMessageText, getToolResult, type Harness, type HarnessOptions } from "./harness.ts";
 
 export const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
+
+/** Exercise the fs.watch monitor even on an Apple Silicon Node host. */
+export function usePortableBackgroundCommandWatch(): void {
+	const availability = vi.spyOn(chordFiles, "DARWIN_PATH_WATCH_AVAILABLE", "get").mockReturnValue(false);
+	onTestFinished(() => {
+		availability.mockRestore();
+	});
+}
 
 /** Polls until `condition` holds. Only the test's timeout limits the wait, so a slow machine cannot fail it early. */
 export async function until(condition: () => boolean): Promise<void> {

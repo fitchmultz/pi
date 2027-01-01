@@ -48,7 +48,8 @@ Viewer:
 
 The files you can write for this, on the machine you work on:
 - AGENTS.md: in `~/.config/pi` (the global file) and in each folder from `/` down to the working folder, the first of
-  `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`.
+  `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`. Sessions authorized to work in the same
+  location share its reads and watches. A global file is followed separately; its edits do not reread project files.
 - Skills: a folder holding a `SKILL.md` (frontmatter `name`, else the folder's name; `description`, required;
   `disable-model-invocation: true` offers it only when mentioned). Home folder skills in `~/.config/pi/skills` and
   `~/.agents/skills`; project skills in the working folder's `.pi/skills`, and `.agents/skills` in it and each folder

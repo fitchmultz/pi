@@ -34,7 +34,6 @@ import { ids, type KindServer, kindServer, within } from "@earendil-works/pi-roa
 import { type ExecutionEnv, NodeExecutionEnv, type PromptSection } from "@earendil-works/pi-roam/v1/worker";
 import type { HarnessPart } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type AgentsFilesId, AgentsFilesKind, type AgentsFilesSwitches } from "../contract.ts";
-import { watchTargets } from "../project-context.ts";
 import promptServer from "../server.ts";
 
 /** The prompt plugin's root. */
@@ -440,13 +439,6 @@ describe("the AGENTS.md files kind's harness part", () => {
 			);
 		} finally {
 			process.chdir(own);
-		}
-	});
-
-	it("watches every folder's CLAUDE.md, so one created later is noticed", async () => {
-		const targets = (await watchTargets(await envIn("work"), true, context)).map(({ path }) => path);
-		for (const path of ["home/.config/pi/CLAUDE.md", "CLAUDE.md", "work/CLAUDE.md"]) {
-			assert.ok(targets.includes(join(folder, path)), `${path} is watched`);
 		}
 	});
 

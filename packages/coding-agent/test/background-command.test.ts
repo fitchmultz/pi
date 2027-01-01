@@ -25,6 +25,7 @@ import { backgroundCommandOutputTail } from "../src/extensions/background-comman
 import { BackgroundCommandWatch } from "../src/extensions/background-command/watch.ts";
 import * as fsWatch from "../src/utils/fs-watch.ts";
 import { getShellEnv } from "../src/utils/shell.ts";
+import { usePortableBackgroundCommandWatch } from "./suite/background-command-session.test-support.ts";
 import { createHarness } from "./suite/harness.ts";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -54,6 +55,7 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 		rmSync(root, { recursive: true, force: true });
 	});
 	it("PIF-455: re-arms recovery after closing a missing-root watch", () => {
+		usePortableBackgroundCommandWatch();
 		vi.useFakeTimers();
 		const changed = vi.fn<() => void>();
 		const watch = new BackgroundCommandWatch(jobs, changed);
@@ -74,6 +76,7 @@ describe("detached background commands", { timeout: 120_000 }, () => {
 	});
 
 	it("rebinds on a self-rename even when the directory inode number is unchanged", () => {
+		usePortableBackgroundCommandWatch();
 		const attached = vi.spyOn(fsWatch, "watchWithErrorHandler");
 		const changed = vi.fn<() => void>();
 		const watch = new BackgroundCommandWatch(jobs, changed);

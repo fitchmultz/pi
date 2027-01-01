@@ -29,7 +29,8 @@ agents or people to call.
   `.bash_profile`, `.bash_login`, `.profile`, `.bashrc`, `/etc/profile` and `/etc/bashrc` (a file one of them sources
   is not followed); fish's `config.fish` and `conf.d` (in `~/.config/fish`, or below `$XDG_CONFIG_HOME`, and in
   `/etc/fish`) and its `fish_variables`; for another shell `.profile` and `/etc/profile`. Linux's `/etc/environment`
-  is not: a login shell doesn't read it.
+  is not: a login shell doesn't read it. On Apple Silicon with Chord's vnode watcher, watching those paths and direct
+  snippet entries does not subscribe to the whole home directory tree.
 - **Each run of the shell takes at most 5 seconds** and prints at most 16 MiB on each output. A failed read tells the
   followers their variables aren't followed until a read works again; a watch that fails twice stops, logs one line
   and follows nothing until the plugin reloads or the server starts again.

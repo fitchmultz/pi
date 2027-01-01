@@ -1,7 +1,7 @@
 // The prompt plugin on a session's worker: its four kinds' harness parts and tools, the skill mention's expansion, the
 // templates.
 // The first three parts go in the order their sections reach the prompt (AGENTS.md files, instructions, skills). The
-// server's machine is read through an environment of its own, this worker running there. The loads and the skills lists
+// server shares its instruction files across workers. The loads and the skills lists
 // follow where the conversations work (the open harness's `locations`, across a reload of the harness) through one
 // object of the facet's.
 //
@@ -106,13 +106,14 @@ export default defineFacet((host, self) => {
 	};
 	contribute(host, promptPlugin.id("locations"), (part) => {
 		const harnesses = part.registry(SessionHarness);
+		const runtime = part.registry(WorkerRuntime);
 		const pluginSkills = part.registry(PluginSkills);
 		const uploads = part.registry(MachineUploads);
 		// The machines the agents hold name the files read on them (a machine's thing is held to work on it).
 		loads.attachHolding(part.registry(HeldThings));
 		part.onLive(async (ctx) => {
 			// Live, so the registries can be read: before, they have no value while no plugin serves them.
-			loads.attach(harnesses);
+			loads.attach(harnesses, runtime.value);
 			skills.attachPlugins(pluginSkills, uploads);
 			skills.attach(harnesses);
 			let stop: (() => Promise<unknown>) | undefined;
@@ -139,7 +140,7 @@ export default defineFacet((host, self) => {
 				await bundled.stop();
 				await opened.stop();
 				await stop?.();
-				await loads.close();
+				loads.close();
 				skills.close();
 			}
 		});

@@ -12,20 +12,22 @@
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { isBuiltin } from "node:module";
+import { findPackageJSON, isBuiltin, registerHooks } from "node:module";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPublicWorkspacePackages } from "./release-packages.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** Workspace package name -> its source root, so cross-package imports are followed. */
+// Let Node resolve workspace subpaths and conditional exports, including source-only aliases.
 const WORKSPACE = new Map(
-	getPublicWorkspacePackages(resolve(ROOT, "packages")).map(({ name, directory }) => [
-		name,
-		resolve(directory, "src"),
-	]),
+	getPublicWorkspacePackages(resolve(ROOT, "packages")).map(({ name, directory }) => [name, directory]),
 );
+registerHooks({
+	resolve(specifier, context, nextResolve) {
+		return nextResolve(specifier, { ...context, conditions: [...context.conditions, "source"] });
+	},
+});
 
 const headless = {
 	forbid: [
@@ -268,13 +270,19 @@ function resolveSpec(spec, fromFile) {
 	}
 	if (spec.startsWith("@earendil-works/")) {
 		const name = spec.split("/").slice(0, 2).join("/");
-		const src = WORKSPACE.get(name);
+		const pkgDir = WORKSPACE.get(name);
+		const target = fileURLToPath(import.meta.resolve(spec));
 		// The namespace also contains published dependencies outside this workspace, such as pi-images.
-		if (!src && statSync(fileURLToPath(import.meta.resolve(spec))).isFile()) return null;
-		const tail = spec === name ? "index" : spec.slice(name.length + 1);
-		for (const candidate of [`${tail}.ts`, `${tail}/index.ts`, tail]) {
-			const file = resolve(src, candidate);
-			if (existsSync(file) && statSync(file).isFile()) return file;
+		if (!pkgDir) {
+			if (statSync(target).isFile()) return null;
+		} else {
+			// Node leaves missing dist targets under the workspace symlink until the package is built.
+			const manifest = findPackageJSON(spec, import.meta.url);
+			if (manifest) {
+				const packageRoot = target.startsWith(`${pkgDir}${sep}`) ? pkgDir : dirname(manifest);
+				const file = sourceFor(pkgDir, `./${relative(packageRoot, target).split(sep).join("/")}`);
+				if (file) return file;
+			}
 		}
 		throw new Error(`${fromFile}: unresolved workspace import ${spec}`);
 	}
@@ -299,10 +307,10 @@ function walk(entryFile) {
 	return { seen, externals };
 }
 
-/** `./dist/harness/context.js` in the exports map is `src/harness/context.ts` on disk. */
-function sourceFor(pkgDir, distPath) {
-	const rel = distPath.replace(/^\.\/dist\//, "").replace(/\.js$/, ".ts");
-	const file = resolve(ROOT, pkgDir, "src", rel);
+/** Convert a built export such as `./dist/harness/context.js` when it has no `source` condition. */
+function sourceFor(pkgDir, target) {
+	const rel = target.replace(/^\.\/dist\//, "./src/").replace(/\.js$/, ".ts");
+	const file = resolve(ROOT, pkgDir, rel);
 	return existsSync(file) ? file : undefined;
 }
 

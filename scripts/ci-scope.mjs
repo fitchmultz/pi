@@ -94,8 +94,13 @@ const MAC_PACKAGE_SUITES = new Map([
 	["agent", ["coding-agent", "other"]],
 	["tui", ["coding-agent", "other"]],
 	["env", ["other"]],
-	["chord", ["chord"]],
 ]);
+
+/** @param {string} path */
+const isChordDarwinWatchRuntimePath = (path) =>
+	path === "packages/chord/src/node/files/darwin-paths.ts" ||
+	path === "packages/chord/src/node/files/index.ts" ||
+	(path.startsWith("packages/chord/native/darwin/") && !path.startsWith("packages/chord/native/darwin/test-"));
 
 /** @param {string} path */
 const isRootNonMacPath = (path) =>
@@ -153,11 +158,33 @@ function macSuitesForPackage(path) {
 			path.startsWith("packages/durable/src/env/") || path === "packages/durable/src/testing/env-conformance.ts";
 		return affectsEnv ? ["other", "durable"] : ["durable"];
 	}
+	if (pkg === "chord") {
+		return isChordDarwinWatchRuntimePath(path) ? ["coding-agent", "chord"] : ["chord"];
+	}
 	if (MAC_IGNORED_PACKAGES.has(pkg)) {
 		return [];
 	}
 	return MAC_PACKAGE_SUITES.get(pkg) ?? "all";
 }
+
+const ROAM_MAC_CHORD_PATHS = new Set([
+	"apps/roam/src/api/v1/server.ts",
+	"apps/roam/plugins/shell-env/env-watch.ts",
+	"apps/roam/plugins/shell-env/login-shell-env.ts",
+	"apps/roam/plugins/shell-env/server.ts",
+	"apps/roam/plugins/shell-env/test/env-watch.test.ts",
+	"apps/roam/plugins/shell-env/test/server.test.ts",
+	"apps/roam/plugins/prompt/instruction-reader.ts",
+	"apps/roam/plugins/prompt/instruction-server.ts",
+	"apps/roam/plugins/prompt/instruction-sources.ts",
+	"apps/roam/plugins/prompt/loads.ts",
+	"apps/roam/plugins/prompt/project-context.ts",
+	"apps/roam/plugins/prompt/server.ts",
+	"apps/roam/plugins/prompt/worker.ts",
+	"apps/roam/plugins/prompt/test/instruction-reader.test.ts",
+	"apps/roam/plugins/prompt/test/loads.test.ts",
+	"apps/roam/plugins/prompt/test/shared-project-context.test.ts",
+]);
 
 /**
  * @param {string} path
@@ -169,6 +196,9 @@ function macSuitesForPath(path) {
 	}
 	if (MAC_CODING_AGENT_PATHS.has(path)) {
 		return ["coding-agent"];
+	}
+	if (ROAM_MAC_CHORD_PATHS.has(path)) {
+		return ["chord"];
 	}
 	if (isNonMacRepoPath(path)) {
 		return [];
@@ -195,18 +225,26 @@ const PR_MAC_OTHER_PATHS = new Set([
 ]);
 const PR_MAC_CODING_AGENT_PATHS = new Set([
 	...MAC_CODING_AGENT_PATHS,
+	"packages/coding-agent/src/core/footer-data-provider.ts",
 	"packages/coding-agent/src/core/tools/local-shell.ts",
+	"packages/coding-agent/src/utils/fs-watch.ts",
 	"packages/coding-agent/src/utils/shell.ts",
 	"packages/coding-agent/src/utils/clipboard.ts",
 	"packages/coding-agent/src/utils/fork-update.ts",
 	"packages/coding-agent/src/utils/open-browser.ts",
 	"packages/coding-agent/src/utils/paths.ts",
 	"packages/coding-agent/src/utils/tools-manager.ts",
+	"packages/coding-agent/src/extensions/background-command/watch.ts",
 	"packages/coding-agent/src/extensions/restart/watch.ts",
+	"packages/coding-agent/test/footer-data-provider.test.ts",
+	"packages/coding-agent/test/footer-data-provider-reftable.test.ts",
+	"packages/coding-agent/test/footer-data-provider-watch.test.ts",
+	"packages/coding-agent/test/suite/background-command-native-watch.test.ts",
 ]);
 const PR_MAC_CHORD_PATHS = new Set([
 	"packages/chord/src/node/files/darwin-paths.ts",
 	"packages/chord/src/node/files/file-watcher.ts",
+	"packages/chord/src/node/files/index.ts",
 	"packages/chord/test/node/files/darwin-paths.test.ts",
 	"packages/chord/test/node/files/darwin-vnode.test.ts",
 	"packages/chord/test/node/files/file-watcher.test.ts",
@@ -232,13 +270,17 @@ function macSuitesForPullRequestPath(path) {
 	}
 	/** @type {string[]} */
 	const suites = [];
-	if (PR_MAC_CODING_AGENT_PATHS.has(path)) {
+	if (PR_MAC_CODING_AGENT_PATHS.has(path) || isChordDarwinWatchRuntimePath(path)) {
 		suites.push("coding-agent");
 	}
 	if (PR_MAC_OTHER_PATHS.has(path) || path.startsWith("packages/tui/native/darwin/")) {
 		suites.push("other");
 	}
-	if (PR_MAC_CHORD_PATHS.has(path) || path.startsWith("packages/chord/native/darwin/")) {
+	if (
+		PR_MAC_CHORD_PATHS.has(path) ||
+		ROAM_MAC_CHORD_PATHS.has(path) ||
+		path.startsWith("packages/chord/native/darwin/")
+	) {
 		suites.push("chord");
 	}
 	return suites;
@@ -266,7 +308,9 @@ function selectMacSuites(files, linuxSuites, event) {
 			mac.add(suite);
 		}
 	}
-	return allMacSuites.filter((suite) => mac.has(suite) && linuxSet.has(suite));
+	return allMacSuites.filter(
+		(suite) => mac.has(suite) && (linuxSet.has(suite) || (suite === "chord" && linuxSet.has("roam"))),
+	);
 }
 
 const ROAM_SHARDS = 8;

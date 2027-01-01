@@ -6,6 +6,10 @@
 
 - Require patched Node.js 22.23.5+, 24.22.3+, or 26.13.1+ on those release lines. The terminal launcher requires Node 26.13.1 or later for the November 2026 security fixes.
 
+### Changed
+
+- On Apple Silicon with Node.js, `DarwinPathWatcher` now also tracks direct directory entry changes (add, remove, rename, and replace) without watching deeper subtrees or writes to existing children. Bun runtimes stay on standard `fs.watch`.
+
 ### Fixed
 
 - The package ships the WebSocket declarations needed to type-check its public API.

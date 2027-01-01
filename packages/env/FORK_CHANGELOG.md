@@ -15,6 +15,7 @@
 
 - Updated `serde_json` in the Rust daemon to `1.0.157` (resolving its security advisory) and aligned the daemon and CI with the Rust Engineering Standard `v2.4` (Rust `1.101.0`, `rustfmt.toml`, `clippy.toml`, `deny.toml` `v2.4` advisory/license/source policy, `--message-format=short`, strict Rust and Clippy lints, and release-mode test coverage).
 - Reduced daemon frame/scanner allocations, bounded client read-ahead and sorted directory listings with precomputed keys.
+- Completed non-PTY kept job holders now exit once their terminal state is committed and active attachments finish, instead of lingering for 24 hours. The daemon replays saved job records and verified logs directly without starting another holder and keeps finished records visible for 24 hours after completion.
 
 ### Fixed
 

@@ -70,10 +70,15 @@ export async function readLoginShell(names: ReadonlySet<string>, setup: ShellSet
  */
 async function fishSnippets(folder: string): Promise<string[]> {
 	try {
-		return (await readdir(folder)).filter((name) => name.endsWith(".fish")).map((name) => join(folder, name));
+		return (await readdir(folder)).filter(isFishSnippet).map((name) => join(folder, name));
 	} catch {
 		return [];
 	}
+}
+
+/** A direct entry name fish considers when it discovers startup snippets. */
+export function isFishSnippet(name: string): boolean {
+	return name.endsWith(".fish");
 }
 
 /** How a read traces the files the shell sources: zsh's source trace (file names only), or not at all. */

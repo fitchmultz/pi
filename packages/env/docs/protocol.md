@@ -373,6 +373,9 @@ The holder creates missing parent directories and opens `logPath` read+write wit
 cannot prepare the log, no command is attempted and no job record is kept; the same `(scope, id)` can be retried.
 Stdout and stderr raw bytes are merged in arrival order, `end` advances only after bytes are written, and `sync_all`
 runs before recording any terminal state. `logPath` is never deleted by `jobCancel`, `jobRemove`, or holder expiry.
+To replay a completed job, keep its log at `logPath`. If the path no longer names the recorded log, nonempty
+reads and replays fail rather than returning a replacement file's contents. An attachment that already opened the
+log keeps reading that file if the path is renamed.
 
 When the leader exits (exit code 0 or nonzero -> `exited`), the holder kills any remaining descendants in its process
 group or job object. `timeoutMs` is measured from successful spawn; reaching it kills the process tree and records
@@ -397,14 +400,16 @@ job's log. `offset` defaults to `0`; `length` defaults to 256 KiB and is capped 
 `jobCancel { scope, id }` → `{ job }`: kills the job's process tree, waits for exit and log flush, and records
 `cancelled`. Calling `jobCancel` on an already terminal job is idempotent and preserves its existing terminal state.
 
-`jobRemove { scope, id }` → `{}`: allowed only for terminal jobs (active jobs must be cancelled first). Exits the
-holder and removes `.json`, `.sock`, and `.claim`, leaving `logPath` intact. Unknown ids fail with `ENOENT`.
+`jobRemove { scope, id }` → `{}`: allowed only for terminal jobs (active jobs must be cancelled first). Removes the
+runtime record and claim files, leaving `logPath` intact. Unknown ids fail with `ENOENT`.
 
-Terminal holders linger for 24 hours (`ENDED_LIFETIME`) before exiting on their own. If a holder dies while active
-(`starting`/`running`), the daemon serializes recovery on `.claim`, kills any verified orphaned session/process group,
-and persists the record as interrupted `state: "failed"` so it remains observable and cannot be rerun under the same
-`(scope, id)`; if a holder dies after reaching a terminal state, its recorded terminal state is preserved until
-`jobRemove` or expiry.
+After committing the terminal record, the holder finishes its outstanding replies and attachments, removes its
+socket, and exits as soon as there are no connections left. The daemon serves the saved descriptor and log without starting
+another holder. Terminal records expire 24 hours after the recorded end time (`ENDED_LIFETIME`), without extending
+retention on access. The daemon cleans up expired records on access and periodically sweeps inactive scopes when
+jobs are created, without an idle background process. If a holder dies while active (`starting`/`running`), the
+daemon serializes recovery on `.claim`, kills any verified orphaned session/process group, and persists the record
+as interrupted `state: "failed"` so it remains observable and cannot be rerun under the same `(scope, id)`.
 
 The daemon talks to a job holder using the same internal framing as kept terminals: first frame
 `{ protocol: 1, scope, id, op, ... }` with `op` one of `info`, `attach` (`from`, `output`), `log` (`offset`, `length`),

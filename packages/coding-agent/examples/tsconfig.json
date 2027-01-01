@@ -41,6 +41,9 @@
 			"@earendil-works/chord/http": [
 				"../../../packages/chord/src/node/http/index.ts"
 			],
+			"@earendil-works/chord/files": [
+				"../../../packages/chord/src/node/files/index.ts"
+			],
 			"@earendil-works/chord/workers": [
 				"../../../packages/chord/src/node/workers/index.ts"
 			],
