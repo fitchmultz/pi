@@ -48,6 +48,7 @@ export {
 	type BuildSystemPromptOptions,
 	type CacheWarmingDecisionEvent,
 	type CacheWarmingDecisionEventResult,
+	type CompactedRequestAdmission,
 	type CompactionEntryDraft,
 	type ContextEditEntryDraft,
 	type ContextEvent,

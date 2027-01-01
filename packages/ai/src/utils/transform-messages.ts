@@ -179,9 +179,10 @@ export function projectTextAndImages(
 	return withoutDocuments(withoutVideo(withoutAudio(content, role), role), role);
 }
 
-/** Pi gateways handle image support on the server but require inline videos and documents. */
+/** Project the replayable native gateway transcript; image support is resolved server-side. */
 export function projectGatewayMessages(messages: Message[], model: Model<Api>): Message[] {
-	return projectInput(messages, model, "gateway");
+	const replayable = (message: Message) => message.role !== "assistant" || !isSkippedAssistantTurn(message);
+	return projectInput(messages.every(replayable) ? messages : messages.filter(replayable), model, "gateway");
 }
 
 /** Project only the attachments the model accepts, keeping message and block order. */
@@ -600,7 +601,7 @@ export function isEmptyTruncatedTurn(message: AssistantMessage): boolean {
 }
 
 /** Incomplete or unusable assistant turns are kept in the transcript but never replayed. */
-function isSkippedAssistantTurn(message: AssistantMessage): boolean {
+export function isSkippedAssistantTurn(message: AssistantMessage): boolean {
 	return message.stopReason === "error" || message.stopReason === "aborted" || isEmptyTruncatedTurn(message);
 }
 

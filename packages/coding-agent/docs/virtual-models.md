@@ -26,7 +26,7 @@ Providers only receive physical models. Assistant messages name the physical mod
 
 In interactive mode, the footer shows the routed model next to the selection, for example `auto • high → gpt-6.3-astra • medium`. `/session` lists the cost for each physical model.
 
-Between requests, context usage uses the physical model that produced the latest successful response, even if that response came before switching to the virtual model. Without such a response, it uses the limits declared on the virtual model, if any. Once a request is routed, context usage and preflight compaction use its physical model. Extensions can read that model with [`ctx.getContextModel?.()`](extensions.md#ctxgetcontextusage). If that model's context window is too small, Pi compacts before sending the request. The route is kept unless user steering joins the request during that compaction. Pi then routes the updated conversation and stores only the final route's state.
+Between requests, context usage uses the physical model that produced the latest successful response, even if that response came before switching to the virtual model. Without such a response, it uses the limits declared on the virtual model, if any. Once a request is routed, context usage and preflight compaction use its physical model. Extensions can read that model with [`ctx.getContextModel?.()`](extensions.md#ctxgetcontextusage). If that model's context window is too small, Pi compacts before sending the request. User steering selected while preparing the compacted request can change the route. Pi can then compact once for the new window and stores only the final route's state. Steering added at final admission uses that prepared route.
 
 ## Register a virtual model
 

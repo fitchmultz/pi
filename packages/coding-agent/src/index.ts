@@ -31,6 +31,7 @@ export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warm
 /** Explicit host capability marker for native request image budgeting (`fitContextImagesToRequestLimit`). */
 export const supportsNativeImageBudget = true;
 // Compaction
+export { isSkippedAssistantTurn } from "@earendil-works/pi-ai/utils/transform-messages";
 export {
 	type BranchPreparation,
 	type BranchSummaryResult,
@@ -87,6 +88,7 @@ export type {
 	BuildSystemPromptOptions,
 	CacheWarmingDecisionEvent,
 	CacheWarmingDecisionEventResult,
+	CompactedRequestAdmission,
 	CompactionEntryDraft,
 	CompactOptions,
 	ContextEditEntryDraft,

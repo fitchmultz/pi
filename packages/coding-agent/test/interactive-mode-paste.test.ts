@@ -183,6 +183,7 @@ describe("InteractiveMode keeps collapsed paste content when it moves a draft", 
 					runtimeHost: { session },
 					editor,
 					compactionQueuedMessages: [],
+					editorSubmissions: new Set(),
 					updatePendingMessagesDisplay() {},
 					showStatus() {},
 				}) as { handleDequeue(): void };

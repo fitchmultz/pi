@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -13,6 +14,7 @@ import {
 	quote,
 	requireNumber,
 	requireReceipt,
+	requireRestartEndpoint,
 	requireSessionFile,
 	requireString,
 	testTimeout,
@@ -20,6 +22,70 @@ import {
 } from "./restart-tui-fixture.ts";
 
 describe("managed restart in a real TUI (also supports PI_TEST_CLI)", { skip: !hasTmux, timeout: testTimeout }, () => {
+	it("publishes the replacement worker's loaded runtime before another prompt writes to the journal", async () => {
+		const f = createRestartTui();
+		const packageDir = realpathSync(resolve(dirname(cli), "../.."));
+		const assetDir = join(f.root, "assets");
+		symlinkSync(packageDir, assetDir, "dir");
+		const skillPackage = join(f.root, "skill-package");
+		const skillDir = join(skillPackage, "skills", "fixture");
+		mkdirSync(skillDir, { recursive: true });
+		writeFileSync(join(skillDir, "SKILL.md"), "---\nname: fixture\ndescription: Test worker provenance.\n---\n");
+		writeFileSync(
+			join(skillPackage, "package.json"),
+			JSON.stringify({ name: "fixture", pi: { skills: ["skills"] } }),
+		);
+		const git = (...args: string[]) =>
+			execFileSync("git", ["-c", "user.name=Pi Test", "-c", "user.email=pi-test@example.invalid", ...args], {
+				cwd: skillPackage,
+				encoding: "utf8",
+			}).trim();
+		git("init", "--quiet");
+		git("add", "package.json", "skills");
+		git("commit", "--quiet", "-m", "Fixture skill");
+		const initialCommit = git("rev-parse", "HEAD");
+		f.writeSettings({ packages: [skillPackage] });
+		f.start(f.extension("v1"), { includeSkills: true, env: { PI_PACKAGE_DIR: assetDir, TMPDIR: f.root } });
+		await f.wait((rows) => rows.some((row) => row.event === "settled"));
+		const first = requireReceipt(
+			f.read(),
+			(row) => row.event === "host-ready" && row.accepted === true,
+			"initial worker",
+		);
+		const sessionFile = requireSessionFile(first);
+		const journal = readFileSync(sessionFile, "utf8");
+		expect(parseJournal(journal).find((entry) => entry.customType === "pi.runtime")?.data).toMatchObject({
+			build: { package: { path: packageDir } },
+			packages: [{ path: skillPackage, commit: initialCommit }],
+		});
+
+		writeFileSync(join(skillDir, "SKILL.md"), "---\nname: fixture\ndescription: Updated worker skill.\n---\n");
+		git("commit", "--quiet", "-am", "Update fixture skill");
+		const commit = git("rev-parse", "HEAD");
+		await f.queueRestart();
+		const isReplacement = (row: typeof first) =>
+			row.event === "host-ready" && row.pid !== first.pid && row.accepted === true;
+		await f.wait((rows) => rows.some(isReplacement));
+		const replacement = requireReceipt(f.read(), isReplacement, "handoff worker");
+		expect(replacement.sessionFile).toBe(sessionFile);
+		expect(readFileSync(sessionFile, "utf8")).toBe(journal);
+		expect(f.read().filter((row) => row.event === "prompt")).toHaveLength(1);
+		expect(existsSync(dirname(requireRestartEndpoint(first)))).toBe(false);
+		const controlDir = dirname(requireRestartEndpoint(replacement));
+		const runtimeFile = join(controlDir, "runtime.json");
+		expect(parseJsonObject(readFileSync(runtimeFile, "utf8"))).toEqual({
+			pid: replacement.pid,
+			packageDir,
+			packages: [{ path: skillPackage, commit }],
+		});
+		expect(statSync(runtimeFile).mode & 0o777).toBe(0o600);
+
+		f.keys("/quit", "Enter");
+		await f.wait(() => existsSync(f.status));
+		expect(readFileSync(f.status, "utf8").trim()).toBe("0");
+		expect(existsSync(controlDir)).toBe(false);
+	});
+
 	it(
 		"preserves fullscreen and primary working-session ownership across restart and completed exit",
 		{ timeout: extendedTestTimeout },

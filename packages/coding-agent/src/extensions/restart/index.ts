@@ -26,7 +26,9 @@ import type { AgentSession } from "../../core/agent-session.ts";
 import type { ExtensionAPI, ExtensionContext, ManagedHost, ShutdownDisposition } from "../../core/extensions/types.ts";
 import type { StaleSource } from "../../core/loaded-sources.ts";
 import { getGitUpdateMarkerPath } from "../../core/package-resolver.ts";
+import { takeManagedWorkerRuntime } from "../../core/runtime-record.ts";
 import { type WorkingSession, writeWorkingSession } from "../../core/working-session.ts";
+import { atomicWriteFileSync } from "../../utils/atomic-file.ts";
 import { type StaleWatch, watchStaleSources } from "./watch.ts";
 
 const guidance =
@@ -556,11 +558,19 @@ export function createManagedRestart(
 		});
 	};
 	const startControlServer = async (context: ExtensionContext): Promise<void> => {
+		const runtime = takeManagedWorkerRuntime(host);
 		directory = mkdtempSync(join(tmpdir(), "pi-restart-"));
 		const shortTmp = getRestartSocketFallback(directory);
 		if (shortTmp !== undefined) {
 			rmSync(directory, { recursive: true, force: true });
 			directory = mkdtempSync(join(shortTmp, "pi-restart-"));
+		}
+		if (runtime) {
+			try {
+				atomicWriteFileSync(join(directory, "runtime.json"), JSON.stringify(runtime), 0o600, { fsync: false });
+			} catch {
+				// This process pin is advisory and must not disable restart.
+			}
 		}
 		socketPath = join(directory, "s");
 		const control = createServer(attachControlSocket);

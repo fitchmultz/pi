@@ -74,9 +74,17 @@ export const InboxDoc = defineDoc<InboxState>({
 /** The settings a boundary reads, on the Session line. */
 export type QueueModes = Pick<Settings, "steeringMode" | "followUpMode">;
 
-/** A queued write must precede all user inputs, so it rules out delivery on the current connection. */
-export function selectSteerableInputs(items: readonly InboxItem[], mode: QueueMode): QueuedInput[] {
-	if (items.some((item) => item.mode === "write")) return [];
+/**
+ * A queued write must precede all user inputs. A caller applying a prepared boundary can disregard writes that
+ * the boundary will settle as stale instead of placing; live steering cannot.
+ */
+export function selectSteerableInputs(
+	items: readonly InboxItem[],
+	mode: QueueMode,
+	boundary?: Boundary,
+): QueuedInput[] {
+	if (items.some((item) => item.mode === "write" && (boundary === undefined || !isStale(boundary, item.entry))))
+		return [];
 	const selected: QueuedInput[] = [];
 	for (const item of items) {
 		if (item.mode !== "steer" || item.reserved !== undefined) continue;
@@ -297,7 +305,7 @@ export function hasQueuedReset(items: readonly InboxItem[]): boolean {
 }
 
 /** Whether a head write targets an entry before the active range, so placing it would bring back cut history. */
-export function isStale(boundary: Boundary, entry: EntryDraft): boolean {
+export function isStale(boundary: Boundary, entry: EntryDraft | JsonObject): boolean {
 	return typeof entry.head === "number" && boundary.head !== undefined && entry.head < boundary.head;
 }
 

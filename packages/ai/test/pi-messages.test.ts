@@ -2,8 +2,16 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type PiMessagesOptions, stream, streamSimple } from "../src/api/pi-messages.ts";
-import { fauxAssistantMessage } from "../src/providers/faux.ts";
-import type { Api, AssistantMessageEvent, Context, Model, StopReason, VideoContent } from "../src/types.ts";
+import { fauxAssistantMessage, fauxToolCall } from "../src/providers/faux.ts";
+import type {
+	Api,
+	AssistantMessageEvent,
+	Context,
+	Model,
+	StopReason,
+	ToolResultMessage,
+	VideoContent,
+} from "../src/types.ts";
 import { withoutContextUsageAnchor } from "../src/utils/estimate.ts";
 import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
@@ -241,6 +249,69 @@ describe("pi-messages", () => {
 			video,
 			{ type: "text", text: "(video omitted: gateway requires inline video)" },
 		]);
+	});
+
+	it.each([
+		{ name: "empty length stop", attempt: fauxAssistantMessage([], { stopReason: "length" }) },
+		{ name: "blank length stop", attempt: fauxAssistantMessage(" \t", { stopReason: "length" }) },
+		{
+			name: "signed reasoning-only length stop",
+			attempt: fauxAssistantMessage(
+				[{ type: "thinking", thinking: "unfinished reasoning", thinkingSignature: "incomplete_signature" }],
+				{ stopReason: "length" },
+			),
+		},
+		{
+			name: "aborted tool call",
+			attempt: fauxAssistantMessage([fauxToolCall("read", {})], { stopReason: "aborted" }),
+		},
+		{ name: "errored partial text", attempt: fauxAssistantMessage("partial", { stopReason: "error" }) },
+	])("omits $name without changing a valid tool pair or media on the wire", async ({ attempt }) => {
+		const { fetch, requests } = mockSseFetch([{ type: "done", reason: "stop", usage }]);
+		const model: Model<"pi-messages"> = { ...createModel(), input: ["text", "document", "video"] };
+		const thinking = { type: "thinking", thinking: "plan", thinkingSignature: "complete_signature" } as const;
+		const thought = fauxAssistantMessage([thinking], { stopReason: "stop" });
+		const partialReply = fauxAssistantMessage("usable partial reply", { stopReason: "length" });
+		const call = {
+			...fauxToolCall("read", { path: "notes.pdf" }, { id: "call_1|fc_1" }),
+			thoughtSignature: "tool_signature",
+		};
+		const reply = {
+			...fauxAssistantMessage([thinking, call], { stopReason: "length" }),
+			responseId: "resp_1",
+			responseModel: "actual-model",
+			providerThinkingLevel: "high",
+		};
+		const document = { type: "document", data: "AAAA", mimeType: "application/pdf", filename: "notes.pdf" } as const;
+		const video = { type: "video", mimeType: "video/mp4", data: "ZnR5cA==", options: { resolution: "low" } } as const;
+		const result: ToolResultMessage = {
+			role: "toolResult",
+			toolName: call.name,
+			toolCallId: call.id,
+			timestamp: 3,
+			isError: false,
+			content: [
+				{ ...document, filename: `/attachments/${document.filename}`, pageCount: 2 },
+				{ ...video, durationSec: 30 },
+			],
+		};
+		const transcript = normalizeContext({
+			messages: [...context.messages, thought, partialReply, reply, attempt, result],
+		});
+		const original = structuredClone(transcript.messages);
+
+		const message = await stream(model, transcript, { apiKey: "test-key", fetch }).result();
+
+		expect(message.stopReason).toBe("stop");
+		expect(requests).toHaveLength(1);
+		expect(requests[0].body).toHaveProperty("context.messages", [
+			...context.messages,
+			thought,
+			partialReply,
+			reply,
+			{ ...result, content: [document, video] },
+		]);
+		expect(transcript.messages).toEqual(original);
 	});
 
 	it("forwards audio only when the gateway model accepts it", async () => {

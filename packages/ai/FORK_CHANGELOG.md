@@ -4,6 +4,7 @@
 
 ### Added
 
+- `isSkippedAssistantTurn()` in `@earendil-works/pi-ai/utils/transform-messages` exposes the provider replay rule for aborted, errored, and empty truncated turns.
 - Responses WebSocket pools and provider continuation state can use a separate `connectionKey` while conversations share prompt-cache affinity.
 
 - [`AssistantMessage.streamTiming`](../coding-agent/docs/message-types.md#stream-timing) records response and output timing, provider retry delays, and how Google Interactions and Codex streams ended.
@@ -51,6 +52,7 @@
 
 ### Fixed
 
+- When a length limit leaves no visible reply or tool call, context estimates and output limits use the measured prompt without charging omitted output against the next request. Recorded usage is unchanged.
 - Node-only consumers can use Google replay types without installing browser globals. The SDK keeps the same replay step union.
 - Gemini retries token-exhausted responses that end in a long, exact whitespace loop, and Neon sends all five stop sequences to cut off common loops and fabricated turns. Interactions also retries empty non-reasoning exhaustion and cancels the HTTP stream immediately when the existing consecutive line-break guard trips.
 - Gemini recovery preserves provider diagnostics, bounds consecutive checkpoint retries per hop, and leaves answer room below an explicit Gemini 2.5 output cap. GenerateContent and Vertex now distinguish provider completion, provider errors, early EOF, and interrupted streams in timing data.

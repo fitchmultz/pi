@@ -417,7 +417,14 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				const attachments = rpcAttachments(command);
 				// Start prompt handling immediately, but emit the authoritative response only after
 				// prompt preflight succeeds. Queued and immediately handled prompts also count as success.
-				let preflightSucceeded = false;
+				let responded = false;
+				const respond = (response: RpcResponse) => {
+					if (responded) return;
+					responded = true;
+					output(response);
+				};
+				const rejectPreflight = (reason: unknown) =>
+					respond(error(id, "prompt", reason instanceof Error ? reason.message : String(reason)));
 				// Extension commands run inside prompt(); defer shutdown requests until it settles.
 				activeCommands++;
 				void session
@@ -425,16 +432,10 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 						attachments,
 						streamingBehavior: command.streamingBehavior,
 						source: "rpc",
-						preflightResult: (disposition) => {
-							preflightSucceeded = true;
-							output(success(id, "prompt", { disposition }));
-						},
+						preflightResult: (disposition) => respond(success(id, "prompt", { disposition })),
+						preflightRejected: rejectPreflight,
 					})
-					.catch((e) => {
-						if (!preflightSucceeded) {
-							output(error(id, "prompt", e.message));
-						}
-					})
+					.catch(rejectPreflight)
 					.finally(() => {
 						activeCommands--;
 						checkShutdownRequested();

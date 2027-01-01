@@ -1032,9 +1032,9 @@ describe("AgentSession prompt characterization", () => {
 		await compactPromise;
 
 		await inputStarted.promise;
-		// Second queued prompt stays visible and recoverable while the first is in preflight.
-		expect(harness.session.pendingMessageCount).toBe(1);
-		expect(harness.session.getSteeringMessages()).toEqual(["queued second"]);
+		// Neither prompt has reached a run while the first input hook is pending.
+		expect(harness.session.pendingMessageCount).toBe(2);
+		expect(harness.session.getSteeringMessages()).toEqual(["queued first", "queued second"]);
 
 		const abortPromise = harness.session.abort();
 		inputReleased.resolve();
@@ -1044,7 +1044,7 @@ describe("AgentSession prompt characterization", () => {
 		expect(harness.faux.state.callCount).toBe(callsBeforeCompact);
 		expect(getUserTexts(harness)).not.toContain("queued first");
 		expect(getUserTexts(harness)).not.toContain("queued second");
-		expect(harness.session.clearQueue()).toEqual({ steering: ["queued second"], followUp: [] });
+		expect(harness.session.clearQueue()).toEqual({ steering: ["queued first", "queued second"], followUp: [] });
 	});
 
 	it("keeps later compaction-queued prompts visible to clearQueue() while the first is in before_agent_start", async () => {
@@ -1182,12 +1182,12 @@ describe("AgentSession prompt characterization", () => {
 			],
 		});
 		harnesses.push(harness);
-		harness.setResponses([
-			fauxAssistantMessage("one"),
-			fauxAssistantMessage("two"),
-			fauxAssistantMessage("custom reply"),
-			fauxAssistantMessage("queued steer reply"),
-		]);
+		let firstRequest: string[] | undefined;
+		const receive = (context: TranscriptContext) => {
+			firstRequest ??= context.messages.map(getMessageText);
+			return fauxAssistantMessage("continued");
+		};
+		harness.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two"), receive, receive]);
 		await harness.session.prompt("first");
 		await harness.session.prompt("second");
 
@@ -1204,8 +1204,11 @@ describe("AgentSession prompt characterization", () => {
 		await compactPromise;
 		await harness.session.waitForIdle();
 
-		expect(getUserTexts(harness)).toContain("queued during compaction");
-		expect(harness.session.getLastAssistantText()).toBe("queued steer reply");
+		expect(
+			firstRequest?.filter((text) => text === "queued during compaction" || text === "background trigger"),
+		).toEqual(["queued during compaction", "background trigger"]);
+		expect(harness.session.getLastAssistantText()).toBe("continued");
+		expect(harness.session.hasPendingMessages).toBe(false);
 	});
 
 	it("throws when prompting without a model", async () => {

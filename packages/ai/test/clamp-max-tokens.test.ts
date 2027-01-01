@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildBaseOptions, clampMaxTokensToContext } from "../src/api/simple-options.ts";
 import { getModel } from "../src/compat.ts";
 import type { AssistantMessage, Message, Model } from "../src/types.ts";
+import { estimateContextTokens } from "../src/utils/estimate.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const WINDOW = 1_048_576;
@@ -147,6 +148,48 @@ describe("clampMaxTokensToContext", () => {
 	])("clamps %s", (_label, model, input, trailingChars, requested, expected) => {
 		expect(clampMaxTokensToContext(model, contextWithInput(model, input, trailingChars), requested)).toBe(expected);
 	});
+
+	// PSA-330: only the prompt half of an empty length response can appear in the next request.
+	it.each([
+		{ stopReason: "length", input: 15_000, cacheRead: 8_000, cacheWrite: 2_000, stale: false, latest: true },
+		{ stopReason: "length", input: 0, cacheRead: 0, cacheWrite: 0, stale: false, latest: false },
+		{ stopReason: "length", input: 30_000, cacheRead: 0, cacheWrite: 0, stale: true, latest: false },
+		{ stopReason: "aborted", input: 30_000, cacheRead: 0, cacheWrite: 0, stale: false, latest: false },
+		{ stopReason: "error", input: 30_000, cacheRead: 0, cacheWrite: 0, stale: false, latest: false },
+	] as const)(
+		"budgets a $stopReason receipt with $input input and stale=$stale",
+		({ stopReason, input, cacheRead, cacheWrite, stale, latest }) => {
+			const model = directNeonModelWith(50_000, 50_000);
+			const base = contextWithInput(model, 25_000);
+			const output = 20_000;
+			const totalTokens = input + cacheRead + cacheWrite + output;
+			const attempt: AssistantMessage = {
+				role: "assistant",
+				api: model.api,
+				provider: model.provider,
+				model: model.id,
+				content: [{ type: "thinking", thinking: "x".repeat(output * 3.5) }],
+				usage: {
+					input,
+					cacheRead,
+					cacheWrite,
+					output,
+					totalTokens,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason,
+				timestamp: 3,
+				...(stale ? { contextUsage: "stale-prefix" } : {}),
+			};
+			const context = normalizeContext({ messages: [...base.messages, attempt] });
+			expect(clampMaxTokensToContext(model, context, model.maxTokens)).toBe(20_904);
+			expect(estimateContextTokens(context, model)).toMatchObject({
+				usageTokens: 25_000,
+				lastUsageIndex: context.messages.length - (latest ? 1 : 2),
+			});
+			expect(attempt.usage).toMatchObject({ output, totalTokens });
+		},
+	);
 
 	it("uses the lazy replay for an unmeasured transcript and skips it for a stable receipt", () => {
 		const model = directNeonModelWith(8_000, 20_000);

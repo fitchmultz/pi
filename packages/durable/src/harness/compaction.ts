@@ -29,7 +29,7 @@ import type {
 	Tx,
 } from "../types.ts";
 import { AgentDoc, placedHead, resolveCompactionPolicy, snapshotPolicy } from "./agent.ts";
-import { forEstimate, leadWithSystem, orderToolResults, projectProviderSummary } from "./context.ts";
+import { forEstimate, isReplayedMessage, leadWithSystem, orderToolResults, projectProviderSummary } from "./context.ts";
 
 import {
 	addCompactionStatus,
@@ -380,7 +380,9 @@ export async function createCompaction(
  * user entry that a result of the preceding assistant's calls still follows.
  */
 export function selectCut(view: ContextView, keepRecentTokens: number, model?: Model<Api>): number | undefined {
-	const { contributions } = view;
+	const contributions = view.contributions.map((messages) =>
+		messages.every(isReplayedMessage) ? messages : messages.filter(isReplayedMessage),
+	);
 	const start = view.head === undefined ? 0 : 1;
 	// The provider has not yet seen media in the open turn. Keep the whole turn,
 	// including text submitted before the first attachment.
@@ -454,7 +456,10 @@ function isCandidate(contributions: ContextView["contributions"], index: number)
 
 /** Model messages of the entries before `cut`: the head marker first, ordered like model context (spec §2.1). */
 export function summarizedMessages(view: ContextView, cut: number): PersistedMessage[] {
-	return leadWithSystem(orderToolResults(view.contributions.slice(0, cut).flat()), view.messages[0]);
+	return leadWithSystem(
+		orderToolResults(view.contributions.slice(0, cut).flat().filter(isReplayedMessage)),
+		view.messages[0],
+	);
 }
 
 function nativeScope(
@@ -470,7 +475,7 @@ function nativeScope(
 	const source = mode === "window" ? view.messages : prefix;
 	if (source[0]?.role !== "system" || source.every((message) => message.role === "system")) return undefined;
 	if (mode === "prefix") {
-		const first = view.contributions[cut]?.[0];
+		const first = view.contributions[cut]?.find(isReplayedMessage);
 		if (first?.role !== "assistant" || first.stopReason === "pending") return undefined;
 	}
 	return mode;

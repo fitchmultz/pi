@@ -230,6 +230,127 @@ describe("AgentSession context usage", () => {
 		},
 	);
 
+	it.each(["committed", "cancelled"] as const)(
+		"repeats request preparation only after a %s cut changes the projection (PSA-330)",
+		async (outcome) => {
+			const correction = `correction ${"y".repeat(10_000)}`;
+			let remainingAtAdmission: number | undefined;
+			let remainingForPreparedInput: number | undefined;
+			const h = await createHarness({
+				models: [
+					{ id: "catalog", contextWindow: 50_000, reasoning: true },
+					{ id: "first", contextWindow: 2500, reasoning: true },
+					{ id: "second", contextWindow: 10_000, reasoning: true },
+				],
+				settings: {
+					retry: { enabled: false },
+					compaction: { reserveTokens: 0, keepRecentTokens: 100 },
+				},
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) => {
+							if (outcome === "cancelled") {
+								pi.appendEntry("compaction-audit", { outcome });
+								return { cancel: true };
+							}
+							return { compaction: { summary: "compacted", firstKeptEntryId, tokensBefore } };
+						});
+						pi.on("session_compact", async (event) => {
+							event.beforeRequest?.(({ remainingTokens }) => {
+								remainingAtAdmission = remainingTokens;
+							});
+							await session.steer(correction);
+						});
+					},
+				],
+			});
+			harnesses.push(h);
+			const prepared: string[] = [];
+			const agent = new Agent({
+				initialState: { model: h.getModel("catalog") },
+				getApiKey: () => "faux-key",
+				convertToLlm: h.session.agent.convertToLlm,
+				streamFn: h.session.agent.streamFunction,
+				prepareRequest: ({ context }) => {
+					const corrected = context.messages.some((message) => getMessageText(message) === correction);
+					const id = corrected ? "second" : "first";
+					const model = h.getModel(id);
+					assert(model);
+					prepared.push(id);
+					const messages = context.messages.map((message) =>
+						message.role === "user" && getMessageText(message) === correction
+							? { ...message, content: "host correction" }
+							: message,
+					);
+					if (corrected) {
+						messages.push({
+							role: "system",
+							content: "",
+							toolsAdded: [
+								{ name: "host_only", description: "A host-declared tool.", parameters: Type.Object({}) },
+							],
+							timestamp: 0,
+						});
+						remainingForPreparedInput =
+							model.contextWindow - estimateProjectedContextTokens({ messages }, undefined, model).tokens;
+					}
+					return {
+						model,
+						thinkingLevel: corrected ? "high" : "low",
+						context: { ...context, messages },
+					};
+				},
+			});
+			const session = new AgentSession({
+				agent,
+				sessionManager: SessionManager.inMemory(),
+				settingsManager: h.settingsManager,
+				modelRuntime: h.session.modelRuntime,
+				resourceLoader: h.session.resourceLoader,
+				cwd: h.tempDir,
+				baseToolsOverride: {},
+				initialActiveToolNames: [],
+				usesDefaultTools: false,
+			});
+			onTestFinished(() => session.dispose());
+			const dispatched: Array<{
+				model: string;
+				reasoning: string | undefined;
+				corrected: boolean;
+				tools: string[];
+			}> = [];
+			h.setResponses([
+				fauxAssistantMessage("seeded"),
+				(context, options, _state, model) => {
+					dispatched.push({
+						model: model.id,
+						reasoning: options?.reasoning,
+						corrected: context.messages.some((message) => getMessageText(message) === "host correction"),
+						tools: getCurrentTools(context.messages).map(({ name }) => name),
+					});
+					return fauxAssistantMessage("done");
+				},
+			]);
+			await session.prompt("seed");
+			await session.prompt("x".repeat(12_000));
+
+			const audit = session.sessionManager
+				.getEntries()
+				.find((entry) => entry.type === "custom" && entry.customType === "compaction-audit");
+			expect(audit?.type === "custom" ? audit.data : undefined).toEqual(
+				outcome === "cancelled" ? { outcome } : undefined,
+			);
+			expect(prepared).toEqual(outcome === "committed" ? ["first", "first", "second"] : ["first", "first"]);
+			expect(dispatched).toEqual([
+				outcome === "committed"
+					? { model: "second", reasoning: "high", corrected: true, tools: ["host_only"] }
+					: { model: "first", reasoning: "low", corrected: false, tools: [] },
+			]);
+			expect(remainingAtAdmission).toBe(remainingForPreparedInput);
+			expect(remainingAtAdmission !== undefined && remainingAtAdmission > 0).toBe(outcome === "committed");
+		},
+	);
+
 	// #1023
 	it.each([
 		{ scenario: "catalog prior", prior: "catalog", sameApi: false, window: 90_000, dispatches: [1], expected: 1 },

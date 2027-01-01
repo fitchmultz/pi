@@ -55,3 +55,5 @@
 - Compaction and meters account for edits and the selected API's tool layout, including inline changes. They reuse measurements only when the accounting model matches and the measured prefix still applies. Recorded usage and replay rules are unchanged.
 - With all-message steering, Durable includes eligible queued corrections and peer messages in the first request after a blocking summary.
 - Durable closes without charging a task restart when shutdown overlaps its reservation. Pending work stays available on reopen, even after repeated graceful shutdowns (PIF-490).
+- Durable includes queued all-mode corrections in the first request after a blocking summary even if an older queued write became stale. Writes that can still be placed retain their priority (PSA-330).
+- Durable and Roam no longer count unreplayed reasoning from empty length stops toward context pressure. Pending input and tool results stay available to continue, while billed usage stays recorded (PSA-330).

@@ -12,6 +12,7 @@ import {
 	fauxToolCall,
 	type Message,
 } from "@earendil-works/pi-ai";
+import { transformMessages } from "@earendil-works/pi-ai/utils/transform-messages";
 import {
 	AssistantEntry,
 	type Conversation,
@@ -117,9 +118,10 @@ describe("continue", () => {
 		await harness.close(context);
 	});
 
-	// #11043
-	it("answers the tool results of a round aborted midway", async () => {
+	// #11043, PSA-330
+	it.each([false, true])("answers an aborted tool round (with an empty length stop: %s)", async (length) => {
 		const setup = chatSetup();
+		setup.settings.compaction = { enabled: false };
 		const started = deferred();
 		addTool(
 			setup.registry,
@@ -133,20 +135,38 @@ describe("continue", () => {
 				},
 			}),
 		);
-		const seen: Message["role"][][] = [];
+		const seen: Message[][] = [];
 		setup.faux.setResponses([
 			fauxAssistantMessage([fauxToolCall("wait", {}, { id: "c1" })], { stopReason: "toolUse" }),
-			answering("after the abort", seen),
+			...(length
+				? [fauxAssistantMessage({ type: "thinking", thinking: "No answer" }, { stopReason: "length" })]
+				: []),
+			(request) => {
+				seen.push(transformMessages(request.messages, setup.faux.getModel()));
+				return fauxAssistantMessage("after the abort");
+			},
 		]);
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
-		const first = await root.submit({ type: "input", content: "go" }, context);
-		await started.promise;
-		await root.abort(context);
-		expect(await first.wait(context)).toMatchObject({ status: "unanswered", reason: "aborted" });
-		const settled = await (await root.submit({ type: "continue" }, context)).wait(context);
-		expect(await answerText(root, settled)).toBe("after the abort");
-		expect(seen.at(-1)?.at(-1)).toBe("toolResult");
-		await harness.close(context);
+		try {
+			const first = await root.submit({ type: "input", content: "go" }, context);
+			await started.promise;
+			await root.abort(context);
+			expect(await first.wait(context)).toMatchObject({ status: "unanswered", reason: "aborted" });
+			if (length) {
+				const stopped = await (await root.submit({ type: "continue" }, context)).wait(context);
+				expect(stopped.status).toBe("done");
+				expect((await root.context(context)).messages.at(-1)).toMatchObject({ stopReason: "length" });
+			}
+			const settled = await (await root.submit({ type: "continue" }, context)).wait(context);
+			expect(settled.status).toBe("done");
+			expect(await answerText(root, settled)).toBe("after the abort");
+			expect(seen.at(-1)?.slice(-2)).toMatchObject([
+				{ role: "assistant", content: [{ type: "toolCall", id: "c1" }] },
+				{ role: "toolResult", toolCallId: "c1", isError: true },
+			]);
+		} finally {
+			await harness.close(context);
+		}
 	});
 
 	// #11043

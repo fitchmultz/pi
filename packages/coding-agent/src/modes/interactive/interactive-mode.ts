@@ -425,6 +425,15 @@ type CompactionQueuedMessage = QueuedPrompt & {
 	mode: "steer" | "followUp";
 };
 
+type EditorSubmission = {
+	prompt: CompactionQueuedMessage;
+	kind: "pending" | "accepted" | "rejected" | "recovered";
+};
+
+function isCompactionQueuedMessage(value: unknown): value is CompactionQueuedMessage {
+	return isQueuedPrompt(value) && "mode" in value && (value.mode === "steer" || value.mode === "followUp");
+}
+
 type EscapeOverride = "compaction" | "retry" | "branchSummary";
 
 const MEDIA_MARKER = /\[(?:image|audio|video|document) #\d+\]/g;
@@ -975,6 +984,7 @@ export class InteractiveMode {
 	private isInitialized = false;
 	private onInputCallback?: (input: UserInput) => void;
 	private pendingUserInputs: UserInput[] = [];
+	private readonly editorSubmissions = new Set<EditorSubmission>();
 	private draftAttachments?: Map<string, MediaContent>;
 	private restoredInputPaused = false;
 	private heldTerminalInput: string[] = [];
@@ -2727,7 +2737,7 @@ export class InteractiveMode {
 			mode: "tui",
 			managedHost: this.options?.managedRestart?.host,
 			abortHandler: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
+				this.restoreQueuedMessagesToEditor({ abort: true, scope: "user" });
 			},
 			commandContextActions: {
 				waitForIdle: () => this.session.waitForIdle(),
@@ -2890,10 +2900,14 @@ export class InteractiveMode {
 			},
 			capture: () => {
 				const draft = this.editor.getExpandedText?.() ?? this.editor.getText();
+				const rejectedEditorPrompts = [...this.editorSubmissions].flatMap(({ prompt, kind }) =>
+					kind === "rejected" ? [prompt] : [],
+				);
 				return {
 					tuiMode: this.options.tuiMode,
 					pendingUserInputs: this.pendingUserInputs,
 					compactionQueuedMessages: this.compactionQueuedMessages,
+					...(rejectedEditorPrompts.length && { rejectedEditorPrompts }),
 					draft,
 					...(this.draftAttachments && {
 						draftAttachments: [...this.draftAttachments].filter(([marker]) =>
@@ -2906,9 +2920,11 @@ export class InteractiveMode {
 			},
 			restore: (data) => {
 				let draftAttachments: unknown = [];
+				let rejectedEditorPrompts: unknown = [];
 				if (data && typeof data === "object") {
 					if ("draftAttachments" in data) draftAttachments = data.draftAttachments;
 					else if ("draftImages" in data) draftAttachments = data.draftImages;
+					if ("rejectedEditorPrompts" in data) rejectedEditorPrompts = data.rejectedEditorPrompts;
 				}
 				if (
 					!data ||
@@ -2920,12 +2936,9 @@ export class InteractiveMode {
 					!data.pendingUserInputs.every((input) => typeof input === "string" || isQueuedPrompt(input)) ||
 					!("compactionQueuedMessages" in data) ||
 					!Array.isArray(data.compactionQueuedMessages) ||
-					!data.compactionQueuedMessages.every(
-						(message) =>
-							isQueuedPrompt(message) &&
-							"mode" in message &&
-							(message.mode === "steer" || message.mode === "followUp"),
-					) ||
+					!data.compactionQueuedMessages.every(isCompactionQueuedMessage) ||
+					!Array.isArray(rejectedEditorPrompts) ||
+					!rejectedEditorPrompts.every(isCompactionQueuedMessage) ||
 					!("draft" in data) ||
 					typeof data.draft !== "string" ||
 					!Array.isArray(draftAttachments) ||
@@ -2941,6 +2954,7 @@ export class InteractiveMode {
 				this.switchTuiMode(data.tuiMode);
 				this.pendingUserInputs = [...this.pendingUserInputs, ...data.pendingUserInputs];
 				this.compactionQueuedMessages = data.compactionQueuedMessages;
+				for (const prompt of rejectedEditorPrompts) this.editorSubmissions.add({ prompt, kind: "rejected" });
 				this.draftAttachments = draftAttachments.length ? new Map(draftAttachments) : undefined;
 				this.editor.setText(data.draft);
 				this.editor.atomicMarkers = [...(this.draftAttachments?.keys() ?? [])];
@@ -3076,6 +3090,7 @@ export class InteractiveMode {
 		this.pendingMessagesContainer.clear();
 		this.pendingBashComponents = [];
 		this.compactionQueuedMessages = [];
+		this.editorSubmissions.clear();
 		this.streamingComponent = undefined;
 		this.streamingMessage = undefined;
 		this.pendingMessageDiagnostics = undefined;
@@ -3141,7 +3156,7 @@ export class InteractiveMode {
 			isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
 			signal: this.session.agent.signal,
 			abort: () => {
-				this.restoreQueuedMessagesToEditor({ abort: true });
+				this.restoreQueuedMessagesToEditor({ abort: true, scope: "user" });
 			},
 			hasPendingMessages: () => this.session.hasPendingMessages,
 			shutdown: () => {
@@ -3968,7 +3983,7 @@ export class InteractiveMode {
 				override();
 				return;
 			}
-			if (this.session.isStreaming) {
+			if (this.session.isStreaming || [...this.editorSubmissions].some(({ kind }) => kind === "pending")) {
 				this.restoreQueuedMessagesToEditor({ abort: true });
 			} else if (this.session.isBashRunning) {
 				this.session.abortBash();
@@ -4013,7 +4028,8 @@ export class InteractiveMode {
 			"app.message.copy",
 			() => void this.handleCopyCommand({ flashConfirmation: true, preferSelection: true }),
 		);
-		this.defaultEditor.onAction("app.message.followUp", () => void this.handleFollowUp());
+		const followUp = this.asWorkingSessionActivity(() => this.handleFollowUp());
+		this.defaultEditor.onAction("app.message.followUp", () => void followUp());
 		this.defaultEditor.onAction("app.message.dequeue", () => this.handleDequeue());
 		this.defaultEditor.onAction("app.session.new", () => this.handleClearCommand());
 		this.defaultEditor.onAction("app.session.tree", () => this.showTreeSelector());
@@ -4337,40 +4353,9 @@ export class InteractiveMode {
 				}
 			}
 
-			const draftText = text;
-			const draftAttachments = this.draftAttachments;
-			const prompt = draftAttachments ? this.takeDraft(text, markers) : { text };
-			text = prompt.text;
-			// An active run polls steering as soon as auto-compaction finishes. Start input
-			// hooks now; waiting for compaction_end can miss that poll.
-			if (this.session.isCompacting && !this.session.isStreaming) {
-				this.editor.setText("");
-				if (this.isExtensionCommand(text)) {
-					this.editor.addToHistory?.(text);
-					try {
-						await this.session.prompt(text);
-					} catch (error) {
-						this.restoreDraftIfEmpty(draftText, draftAttachments, markers);
-						throw error;
-					}
-				} else {
-					this.queueCompactionMessage(prompt, "steer");
-				}
-				return;
-			}
-
-			// If streaming, use prompt() with steer behavior
-			// This handles extension commands (execute immediately), prompt template expansion, and queueing
-			if (this.session.isStreaming) {
-				this.editor.addToHistory?.(text);
-				this.editor.setText("");
-				const { images, attachments } = prompt;
-				await this.session.prompt(text, {
-					streamingBehavior: "steer",
-					...promptAttachments(attachments ?? images),
-				});
-				this.updatePendingMessagesDisplay();
-				this.ui.requestRender();
+			const prompt = this.takeDraft(text, markers);
+			if (this.session.isStreaming || this.session.isCompacting) {
+				await this.submitActiveEditorDraft({ ...prompt, mode: "steer" });
 				return;
 			}
 
@@ -4380,12 +4365,14 @@ export class InteractiveMode {
 
 			if (this.restoredInputPaused && this.compactionQueuedMessages.length) await this.flushCompactionQueue();
 			this.restoredInputPaused = false;
-			this.pendingUserInputs.push(prompt.attachments || prompt.images ? prompt : text);
+			this.pendingUserInputs.push(prompt.attachments || prompt.images ? prompt : prompt.text);
 			if (this.onInputCallback) this.onInputCallback(this.pendingUserInputs.shift()!);
-			this.editor.addToHistory?.(text);
+			this.editor.addToHistory?.(prompt.text);
 		});
 		this.defaultEditor.onSubmit = (text, markers) =>
-			submit(text, markers).catch((error: unknown) => this.showError(String(error)));
+			submit(text, markers).catch((error: unknown) =>
+				this.showError(error instanceof Error ? error.message : String(error)),
+			);
 	}
 
 	private subscribeToAgent(): void {
@@ -4734,6 +4721,13 @@ export class InteractiveMode {
 				break;
 
 			case "compaction_start": {
+				if (event.reason === "manual" && this.compactionQueuedMessages.length > 0) {
+					// An older editor buffer (including one from restore) stays ahead of later
+					// input. Only the session drains it during manual compaction.
+					const prompts = this.compactionQueuedMessages;
+					this.compactionQueuedMessages = [];
+					this.session.adoptManualCompactionPrompts(prompts);
+				}
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(true);
 				}
@@ -6118,45 +6112,19 @@ export class InteractiveMode {
 	}
 
 	private async handleFollowUp(): Promise<void> {
-		const draftText = this.editor.getExpandedText?.() ?? this.editor.getText();
-		const draft = draftText.trim();
+		const draft = (this.editor.getExpandedText?.() ?? this.editor.getText()).trim();
 		const idle = !this.session.isCompacting && !this.session.isStreaming;
 		if (!draft || (idle && !this.editor.onSubmit)) return;
 		const markers = this.editor.atomicMarkers;
-		const draftAttachments = this.draftAttachments;
-		try {
-			if (this.editor.resetForSubmit) this.editor.resetForSubmit();
-			else this.editor.setText("");
+		if (this.editor.resetForSubmit) this.editor.resetForSubmit();
+		else this.editor.setText("");
 
-			// When idle, let the normal submit path consume the draft, including its attachments.
-			if (idle) {
-				await this.editor.onSubmit?.(draft, markers);
-				return;
-			}
-			const prompt = this.takeDraft(draft, markers);
-			const { text, ...media } = prompt;
-
-			// Queue input during compaction (extension commands execute immediately)
-			if (this.session.isCompacting) {
-				if (this.isExtensionCommand(text)) {
-					this.editor.addToHistory?.(text);
-					await this.session.prompt(text);
-				} else {
-					this.queueCompactionMessage(prompt, "followUp");
-				}
-				return;
-			}
-
-			// Alt+Enter queues a follow-up message (waits until agent finishes)
-			// This handles extension commands (execute immediately), prompt template expansion, and queueing
-			this.editor.addToHistory?.(text);
-			await this.session.prompt(text, { streamingBehavior: "followUp", ...media });
-			this.updatePendingMessagesDisplay();
-			this.ui.requestRender();
-		} catch (error) {
-			this.restoreDraftIfEmpty(draftText, draftAttachments, markers);
-			this.showError(error instanceof Error ? error.message : String(error));
+		// When idle, let the normal submit path consume the draft, including its attachments.
+		if (idle) {
+			await this.editor.onSubmit?.(draft, markers);
+			return;
 		}
+		await this.submitActiveEditorDraft({ ...this.takeDraft(draft, markers), mode: "followUp" });
 	}
 
 	private handleDequeue(): void {
@@ -6399,17 +6367,6 @@ export class InteractiveMode {
 		return queues;
 	}
 
-	private restoreDraftIfEmpty(
-		text: string,
-		attachments: Map<string, MediaContent> | undefined,
-		markers: readonly string[] | undefined,
-	): void {
-		if (this.editor.getText()) return;
-		this.draftAttachments = attachments;
-		this.editor.setText(text);
-		this.editor.atomicMarkers = markers;
-	}
-
 	private takeDraft(text: string, markers = this.editor.atomicMarkers): QueuedPrompt {
 		const draft = readDraft(text, this.draftAttachments, markers);
 		if (this.draftAttachments) {
@@ -6444,12 +6401,25 @@ export class InteractiveMode {
 			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
 			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit queued prompts`);
 			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
+		} else if (submitted.length > 0) {
+			const interrupt = this.getAppKeyDisplay("app.interrupt");
+			if (interrupt) {
+				const hintText = theme.fg("dim", `↳ ${interrupt}: stop; recover if unused`);
+				this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
+			}
 		}
 	}
 
 	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; scope?: "all" | "user" }): number {
 		if (options?.abort) this.options?.managedRestart?.interrupt();
 		const { steering, followUp } = this.clearAllQueues(options?.scope);
+		for (const submission of this.editorSubmissions) {
+			if (!options?.abort && submission.kind !== "rejected") continue;
+			const { prompt } = submission;
+			(prompt.mode === "steer" ? steering : followUp).push(prompt);
+			submission.kind = "recovered";
+			this.editorSubmissions.delete(submission);
+		}
 		const allQueued = [...steering, ...followUp];
 		if (allQueued.length) this.prependPromptsToEditor(allQueued);
 		this.updatePendingMessagesDisplay();
@@ -6488,11 +6458,67 @@ export class InteractiveMode {
 		}
 	}
 
-	private queueCompactionMessage(prompt: QueuedPrompt, mode: "steer" | "followUp"): void {
-		this.compactionQueuedMessages.push({ ...prompt, mode });
-		this.editor.addToHistory?.(prompt.text);
-		this.updatePendingMessagesDisplay();
-		this.showStatus("Queued message for after compaction");
+	private async submitActiveEditorDraft(prompt: CompactionQueuedMessage): Promise<void> {
+		const { text, images, attachments, mode } = prompt;
+		const session = this.session;
+		const editor = this.editor;
+		const command = this.isExtensionCommand(text);
+		editor.addToHistory?.(text);
+		editor.setText("");
+
+		// Streaming and manual compaction already have a native queue. Local buffering is
+		// needed only for compaction without an active run, such as a branch summary.
+		if (session.isCompacting && !session.isStreaming && !session.isManuallyCompacting && !command) {
+			this.compactionQueuedMessages.push(prompt);
+			this.updatePendingMessagesDisplay();
+			this.showStatus("Queued message for after compaction");
+			return;
+		}
+
+		const submission: EditorSubmission = { prompt, kind: "pending" };
+		// A command can act before its handler returns. Escape must never offer to replay it.
+		if (!command) this.editorSubmissions.add(submission);
+		const reject = (error: unknown) => {
+			const { kind } = submission;
+			if (kind === "recovered" || kind === "rejected") return;
+			submission.kind = "rejected";
+			if (this.session !== session) {
+				this.editorSubmissions.delete(submission);
+				return;
+			}
+			let detail = error instanceof Error ? error.message : String(error);
+			if (kind === "pending") {
+				if (this.editor === editor && !editor.getText()) {
+					this.editorSubmissions.delete(submission);
+					this.prependPromptsToEditor([prompt]);
+				} else {
+					this.editorSubmissions.add(submission);
+					const dequeue = this.getAppKeyDisplay("app.message.dequeue");
+					if (dequeue) detail += ` Press ${dequeue} to recover the unsent prompt.`;
+				}
+			}
+			this.showError(detail);
+		};
+
+		try {
+			await session.prompt(text, {
+				streamingBehavior: mode,
+				...promptAttachments(attachments ?? images),
+				preflightResult: (result) => {
+					if (submission.kind !== "pending") return;
+					submission.kind = "accepted";
+					this.editorSubmissions.delete(submission);
+					if (result === "queued" && session.isManuallyCompacting && this.session === session) {
+						this.showStatus("Queued message for after compaction");
+					}
+				},
+				preflightRejected: reject,
+			});
+			this.updatePendingMessagesDisplay();
+			this.ui.requestRender();
+		} catch (error) {
+			reject(error);
+		}
 	}
 
 	private isExtensionCommand(text: string): boolean {

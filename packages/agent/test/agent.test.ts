@@ -782,6 +782,9 @@ describe("Agent", () => {
 		unsubscribe();
 		expect(agent.getQueuedMessages().steering).toEqual([late]);
 		expect(agent.state.messages).not.toContain(late);
+		expect(agent.state.messages).toContainEqual(
+			expect.objectContaining({ role: "user", content: [{ type: "text", text: "start" }] }),
+		);
 
 		await agent.continue("queued");
 		expect(agent.getQueuedMessages().steering).toEqual([]);
@@ -917,6 +920,7 @@ describe("Agent", () => {
 		async ({ mode, abort, expected }) => {
 			const requests: string[][] = [];
 			const record = createRecordingStreamFn(requests);
+			const owner = createUserMessage("owner");
 			const startup = createUserMessage("startup");
 			const agent = new Agent({
 				steeringMode: mode,
@@ -926,7 +930,7 @@ describe("Agent", () => {
 						? createErrorStream({ ...createTextAssistantMessage("aborted"), stopReason: "aborted" }, "aborted")
 						: record(model, context, options),
 			});
-			agent.steer(createUserMessage("owner"));
+			agent.steer(owner);
 			agent.subscribe((event) => {
 				if (event.type !== "agent_start") return;
 				agent.steer(startup);
@@ -936,7 +940,8 @@ describe("Agent", () => {
 			await agent.continue("queued");
 
 			expect(requests).toEqual(expected);
-			expect(agent.getQueuedMessages().steering).toEqual(abort ? [startup] : []);
+			expect(agent.getQueuedMessages().steering).toEqual(abort ? [owner, startup] : []);
+			expect(agent.state.messages.includes(owner)).toBe(!abort);
 		},
 	);
 

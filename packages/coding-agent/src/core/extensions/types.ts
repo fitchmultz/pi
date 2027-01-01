@@ -990,10 +990,23 @@ export interface SessionCompactEvent {
 	fromExtension: boolean;
 	/** Unjournaled input selected for the next request, when already preparing it. Read during the handler. */
 	readonly pendingMessages?: readonly AgentMessage[];
+	/**
+	 * During a foreground threshold cut, register synchronously for the next request in the same run.
+	 * The callback runs once at admission, or is discarded if the run makes no further request.
+	 */
+	beforeRequest?: (handler: (request: CompactedRequestAdmission) => void) => void;
 	/** What triggered the compaction: manual /compact, the context threshold, or context overflow recovery */
 	reason: "manual" | "threshold" | "overflow";
 	/** True when the aborted turn is retried after this compaction (overflow recovery) */
 	willRetry: boolean;
+}
+
+/** Input and budget at the next request after automatic threshold compaction. */
+export interface CompactedRequestAdmission {
+	/** Eligible steering not yet in the journal, in queue order. */
+	readonly pendingMessages: readonly AgentMessage[];
+	/** Model-aware estimated context available after pending input and the compaction reserve, if known. */
+	readonly remainingTokens: number | undefined;
 }
 
 /** Fired after context compaction fails or is aborted */

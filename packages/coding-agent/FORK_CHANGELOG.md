@@ -14,6 +14,8 @@
 
 ### Added
 
+- Export `isSkippedAssistantTurn` from the SDK so transcript consumers can share Pi's provider replay rules.
+- Managed workers report their running Pi build and loaded Git package revisions immediately after restart, before the next prompt.
 - Extension `agent_start` and `session_compact` events can preview unjournaled input selected for the next request through `event.pendingMessages`.
 - [Native run lifecycle observations](docs/extensions.md#native-run-lifecycle-fitch-pi) report foreground run boundaries, retry waits and outcomes, and automatic compaction on `pi.events` without writing to the session journal.
 - [`SessionShutdownEvent.processExiting`](docs/extensions.md#session_shutdown) tells extensions when interactive shutdown will terminate the process, including after terminal loss.
@@ -157,8 +159,13 @@
 
 ### Fixed
 
-- Preserve late steering when SDK middleware wraps request preparation, and reroute virtual models when user steering joins during request-preflight compaction.
-- In `"all"` mode, steering queued during auto-compaction reaches the first request after compaction, including compaction for a routed model or pending attachments. When earlier steering starts a post-run continuation, steering queued at startup can join that request too. `"one-at-a-time"` retains its delivery order.
+- Interrupted and empty truncated replies no longer inflate context estimates or displace recent tool calls and results. Automatic recovery after an empty truncated reply keeps the current request and its attachments.
+- In `"all"` mode, corrections accepted during automatic compaction and turn preparation reach the first eligible request in queue order. Extensions can add ready reports after those corrections. `"one-at-a-time"` keeps a single slot even when a queued follow-up starts the run.
+- Automatic compaction uses the routed model's reserve and retention settings. Pi rechecks the route after applying user corrections and budgets the request prepared by SDK middleware.
+- Stop returns unstarted input to its queue. Escape restores it to the editor with attachments, while Alt+Up still edits only input not yet selected.
+- Prompts and turn-triggering reports submitted during manual compaction run after the summary in queue order. Stopped input survives a working-session restore without restarting the run.
+- Enter and Alt+Enter preserve unsent drafts and attachments if preparation fails. Use Alt+Up to recover an older draft when you have already started another.
+- RPC returns one failure response for input cancelled before acceptance, including prompts deferred while the previous run settles.
 - Extensions can type-check against current Node path definitions without importing browser-only image or Google SDK types.
 - Added POSIX parent-directory `fsync` to `atomicWriteFileSync` and `background_command` job persistence so renamed state files survive crashes cleanly.
 - Managed restart reconciles saved extension flags with the current definitions and launch overrides, preserves the current session if a handoff is canceled, and rolls back once if the replacement fails to start.
