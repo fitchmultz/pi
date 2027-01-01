@@ -1,12 +1,12 @@
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import lockfile from "proper-lockfile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FileAuthStorageBackend } from "../src/core/auth-storage.ts";
 import { exportFromFile, exportSessionToHtml } from "../src/core/export-html/index.ts";
 import { CURRENT_SESSION_VERSION, SessionManager } from "../src/core/session-manager.ts";
 import { FileSettingsStorage, SettingsManager } from "../src/core/settings-manager.ts";
+import { holdSettingsLock } from "./settings-lock-support.ts";
 
 vi.mock("fs", async (importOriginal) => {
 	const original = await importOriginal<typeof fs>();
@@ -111,20 +111,29 @@ describe("file save safety", () => {
 		});
 	});
 
-	it("keeps old settings on a failed write", () => {
+	it.each(["direct", "symlink"] as const)("keeps old settings on a failed write (%s)", (kind) => {
 		const path = join(dir, "settings.json");
-		fs.writeFileSync(path, '{"theme":"dark"}');
+		const destinationDir = kind === "symlink" ? join(dir, "target") : dir;
+		const destination = join(destinationDir, "settings.json");
+		if (kind === "symlink") {
+			fs.mkdirSync(destinationDir);
+			fs.symlinkSync(destination, path);
+		}
+		fs.writeFileSync(destination, '{"theme":"dark"}');
 		failNextWrite();
 		expect(() => new FileSettingsStorage(dir, dir).withLock("global", () => '{"theme":"light"}')).toThrow(
 			"simulated disk full",
 		);
-		expect(fs.readFileSync(path, "utf8")).toBe('{"theme":"dark"}');
-		expect(fs.readdirSync(dir)).toEqual(["settings.json"]);
+		expect(vi.mocked(fs.writeFileSync)).toHaveBeenLastCalledWith(expect.any(Number), '{"theme":"light"}', "utf8");
+		expect(fs.readFileSync(destination, "utf8")).toBe('{"theme":"dark"}');
+		expect(fs.readdirSync(destinationDir)).toEqual(["settings.json"]);
+		expect(fs.lstatSync(path).isSymbolicLink()).toBe(kind === "symlink");
+		expect(fs.readdirSync(dir).sort()).toEqual(kind === "symlink" ? ["settings.json", "target"] : ["settings.json"]);
 	});
 
 	it("locks missing settings before invoking a mutation", () => {
 		const path = join(dir, "settings.json");
-		const release = lockfile.lockSync(path, { realpath: false });
+		const release = holdSettingsLock(path);
 		let mutated = false;
 		try {
 			expect(() =>

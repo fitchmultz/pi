@@ -479,8 +479,13 @@ export class TerminalHost {
 	 * the stored result, or waits for the first while it runs (a worker's restart reruns its tool calls while the server
 	 * goes on); one begun by an earlier host whose effect never finished (a restart of the server or a reload of this
 	 * plugin cut it off) is refused. `effect` runs under the host's own context: its caller giving up doesn't cut it.
+	 * Once it calls `started`, an error keeps the fence: a terminal opened or input dispatched may have taken effect.
 	 */
-	once(session: SessionId, key: string, effect: (ctx: Ctx) => Promise<CallResult>): Promise<CallResult> {
+	once(
+		session: SessionId,
+		key: string,
+		effect: (ctx: Ctx, started: () => void) => Promise<CallResult>,
+	): Promise<CallResult> {
 		let calls = this.#calls.get(session);
 		if (calls === undefined) {
 			calls = new Map();
@@ -493,12 +498,16 @@ export class TerminalHost {
 			const begun = await this.#store.beginCall({ session, key }, ctx);
 			if (begun.kind === "done") return begun.result;
 			if (begun.kind === "begun") throw interrupted();
+			let started = false;
 			try {
-				const result = await effect(ctx);
+				const result = await effect(ctx, () => {
+					started = true;
+				});
+				started = true;
 				await this.#store.endCall({ session, key, result }, ctx);
 				return result;
 			} catch (error) {
-				await this.#store.dropCall({ session, key }, ctx);
+				if (!started) await this.#store.dropCall({ session, key }, ctx);
 				throw error;
 			}
 		})();
@@ -1227,11 +1236,11 @@ export function unreachable(machine: MachineId, error: unknown) {
 	});
 }
 
-/** The refusal of a keyed call an earlier host began and never finished: its effect is unknown. */
+/** The refusal of a keyed call whose effect can't be confirmed. */
 function interrupted() {
 	return invalid(
 		"args",
-		"terminals: a restart of the server or of the terminals plugin cut this call off; list or read to see its effect",
+		"terminals: this call's effect couldn't be confirmed; list or read the terminal before sending anything again",
 		{ message: messages.message("interrupted") },
 	);
 }

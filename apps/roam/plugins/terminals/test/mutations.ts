@@ -3,7 +3,9 @@
 // driving the size), attaches with Read but opens, closes, renames, sizes and colours only with Use, a resize of an
 // ended drive sizes nothing, an ended program's screen keeps its size, a close or open cut while it waited does
 // nothing, the mouse merely moving takes no size, and an attached socket ends when every access goes and is attached
-// again when the access changes or can't be followed, taking no key and no drive once it began to close; the pane's
+// again when the access changes or can't be followed, taking no key and no drive once it began to close; an
+// unconfirmed agent send isn't repeated, an interrupted viewer cannot send more of its queue, and a legacy paste
+// burst that won't drain interrupts the socket; the pane's
 // view starts over at a change of access, and a watcher pans over a screen larger than the pane. Its server cases need
 // the pi-env daemon (`npm --prefix packages/env run build:daemon`), its pane cases `PI_ROAM_BROWSER_TESTS=1` and
 // `CHROMIUM_BIN`. Run by hand, not by `npm test`:
@@ -22,12 +24,12 @@ const ATTACH = [`${T}/test/attach.test.ts`];
 /** The mutations, one per rule. */
 const MUTATIONS: readonly Mutation[] = [
 	{
-		rule: "a watcher's keys never reach the program",
+		rule: "a watcher's keys don't take the drive",
 		file: `${T}/viewer.ts`,
 		find: 'if (this.#access !== "use") return;',
 		replace: "",
 		tests: VIEWER,
-		fails: "a watcher's keys reached the program",
+		fails: "a watcher's input took the drive",
 	},
 	{
 		rule: "a watcher never drives the terminal's size",
@@ -158,18 +160,58 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "a move of Ben's mouse took the size",
 	},
 	{
-		rule: "a closing socket takes no key",
+		rule: "new input from a closing socket doesn't take the drive",
 		file: `${T}/viewer.ts`,
 		find: `		if (!this.#open()) return;
 		if (binary) {`,
 		replace: "		if (binary) {",
 		tests: VIEWER,
-		fails: "a key on a closing socket reached the program",
+		fails: "a closing socket drove",
+	},
+	{
+		rule: "queued input is not sent once a socket starts closing",
+		file: `${T}/running.ts`,
+		find: 'if (!viewer.uses) throw new Error("Terminal viewer closed");',
+		replace: "",
+		tests: VIEWER,
+		fails: "a closing viewer's queued input reached the program",
+	},
+	{
+		rule: "an unconfirmed agent send isn't repeated",
+		file: `${T}/host.ts`,
+		find: "if (!started) await this.#store.dropCall({ session, key }, ctx);",
+		replace: "await this.#store.dropCall({ session, key }, ctx);",
+		tests: [`${T}/test/tools-object.test.ts`],
+		fails: "an unconfirmed input must not be retried",
+	},
+	{
+		rule: "a failed viewer write stops queued input before the next write",
+		file: `${T}/running.ts`,
+		find: "if (this.#writing === input) input.hooks?.interrupted?.();",
+		replace: "",
+		tests: [`${T}/test/tools-object.test.ts`],
+		fails: "queued input escaped from an interrupted viewer",
+	},
+	{
+		rule: "a detached viewer with an unconfirmed write can't pass queued input to the next attachment",
+		file: `${T}/running.ts`,
+		find: "this.#writing?.hooks?.interrupted?.();",
+		replace: "",
+		tests: VIEWER,
+		fails: "the next attachment took part of the interrupted input",
+	},
+	{
+		rule: "legacy input interrupts on a second waiting large paste",
+		file: `${T}/viewer.ts`,
+		find: "if (this.#legacyPaste) return undefined;",
+		replace: "",
+		tests: [`${T}/test/tools-object.test.ts`],
+		fails: "unchecked input was accepted during an outage",
 	},
 	{
 		rule: "a closing socket is never handed the drive",
 		file: `${T}/viewer.ts`,
-		find: 'return this.#access === "use" && this.#open();',
+		find: 'return this.#access === "use" && this.#open() && !this.#inputLife.signal.aborted;',
 		replace: 'return this.#access === "use";',
 		tests: VIEWER,
 		fails: "a closing socket took a drive",

@@ -59,27 +59,35 @@ function followLink(path: string, files: Set<string>): void {
 }
 
 interface DirectoryWatch {
-	root: string;
-	sources: Array<SourceFiles | undefined>;
 	target: string;
-	alias: string;
+	projections: Map<string, Set<SourceFiles | undefined>>;
 	unresolved: Set<string>;
 }
 
-function ignored({ sources, alias, target, unresolved }: DirectoryWatch, name: string): boolean {
+function ignoresProjection(source: SourceFiles | undefined, alias: string, name: string): boolean {
+	for (let part = name; part !== dirname(part); part = dirname(part)) {
+		if (ignorePackageDirectory(source, join(alias, part))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function ignored({ projections, target, unresolved }: DirectoryWatch, name: string): boolean {
 	// Node's recursive walker follows file links and can throw ENOTDIR for the whole tree.
 	// Leave unresolved links and their targets to the filtered parent watches instead.
 	if (unresolved.has(join(target, name))) {
 		return true;
 	}
 	// Apply exclusions relative to the logical import path. An alias can itself point into node_modules.
-	for (let part = name; part !== dirname(part); part = dirname(part)) {
-		const logicalPath = join(alias, part);
-		if (sources.every((files) => ignorePackageDirectory(files, logicalPath))) {
-			return true;
+	for (const [alias, sources] of projections) {
+		for (const source of sources) {
+			if (!ignoresProjection(source, alias, name)) {
+				return false;
+			}
 		}
 	}
-	return false;
+	return true;
 }
 
 function denied(error: unknown): boolean {
@@ -132,14 +140,20 @@ function planWatches(sources: WatchedSource[], runtimeFiles: string[]): WatchPla
 	const directories = new Map<string, DirectoryWatch>();
 	const roots = new Set<string>();
 	const linkOrigins = new Map<string, string>();
-	const addDirectory = (root: string, alias: string, target: string, source: SourceFiles | undefined) => {
-		const key = `${root}\0${alias}\0${target}`;
-		const watch = directories.get(key) ?? { root, sources: [], target, alias, unresolved: new Set<string>() };
-		watch.sources.push(source);
+	const addDirectory = (alias: string, target: string, source: SourceFiles | undefined) => {
+		// One native recursive watch for a physical directory, whichever aliases reach it.
+		const watch: DirectoryWatch = directories.get(target) ?? {
+			target,
+			projections: new Map(),
+			unresolved: new Set(),
+		};
+		const projected = watch.projections.get(alias) ?? new Set<SourceFiles | undefined>();
+		projected.add(source);
+		watch.projections.set(alias, projected);
 		for (const unresolved of source?.links?.unresolved ?? []) {
 			watch.unresolved.add(unresolved);
 		}
-		directories.set(key, watch);
+		directories.set(target, watch);
 	};
 	for (const { kind, path, files: sourceFiles } of sources) {
 		files.add(path);
@@ -159,7 +173,7 @@ function planWatches(sources: WatchedSource[], runtimeFiles: string[]): WatchPla
 		}
 		roots.add(target);
 		for (const [alias, directory] of [["", target] as const, ...(packageLinks?.directories ?? [])]) {
-			addDirectory(path, alias, directory, sourceFiles);
+			addDirectory(alias, directory, sourceFiles);
 		}
 	}
 	const { parents, required } = watchPaths(files, [...directories.values()], roots, linkOrigins);
@@ -167,9 +181,8 @@ function planWatches(sources: WatchedSource[], runtimeFiles: string[]): WatchPla
 	for (const [path, names] of parents) {
 		targets.set(path, { kind: "parent", path, names, required: required.has(path), identity: watchIdentity(path) });
 	}
-	for (const [key, directory] of directories) {
-		const path = directory.target;
-		targets.set(key, {
+	for (const [path, directory] of directories) {
+		targets.set(`\0${path}`, {
 			kind: "directory",
 			path,
 			directory,
@@ -261,15 +274,24 @@ function relevant(directory: DirectoryWatch, files: Set<string>, event: string, 
 		return true;
 	}
 	// The native ignore option reduces event traffic where supported; eligibility is the same everywhere.
-	if (ignored(directory, name)) {
+	const path = join(directory.target, name);
+	if (directory.unresolved.has(path)) {
 		return false;
 	}
-	const path = join(directory.target, name);
-	const logicalPath = join(directory.alias, name);
-	if (files.has(path) || directory.sources.some((source) => isPackageCodeInput(source, logicalPath))) {
-		return true;
+	let eligible = false;
+	for (const [alias, sources] of directory.projections) {
+		const logicalPath = join(alias, name);
+		for (const source of sources) {
+			if (ignoresProjection(source, alias, name)) {
+				continue;
+			}
+			if (files.has(path) || isPackageCodeInput(source, logicalPath)) {
+				return true;
+			}
+			eligible = true;
+		}
 	}
-	if (event !== "rename") {
+	if (!eligible || event !== "rename") {
 		return false;
 	}
 	// A new directory or link can bring code into the tree without any individual file events.

@@ -11,6 +11,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { ArminComponent } from "../src/modes/interactive/components/armin.ts";
 import { CustomMessageComponent } from "../src/modes/interactive/components/custom-message.ts";
@@ -19,6 +20,7 @@ import { LoginDialogComponent } from "../src/modes/interactive/components/login-
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
+import { holdSettingsLock } from "./settings-lock-support.ts";
 import { createHarness, getMessageText, type HarnessOptions } from "./suite/harness.ts";
 import { createTestInteractiveView, getInteractiveModeRenderer } from "./suite/ui-harness.ts";
 
@@ -452,5 +454,33 @@ describe("interactive lifecycle", () => {
 		selector.handleInput("\r");
 		await expect(result).resolves.toBe(id);
 		expect(editorContainer.children[0]).toBe(dialog);
+	});
+
+	// PIF-492
+	it("returns to the previous selector on Escape while first-use ChatGPT sign-in waits for settings", async () => {
+		const { mode, view, harness } = await setup();
+		const fileSettings = SettingsManager.create(harness.tempDir, harness.tempDir);
+		const getDeviceId = vi
+			.spyOn(harness.settingsManager, "getOrCreateDeviceIdAsync")
+			.mockImplementation((signal) => fileSettings.getOrCreateDeviceIdAsync(signal));
+		const showError = vi.spyOn(mode, "showError");
+		const onBack = vi.fn<() => void>();
+		const release = holdSettingsLock(join(harness.tempDir, "settings.json"));
+		const showLoginDialog = "showLoginDialog";
+		const login = mode[showLoginDialog]("openai", "OpenAI", onBack);
+		const dialog = view.editorContainer.children[0];
+		try {
+			expect(dialog).toBeInstanceOf(LoginDialogComponent);
+			await vi.waitFor(() => expect(getDeviceId).toHaveBeenCalledOnce());
+		} finally {
+			if (dialog instanceof LoginDialogComponent) {
+				dialog.handleInput("\x1b");
+			}
+			await login.finally(release);
+		}
+		expect(onBack).toHaveBeenCalledOnce();
+		expect(showError).not.toHaveBeenCalled();
+		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
+		expect(await fileSettings.flushWrites()).toEqual([]);
 	});
 });

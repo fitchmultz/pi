@@ -20,12 +20,12 @@ import {
 import { stripBom } from "../utils/text.ts";
 import { createEventBus, type EventBus, stageEventBus } from "./event-bus.ts";
 import {
-	clearExtensionCache,
 	createExtensionRuntime,
 	type ExtensionCache,
 	loadExtensionFromFactory,
 	loadExtensionsCached,
 	selectExtensionCache,
+	stageExtensionCache,
 } from "./extensions/loader.ts";
 import type {
 	Extension,
@@ -852,9 +852,9 @@ export class DefaultResourceLoader implements ResourceLoader {
 				settingsManager: (separate ?? session).settings,
 				eventBus: events.bus,
 			});
-			draft.loaded = base.loaded;
 			target = draft;
-			await reload.call(draft);
+			const imports = stageExtensionCache(draft.cwd, draft.options.trackLoadedSources !== false);
+			await draft.reloadResources(undefined, imports.cache);
 			return {
 				discard,
 				publish() {
@@ -867,6 +867,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 						eventBus: base.eventBus,
 					});
 					events.commit();
+					imports.publish();
 				},
 			};
 		} catch (error) {
@@ -876,6 +877,14 @@ export class DefaultResourceLoader implements ResourceLoader {
 	}
 
 	async reload(options?: ResourceLoaderReloadOptions): Promise<void> {
+		const imports = this.loaded
+			? stageExtensionCache(this.cwd, this.options.trackLoadedSources !== false)
+			: undefined;
+		await this.reloadResources(options, imports?.cache);
+		imports?.publish();
+	}
+
+	private async reloadResources(options?: ResourceLoaderReloadOptions, cache?: ExtensionCache): Promise<void> {
 		resetTimings("extensions");
 
 		const saved = options?.workingSession ?? options?.workingSessionPolicy;
@@ -902,17 +911,12 @@ export class DefaultResourceLoader implements ResourceLoader {
 				this.appendSystemPromptSource = launch.appendSystemPrompt;
 			}
 		}
-		if (this.loaded) {
-			clearExtensionCache();
-		}
-
 		const paths = new ResourcePathCache();
 		let preTrustExtensions: LoadExtensionsResult | undefined;
-		let cache: ExtensionCache | undefined;
 		if (options?.resolveProjectTrust && !saved) {
 			// The trust callback can start another session. The final pass must still share
 			// the package snapshots and module generation of the code already preloaded.
-			cache = selectExtensionCache(this.cwd, this.options.trackLoadedSources !== false);
+			cache ??= selectExtensionCache(this.cwd, this.options.trackLoadedSources !== false);
 			preTrustExtensions = await this.loadProjectTrustExtensions(paths, cache);
 			const projectTrusted = await options.resolveProjectTrust({ extensionsResult: preTrustExtensions });
 			this.settingsManager.setProjectTrusted(projectTrusted);

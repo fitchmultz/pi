@@ -263,6 +263,8 @@ export interface LoginOptions {
 	 * the ID on first use and must return the same ID on every later call.
 	 */
 	getDeviceId?: () => string;
+	/** Like `getDeviceId`, but allows first-use persistence to wait without blocking the caller. */
+	getDeviceIdAsync?: (signal: AbortSignal) => Promise<string>;
 	/**
 	 * Name this app introduces itself with during login, e.g. OpenAI's agent name hint and
 	 * Codex originator. Defaults to pi's own name.

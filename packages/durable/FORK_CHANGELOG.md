@@ -57,3 +57,5 @@
 - Durable closes without charging a task restart when shutdown overlaps its reservation. Pending work stays available on reopen, even after repeated graceful shutdowns (PIF-490).
 - Durable includes queued all-mode corrections in the first request after a blocking summary even if an older queued write became stale. Writes that can still be placed retain their priority (PSA-330).
 - Durable and Roam no longer count unreplayed reasoning from empty length stops toward context pressure. Pending input and tool results stay available to continue, while billed usage stays recorded (PSA-330).
+- Composite reads queued before `close()`, including `context()`, `usage()`, and agent resolution, now finish before storage closes even when waiting behind an earlier commit, while reads already past their initial step only finish the lookup in flight.
+- Closing during pending task commits or scheduler checks now rejects `waitForTask()` instead of hanging, prevents late task fault reports, and skips interrupted reservation and reconciliation writes so pending work can resume on reopen while in-progress task commits still settle.

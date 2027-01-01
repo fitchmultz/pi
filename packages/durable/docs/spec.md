@@ -1182,6 +1182,11 @@ watches reject, except two that need no later commit: `Submission.wait()` of an
 already settled submission resolves, and an acquisition of an absent document
 resolves `undefined`. An `inspect()` among them reports `scheduling: "closing"`.
 
+A composite read remains queued until its initial result is delivered off the
+line, including if delivery waits for an earlier commit. Close lets such a read
+finish before closing Storage. A read that has already continued off the line
+can finish a page or lookup in flight, but cannot start a new one after the seal.
+
 ## 3. Documents
 
 ### 3.1 Definitions

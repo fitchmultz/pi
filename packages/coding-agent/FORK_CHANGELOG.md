@@ -157,6 +157,7 @@
 - Typing in long chats is more responsive and uses less memory after a large paste. Streamed code blocks no longer pause the interface while the language name is still arriving.
 - With `toolExposure` configured, Pi checks for unreachable tools once per batch instead of rescanning the full tool list after each registration. This speeds up connections to MCP servers with many tools.
 - Rebinding a session or checking `getBackgroundWork()` now skips reading job and state files for `background_command` jobs already recorded with a definitive terminal status in the session journal. Provisional `unknown` jobs are still rechecked, and 14-day log retention pruning still verifies completion timestamps before removing expired logs.
+- Bundled provider model catalogs are stored compressed and expanded lazily per provider on first use, keeping installs smaller without needing separate catalog files on disk.
 
 ### Fixed
 
@@ -408,6 +409,10 @@
 - On Apple Silicon with Node.js, the CLI Git branch footer watches only `HEAD` (and `reftable/tables.list` when present, including linked worktrees) instead of whole `.git` directories; Bun, other platforms, and WSL `/mnt` mounts keep their existing watch and polling behavior.
 - Concurrent processes writing settings now retry lock contention asynchronously without blocking the event loop, and `SettingsManager.getOrCreateDeviceId()` coordinates through the settings lock so processes starting without an ID persist and share one value. Session replacement and disposal, `pi config` exit, and package installs or removals now flush pending settings writes before finishing.
 - `AgentSession.getStaleSources()`, session runtime records, and managed restart watches now track the extension code each session actually loaded instead of a single process-wide baseline. Opening or reloading another session in the same process no longer changes stale-source detection or runtime records for existing sessions.
+- Concurrent global and project settings edits now merge and save independently per scope, and failed saves are reported on session switches, `/reload`, `pi config`, and quit without keeping Pi open.
+- Cancelling sign-in while a first-use device ID is being saved now stops waiting and closes cleanly instead of reporting a login error.
+- Cancelled or failed extension reloads no longer change the published extension factory selection used by later sessions.
+- Symlinked extension aliases and later project-trust additions now keep accurate per-session stale-source baselines and deduplicated restart watches.
 
 ### Removed
 

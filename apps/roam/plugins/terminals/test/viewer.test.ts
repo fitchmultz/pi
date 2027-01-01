@@ -20,7 +20,7 @@ import type { TerminalId } from "../contract.ts";
 import { Ghostty } from "../ghostty.ts";
 import type { TerminalAccess } from "../own.ts";
 import { RunningTerminal } from "../running.ts";
-import { CLOSE_ACCESS, CLOSE_ENDED, OUTPUT_WINDOW } from "../socket-protocol.ts";
+import { CLOSE_ACCESS, CLOSE_ENDED, CLOSE_RESTART, OUTPUT_WINDOW } from "../socket-protocol.ts";
 import type { StoredTerminal } from "../store.ts";
 import { terminalPalette } from "../terminal-palette.ts";
 import { Viewer } from "../viewer.ts";
@@ -209,6 +209,42 @@ describe("a viewer", () => {
 		assert.deepEqual(socket.texts.at(-1), { type: "inputAck" });
 	});
 
+	it("interrupts only the viewer with an unconfirmed write before the next attachment takes input", () => {
+		const drained = Promise.withResolvers<void>();
+		const { machine, running, socket } = attached("use", drained.promise);
+		const other = viewerOf(running, "use");
+		socket.emit("message", Buffer.from("first"), true);
+		socket.emit("message", Buffer.from("discard"), true);
+		other.emit("message", Buffer.from("keep"), true);
+		assert.deepEqual(machine.written, ["first"]);
+
+		const next = remote();
+		running.detached();
+		running.attached(next.terminal, { kind: "continued", from: 0, liveFrom: 0, cols: 80, rows: 24 });
+		drained.resolve();
+		assert.deepEqual(next.written, ["keep"], "the next attachment took part of the interrupted input");
+		assert.equal(socket.closed, CLOSE_RESTART);
+	});
+
+	it("does not hand a closing viewer's queued input to an attached machine", async () => {
+		const drained = Promise.withResolvers<void>();
+		const { machine, running, socket } = attached("use", drained.promise);
+		const leaving = viewerOf(running, "use", new ClosingSocket());
+		socket.page({ type: "inputAck" });
+		leaving.page({ type: "inputAck" });
+		socket.emit("message", Buffer.from("keep"), true);
+		leaving.emit("message", Buffer.from("discard"), true);
+		leaving.close(CLOSE_ACCESS);
+		try {
+			drained.resolve();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			assert.deepEqual(machine.written, ["keep"], "a closing viewer's queued input reached the program");
+			assert.deepEqual(socket.texts.at(-1), { type: "inputAck" });
+		} finally {
+			leaving.deliverClose();
+		}
+	});
+
 	it("sizes the terminal on a resize; every viewer hears the size", () => {
 		const { running, machine, socket } = attached();
 		const other = viewerOf(running, "read");
@@ -279,6 +315,7 @@ describe("a watching viewer (Read alone)", () => {
 		const { machine, socket } = attached("read");
 		socket.emit("message", Buffer.from("rm -rf ~\r"), true);
 		assert.deepEqual(machine.written, [], "a watcher's keys reached the program");
+		assert.deepEqual(driving(socket), [], "a watcher's input took the drive");
 	});
 
 	it("never drives, also alone at the terminal", () => {
@@ -322,7 +359,7 @@ describe("who drives a terminal's size", () => {
 	});
 
 	// Review round 2 (Astra): a key in flight while a socket whose Use just went closes reached the program and drove.
-	it("an in-flight key while reattaching does not take the drive back", () => {
+	it("an in-flight key while reattaching does not take the drive back", async () => {
 		const { running, machine, socket } = attached();
 		const leaving = viewerOf(running, "use", new ClosingSocket());
 		leaving.emit("message", Buffer.from("a"), true);
@@ -330,6 +367,7 @@ describe("who drives a terminal's size", () => {
 		// Use went: the socket closes to be attached again (`followAccess`), and a key the page sent before arrives.
 		leaving.close(CLOSE_ACCESS);
 		leaving.emit("message", Buffer.from("rm -rf ~\r"), true);
+		await new Promise<void>((resolve) => setImmediate(resolve));
 		assert.deepEqual(machine.written, ["a", "b"], "a key on a closing socket reached the program");
 		assert.deepEqual(
 			[driving(leaving), driving(socket)],

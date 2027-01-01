@@ -38,5 +38,6 @@
 - On Apple Silicon with Node.js, the login-shell environment watcher monitors only traced startup files and direct snippet directory entries with Chord vnode watches instead of broadly watching parent folders such as the home directory.
 - Share server-global, machine-global, and working-folder prompt instruction reads and watches on the server across workers at equivalent locations, while admitting each worker individually against its live session and current location.
 - Prompt instruction refresh now skips redundant candidate path checks when a watch batch already includes the folder's active instruction file and folds hints arriving during candidate probes into the pending read, while keeping standalone lower-priority checks for alias and link safety.
+- Terminal input no longer replays unconfirmed writes after disconnects or restarts: viewer keystrokes wait for reattachment and drop unsent input on close or access loss, and agent `open` and `send` calls avoid retyping commands once started.
 - Show **Sending…** for steering messages in flight, restore Edit and Cancel if they return to the queue, and accurately report when a withdrawal races delivery.
 - In chat mode, **Steer Pi** sends to Pi. **Send to people** sends to the room.

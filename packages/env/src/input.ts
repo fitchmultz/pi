@@ -3,6 +3,10 @@ import { isConnectionLost, RemoteError } from "./connection.ts";
 /** The largest acknowledged input frame supported by the daemon. */
 const WRITE_CHUNK = 1024 * 1024;
 
+function inputEnded(error: unknown): boolean {
+	return isConnectionLost(error) || (error instanceof RemoteError && error.code === "EBADF");
+}
+
 /** Own contiguous reply bytes, with at most one partly filled chunk. Small replies don't reserve a full frame. */
 class Replies {
 	readonly #full: (Uint8Array | undefined)[] = [];
@@ -66,11 +70,11 @@ export class RemoteInput {
 		this.#writeChunk = writeChunk;
 	}
 
-	write(data: Uint8Array | string): Promise<void> {
+	write(data: Uint8Array | string, ownership: "borrowed" | "owned" = "borrowed"): Promise<void> {
 		this.#replyTail = undefined;
 		const closed = this.#closed !== undefined;
-		// The caller can reuse its bytes on return, as when the wire frame was built synchronously.
-		const snapshot = closed || typeof data === "string" ? data : Uint8Array.from(data);
+		// Borrowed bytes can be reused as soon as write returns. Owned frames are never mutated by their producer.
+		const snapshot = closed || ownership === "owned" || typeof data === "string" ? data : Uint8Array.from(data);
 		return this.#enqueue(() => {
 			if (closed) {
 				return Promise.reject(new RemoteError({ code: "EBADF", message: "The input is closed" }));
@@ -111,7 +115,7 @@ export class RemoteInput {
 				try {
 					await this.#writeChunk(chunk);
 				} catch (error) {
-					if (isConnectionLost(error) || (error instanceof RemoteError && error.code === "EBADF")) {
+					if (inputEnded(error)) {
 						this.stopReplies();
 						break;
 					}
@@ -149,18 +153,26 @@ export class RemoteInput {
 	}
 
 	async #write(data: Uint8Array | string): Promise<void> {
-		if (typeof data === "string") {
-			const encoder = new TextEncoder();
-			const chunk = new Uint8Array(Math.min(data.length * 3, WRITE_CHUNK));
-			for (let offset = 0; offset < data.length; ) {
-				const { read, written } = encoder.encodeInto(data.slice(offset), chunk);
-				await this.#writeChunk(chunk.subarray(0, written));
-				offset += read;
+		try {
+			if (typeof data === "string") {
+				const encoder = new TextEncoder();
+				const chunk = new Uint8Array(Math.min(data.length * 3, WRITE_CHUNK));
+				for (let offset = 0; offset < data.length; ) {
+					const { read, written } = encoder.encodeInto(data.slice(offset), chunk);
+					await this.#writeChunk(chunk.subarray(0, written));
+					offset += read;
+				}
+			} else {
+				for (let offset = 0; offset < data.length; offset += WRITE_CHUNK) {
+					await this.#writeChunk(data.subarray(offset, offset + WRITE_CHUNK));
+				}
 			}
-		} else {
-			for (let offset = 0; offset < data.length; offset += WRITE_CHUNK) {
-				await this.#writeChunk(data.subarray(offset, offset + WRITE_CHUNK));
+		} catch (error) {
+			// The last output and exit notification can arrive after the terminal has stopped accepting input.
+			if (inputEnded(error)) {
+				this.stopReplies();
 			}
+			throw error;
 		}
 	}
 }

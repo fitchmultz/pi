@@ -73,6 +73,8 @@ describe("OpenAI ChatGPT OAuth", { concurrent: false }, () => {
 	it("registers a user-owned client and stores its issued ID and granted scopes", async () => {
 		let authorizeUrl: URL | undefined;
 		let exchangeBody: URLSearchParams | undefined;
+		const getDeviceIdAsync = vi.fn(async () => DEVICE_ID);
+		const getDeviceId = vi.fn(() => "invalid-fallback-id");
 		stubTokenEndpoint(tokenResponse(), (body) => {
 			exchangeBody = body;
 		});
@@ -84,9 +86,11 @@ describe("OpenAI ChatGPT OAuth", { concurrent: false }, () => {
 					authorizeUrl = url;
 				},
 			}),
-			{ getDeviceId: () => DEVICE_ID },
+			{ getDeviceId, getDeviceIdAsync },
 		);
 
+		expect(getDeviceIdAsync).toHaveBeenCalledExactlyOnceWith(neverAbortedSignal);
+		expect(getDeviceId).not.toHaveBeenCalled();
 		expect(authorizeUrl?.searchParams.get("client_id")).toBe("dynamic_agent_client");
 		expect(authorizeUrl?.searchParams.get("agent_name_hint")).toBe("Pi");
 		expect(authorizeUrl?.searchParams.get("ext_agent_host_id")).toBe(`urn:uuid:${DEVICE_ID}`);

@@ -106,6 +106,16 @@ const NO_OPERATIONS: readonly Op[] = [];
 /** A line job's result: its value, delivered once `after`, the publication of its commit, settles, if it has one. */
 type Ran<T> = { readonly value: T; readonly after?: Promise<void> };
 
+/** Storage access for the continuation of a read admitted on the Session line. */
+type ReadContinuation = {
+	check(): void;
+	snapshot<T extends JsonObject>(
+		token: ConversationDocToken<T>,
+		conversationId: ConversationId,
+		context: Context,
+	): Promise<Readonly<T> | undefined>;
+};
+
 /** A job on the line: its index in line order, and whether a touch of it waited for an unpublished writer. */
 type Job = {
 	readonly index: number;
@@ -276,6 +286,8 @@ export class SessionImpl implements Session {
 	#failAt: number | undefined;
 	/** Later jobs whose outcome is their own error all the same: the other parts of a storage call that rejected. */
 	readonly #ownOutcomes = new Set<number>();
+	/** Composite reads awaiting delivery of their line result, or finishing their reads after the close seal. */
+	readonly #queuedReads = new Set<Promise<void>>();
 	#closing: Promise<void> | undefined;
 	#failure: { readonly error: unknown } | undefined;
 	/** Set when close reaches the backend: calls that fail from then on fail because it closes. */
@@ -284,11 +296,6 @@ export class SessionImpl implements Session {
 
 	get closed(): Promise<SessionEnd> {
 		return this.#closed.promise;
-	}
-
-	/** Internal: whether close has sealed admission, even while admitted jobs still run. */
-	get closing(): boolean {
-		return this.#closing !== undefined;
 	}
 
 	/** Internal: the error that failed the Session, if one did. */
@@ -495,15 +502,24 @@ export class SessionImpl implements Session {
 	 * Internal: `commitWith()` for a commit of the scheduler's own whose outcome goes only to scheduler code. When it
 	 * writes nothing and waited at no gate, it is equivalent to having run before every unpublished commit, so its
 	 * outcome is delivered at once, ahead of theirs. One that writes is never exempt: its outcome waits for its own
-	 * publication and every earlier outcome, so no invocation starts on a reservation that is not durable.
+	 * publication and every earlier outcome, so no invocation starts on a reservation that is not durable. With
+	 * `abortOnClose`, rolls back without admitting if close seals before writer admission.
 	 */
-	commitInternal<T>(change: (tx: Transaction) => T | Promise<T>, context: Context): Promise<T> {
+	commitInternal<T>(
+		change: (tx: Transaction) => T | Promise<T>,
+		context: Context,
+		options?: { readonly abortOnClose?: boolean },
+	): Promise<T> {
 		try {
 			this.assertUsable();
 		} catch (error) {
 			return Promise.reject(error);
 		}
-		return this.#enqueue((index) => this.#runCommit(change, context, undefined, undefined, index, false), true);
+		const abortOnClose = options?.abortOnClose === true;
+		return this.#enqueue(
+			(index) => this.#runCommit(change, context, undefined, undefined, index, false, abortOnClose),
+			true,
+		);
 	}
 
 	/**
@@ -553,10 +569,53 @@ export class SessionImpl implements Session {
 		} catch (error) {
 			return Promise.reject(error);
 		}
-		return this.#enqueue(async () => {
-			this.#assertHealthy();
-			return { value: await job(this.#gated) };
-		});
+		return this.#readOnLine(job);
+	}
+
+	#readOnLine<T>(job: (storage: Storage) => Promise<T>, handOff?: () => void): Promise<T> {
+		return this.#enqueue(
+			async () => {
+				this.#assertHealthy();
+				return { value: await job(this.#gated) };
+			},
+			false,
+			handOff,
+		);
+	}
+
+	/**
+	 * Internal: prepare on the line, then continue with the published result off the line. At the seal a read that
+	 * has not yet received that result (including while fenced behind a commit) keeps its admission until it finishes.
+	 * A read handed off while live checks admission again before each further storage read.
+	 */
+	async readWithContinuation<T, R>(
+		prepare: (storage: Storage) => Promise<T>,
+		finish: (result: T, read: ReadContinuation) => Promise<R>,
+	): Promise<R> {
+		this.assertUsable();
+		const done = Promise.withResolvers<void>();
+		this.#queuedReads.add(done.promise);
+		try {
+			let admittedAtClose = false;
+			const prepared = await this.#readOnLine(prepare, () => {
+				admittedAtClose = this.#closing !== undefined;
+				if (!admittedAtClose) this.#queuedReads.delete(done.promise);
+			});
+			const session = this;
+			const check = (): void => (admittedAtClose ? this.#assertHealthy() : this.assertUsable());
+			function snapshot<D extends JsonObject>(
+				token: ConversationDocToken<D>,
+				id: ConversationId,
+				context: Context,
+			): Promise<Readonly<D> | undefined>;
+			function snapshot(token: AnyDocToken, id: ConversationId, context: Context) {
+				return session.#snapshot(token, [id, context], admittedAtClose);
+			}
+			return await finish(prepared, { check, snapshot });
+		} finally {
+			this.#queuedReads.delete(done.promise);
+			done.resolve();
+		}
 	}
 
 	/**
@@ -605,8 +664,17 @@ export class SessionImpl implements Session {
 		key: string,
 		context: Context,
 	): Promise<Readonly<T> | undefined>;
-	async snapshot(token: AnyDocToken, ...args: readonly unknown[]): Promise<JsonObject | undefined> {
-		this.assertUsable();
+	snapshot(token: AnyDocToken, ...args: readonly unknown[]): Promise<JsonObject | undefined> {
+		return this.#snapshot(token, args);
+	}
+
+	async #snapshot(
+		token: AnyDocToken,
+		args: readonly unknown[],
+		admittedAtClose = false,
+	): Promise<JsonObject | undefined> {
+		if (admittedAtClose) this.#assertHealthy();
+		else this.assertUsable();
 		const definition = token.definition;
 		const resolved = resolveAddress(definition, args);
 		const context = args[resolved.nextArgument] as Context;
@@ -797,7 +865,10 @@ export class SessionImpl implements Session {
 			const cleanup = withoutAbortSignal(context);
 			// Seal admission before anything else runs, then stop observers; admitted work settles before Storage closes.
 			this.#closing = Promise.resolve()
-				.then(() => this.beforeClose())
+				.then(async () => {
+					await this.beforeClose();
+					if (this.#queuedReads.size > 0) await Promise.all(this.#queuedReads);
+				})
 				.then(() =>
 					this.#maintain(async () => {
 						await this.#drained();
@@ -1132,15 +1203,18 @@ export class SessionImpl implements Session {
 		withinMs: number | undefined,
 		index: number,
 		admission: boolean,
+		abortOnClose = false,
 	): Promise<Ran<T>> {
-		this.#assertHealthy();
+		if (abortOnClose) this.assertUsable();
+		else this.#assertHealthy();
 		context.abortSignal?.throwIfAborted();
 		const tx = new Transaction(this.#host, context, scope);
 		let result: T;
 		try {
 			result = await change(tx);
 			// A callback that caught a failed read must not commit, nor succeed as if it had.
-			this.#assertHealthy();
+			if (abortOnClose) this.assertUsable();
+			else this.#assertHealthy();
 		} catch (error) {
 			await tx.settleFailure();
 			this.#sweepDocuments();
@@ -1157,6 +1231,7 @@ export class SessionImpl implements Session {
 		if (writes.length === 0) {
 			tx.discard();
 			this.#sweepDocuments();
+			if (abortOnClose) this.assertUsable();
 			return { value: result };
 		}
 		if (this.#readOnly) {
@@ -1203,6 +1278,11 @@ export class SessionImpl implements Session {
 				this.#sweepDocuments();
 				throw error;
 			}
+		}
+		if (abortOnClose && (this.#closing !== undefined || this.#failure !== undefined)) {
+			tx.discard();
+			this.#sweepDocuments();
+			this.assertUsable();
 		}
 		// Logical admission. Held changes leave their queue only here, once nothing but Storage can fail; a commit never
 		// stores a hold adopted after it in line order. Taken before the keys, so the documents it stores held changes of
@@ -1655,9 +1735,10 @@ export class SessionImpl implements Session {
 	 * waited at no gate is delivered as soon as it has its outcome: it is equivalent to having run before every
 	 * unpublished commit. A job
 	 * whose outcome comes after the one a failure is gets `SessionFailed` instead. At most `MAX_OUTSTANDING` jobs wait
-	 * for their delivery; beyond it the line waits.
+	 * for their delivery; beyond it the line waits. `handOff` runs as a successful result is delivered, before the
+	 * caller resumes off the line.
 	 */
-	#enqueue<T>(work: (index: number) => Promise<Ran<T>>, exempt = false): Promise<T> {
+	#enqueue<T>(work: (index: number) => Promise<Ran<T>>, exempt = false, handOff?: () => void): Promise<T> {
 		const job: Job = { index: this.#nextIndex++, hit: false };
 		const ran = this.#tail.then(async () => {
 			while (this.#outstanding >= MAX_OUTSTANDING) {
@@ -1700,6 +1781,7 @@ export class SessionImpl implements Session {
 				(value) => {
 					this.#delivered(index, fenced);
 					if (this.#poisoned(index)) throw new SessionFailed(this.#failure!.error);
+					handOff?.();
 					return value;
 				},
 				(error: unknown) => {

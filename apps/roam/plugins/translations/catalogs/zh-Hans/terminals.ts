@@ -114,7 +114,7 @@ export const catalog = {
 		unknownKey: (key: string) => `${key} 不是有效的按键名称。`,
 		badPattern: "该模式不是有效的正则表达式。",
 		noWindow: (name: string) => `此会话中没有终端 ${name}。`,
-		interrupted: "一次重启中断了此调用：无法得知它已完成哪些操作。",
+		interrupted: "此调用已中断，无法确认它执行了哪些操作。",
 		toolsTitle: "终端工具",
 		toolsNote: "Agent 使用的终端与你在会话“终端”窗格中看到的相同。",
 		toolsHidden: "此处已停用：此处及下级的 Agent 不会获得终端工具。",

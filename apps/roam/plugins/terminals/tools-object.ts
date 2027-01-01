@@ -9,6 +9,7 @@
 // Keys are tmux names encoded in the terminal's modes; a lone Escape followed by more keys goes alone, a moment before
 // the rest, so the program doesn't read the two as an Alt key.
 
+import { setTimeout as delay } from "node:timers/promises";
 import {
 	type Admission,
 	type AdmitSelf,
@@ -99,16 +100,17 @@ export function serveTerminalTools(host: FacetHost<PiRoamPrincipal>): void {
 					const host = liveHost(running.value);
 					if (!worksOn(await sessionLocations(session, ctx), location.machine)) throw notWorkedOn();
 					await checkUse(things, session, location.machine, agents, ctx);
-					const done = await host.once(session, key, async () => {
+					const done = await host.once(session, key, async (own, started) => {
 						const theirs = host
 							.ofSession(session)
 							.filter((each) => each.row.opener.kind === "agent" && !each.ended);
 						if (theirs.length >= MAX_AGENT_TERMINALS) throw tooMany();
 						const opening = { session, location, name: name ?? "", opener: agents, ...TOOL_SIZE, scheme: DARK };
 						const opened = await host.open(opening);
+						started();
 						if (command !== undefined) {
 							await shellReady(opened);
-							await opened.write(new TextEncoder().encode(`${command}\r`));
+							await opened.write(new TextEncoder().encode(`${command}\r`), own.abortSignal);
 						}
 						return { kind: "opened", terminal: opened.row.terminal };
 					});
@@ -117,10 +119,10 @@ export function serveTerminalTools(host: FacetHost<PiRoamPrincipal>): void {
 				send: async ({ key, target: named, keys, from, wait }, ctx) => {
 					const host = liveHost(running.value);
 					const target = await usable(named, ctx);
-					const done = await host.once(session, key, async () => {
-						if (target.ended) throw windowEnded();
+					const done = await host.once(session, key, async (own, started) => {
+						if (target.closed || target.ended) throw windowEnded();
 						const sentAt = target.row.readAt;
-						await typeKeys(target, keys);
+						await typeKeys(target, keys, started, own);
 						return { kind: "sent", terminal: target.row.terminal, from: sentAt };
 					});
 					return readAfter(done, from, wait, ctx);
@@ -232,20 +234,27 @@ async function read(
 }
 
 /** Types `keys` into `running`: tmux key names as keys in its modes, anything else as text; a lone Escape alone. */
-async function typeKeys(running: RunningTerminal, keys: readonly string[]): Promise<void> {
+async function typeKeys(
+	running: RunningTerminal,
+	keys: readonly string[],
+	started: () => void,
+	ctx: Ctx,
+): Promise<void> {
 	let pending: Uint8Array[] = [];
+	const hooks = { dispatch: started };
 	for (const [at, key] of keys.entries()) {
 		const press = tmuxKey(key);
 		const bytes = press === undefined ? new TextEncoder().encode(key) : running.vt.encodeKey(press);
 		if (bytes === undefined) throw unknownKey(key);
 		pending.push(bytes);
 		if (bytes.length === 1 && bytes[0] === ESC && at < keys.length - 1) {
-			await running.write(Buffer.concat(pending));
+			await running.write(Buffer.concat(pending), ctx.abortSignal, hooks);
 			pending = [];
-			await new Promise((resolve) => setTimeout(resolve, ESCAPE_PAUSE_MS));
+			await delay(ESCAPE_PAUSE_MS, undefined, { signal: ctx.abortSignal });
+			if (running.closed || running.ended) throw windowEnded();
 		}
 	}
-	if (pending.length > 0) await running.write(Buffer.concat(pending));
+	if (pending.length > 0) await running.write(Buffer.concat(pending), ctx.abortSignal, hooks);
 }
 
 /** The denial of anyone but the session's own worker, or of it once the session is archived or removed. */

@@ -44,6 +44,13 @@ function createImportCommandFixture(
 	if (typeof handleImportCommand !== "function") {
 		throw new Error("Expected InteractiveMode.prototype.handleImportCommand");
 	}
+	const handleRuntimeReplacementError: unknown = Reflect.get(
+		InteractiveMode.prototype,
+		"handleRuntimeReplacementError",
+	);
+	if (typeof handleRuntimeReplacementError !== "function") {
+		throw new Error("Expected InteractiveMode.prototype.handleRuntimeReplacementError");
+	}
 	const getPathCommandArgument: unknown = Reflect.get(InteractiveMode.prototype, "getPathCommandArgument");
 	const switchToForkedSession: unknown = Reflect.get(InteractiveMode.prototype, "switchToForkedSession");
 	const context = {
@@ -58,9 +65,16 @@ function createImportCommandFixture(
 		showExtensionConfirm: vi.fn<() => Promise<boolean>>(async () => true),
 		handleRuntimeSessionChange: vi.fn<() => Promise<void>>(async () => undefined),
 		renderCurrentSessionState: vi.fn<() => void>(),
-		handleFatalRuntimeError: vi.fn<(_prefix: string, error: unknown) => Promise<never>>(async (_prefix, error) => {
-			throw error instanceof Error ? error : new Error(String(error));
-		}),
+		handleRuntimeReplacementError: vi.fn<(this: unknown, prefix: string, error: unknown) => unknown>(
+			function (prefix, error) {
+				return handleRuntimeReplacementError.call(this, prefix, error);
+			},
+		),
+		getCrashExtensionHint: () => undefined,
+		recordCrash: () => false,
+		stop: async () => {
+			throw new Error("unexpected fatal error");
+		},
 		promptForMissingSessionCwd: vi.fn<() => Promise<"fork" | undefined>>(promptForMissingSessionCwd),
 		switchToForkedSession,
 		getPathCommandArgument,
@@ -565,7 +579,7 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 		expect(interactiveCtx.showError).toHaveBeenCalledWith(
 			"Failed to import session: Selected directory is unavailable",
 		);
-		expect(interactiveCtx.handleFatalRuntimeError).not.toHaveBeenCalled();
+		expect(interactiveCtx.handleRuntimeReplacementError).not.toHaveBeenCalled();
 
 		interactiveCtx.showError.mockClear();
 		const absSource = SessionManager.create(projDir, join(root, "abs-import-src"));
@@ -575,7 +589,7 @@ describe("export and import session cwd resolution (PIF-309)", () => {
 
 		await runInteractiveImport(`/import ${absImportPath}`);
 		expect(interactiveCtx.showError).not.toHaveBeenCalled();
-		expect(interactiveCtx.handleFatalRuntimeError).not.toHaveBeenCalled();
+		expect(interactiveCtx.handleRuntimeReplacementError).not.toHaveBeenCalled();
 		expect(
 			runtime.session.sessionManager
 				.getEntries()

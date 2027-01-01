@@ -3,6 +3,7 @@
  *
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs";
 import * as nodeModule from "node:module";
 import * as os from "node:os";
@@ -25,7 +26,13 @@ import { canonicalizePath, pathsEqual, resolvePath } from "../../utils/paths.ts"
 import { createEventBus, type EventBus } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
-import { type ImportedExtension, LoadedSources, rememberExtensionSource, type SourceFiles } from "../loaded-sources.ts";
+import {
+	type ImportedExtension,
+	LoadedSources,
+	rememberExtensionSource,
+	type SourceFiles,
+	withObservedInputs,
+} from "../loaded-sources.ts";
 import { type McpServerConfig, McpServerRegistry, validateMcpServerConfig } from "../mcp-servers.ts";
 import { getLocalPackageSourceForFile, readPiManifest } from "../pi-manifest.ts";
 import type { ProviderAuthFallback } from "../provider-composer.ts";
@@ -35,10 +42,12 @@ import {
 	getSyntheticPathSource,
 	hasPackageRoot,
 	isSyntheticPath,
+	ResourcePathCache,
 	type SourceInfo,
 } from "../source-info.ts";
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
+import { isLocalPackageImport, NativeSourceInputs } from "./native-source-inputs.ts";
 import { settledHandler } from "./settled-handler.ts";
 import type {
 	ContextWithSystemSubscriptionOptions,
@@ -100,6 +109,22 @@ interface NodeExtensionHookState {
 	registered: boolean;
 	generation: number;
 	mode?: NodeExtensionHookMode;
+	nativeEntry?: AsyncLocalStorage<NativeEntryScope>;
+	jitiParents?: Set<string>;
+	packageCode?: NativeSourceInputs;
+}
+
+interface NativeEntryScope {
+	url: string;
+	generation: string;
+	kind: "native" | "jiti";
+	commonJs: boolean;
+	module?: NodeJS.Module;
+}
+
+interface ExtensionModule extends ImportedExtension {
+	nativeEntry?: NativeEntryScope;
+	packageRoot?: string;
 }
 
 const VIRTUAL_MODULE_URL_PREFIX = "pi-virtual:";
@@ -117,10 +142,11 @@ const NATIVE_IMPORT_FALLBACK_CODES = new Set([
 ]);
 
 function canAttemptNativeExtensionImport(canonicalPath: string): boolean {
-	if (!usesNativeExtensionImport) {
-		return false;
-	}
 	const ext = path.extname(canonicalPath).toLowerCase();
+	if (!usesNativeExtensionImport) {
+		// In the Node source runtime, Jiti delegates these to Node without a generation in the URL.
+		return isTypeScriptSourceRuntime && !isNodeSeaBinary && !isBunRuntime && (ext === ".mjs" || ext === ".cjs");
+	}
 	if (ext === ".tsx" || ext === ".jsx") {
 		return false;
 	}
@@ -245,7 +271,10 @@ const linkedRequireEntries = new Set<string>();
 const cjsLoadGenerations = new Map<string, number>();
 
 function evictCommonJsTree(mod: NodeJS.Module, generation: number): void {
-	if ((cjsLoadGenerations.get(mod.filename) ?? -1) >= generation || require.cache[mod.filename] !== mod) return;
+	// An ES module translator can have linked this CommonJS instance without evaluating
+	// it yet. Node still needs that exact cache entry when the wrapper evaluates.
+	if (!mod.loaded || (cjsLoadGenerations.get(mod.filename) ?? -1) >= generation || require.cache[mod.filename] !== mod)
+		return;
 	delete require.cache[mod.filename];
 	for (const child of mod.children) {
 		if (
@@ -276,6 +305,8 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 		return;
 	}
 	state.registered = true;
+	state.packageCode ??= new NativeSourceInputs();
+	const code = state.packageCode;
 	nodeModule.registerHooks({
 		resolve(specifier, context, nextResolve) {
 			const current = getExtensionHookState().mode;
@@ -284,24 +315,53 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 			}
 			const hostModules = current.kind === "alias" ? current.aliases : current.modules;
 			if (!Object.hasOwn(hostModules, specifier)) {
-				if (!usesNativeExtensionImport) return nextResolve(specifier, context);
-				if (!(specifier.startsWith("./") || specifier.startsWith("../") || specifier.startsWith("file:"))) {
+				const requiring = context.conditions.includes("require");
+				// Native CommonJS can pass the parent's filename URL without its reload query.
+				const cjsParentGeneration =
+					requiring && context.parentURL && isOutsideNodeModulesFileUrl(context.parentURL)
+						? cjsLoadGenerations.get(fileURLToPath(context.parentURL))
+						: undefined;
+				const entry = state.nativeEntry?.getStore();
+				// A dynamic import in a CommonJS factory does not carry its generation in
+				// Node's parent URL. Use that factory's own scope, not the latest cache entry.
+				const dynamicGeneration =
+					!requiring && entry?.commonJs && context.parentURL === entry.url ? entry.generation : undefined;
+				const parentGeneration =
+					getReloadGeneration(context.parentURL) ?? cjsParentGeneration?.toString() ?? dynamicGeneration;
+				const local =
+					specifier.startsWith("./") ||
+					specifier.startsWith("../") ||
+					specifier.startsWith("file:") ||
+					path.isAbsolute(specifier);
+				if (!local) {
 					const resolved = nextResolve(specifier, context);
-					if (
-						context.conditions.includes("require") &&
-						!path.isAbsolute(specifier) &&
-						isOutsideNodeModulesFileUrl(resolved.url)
-					) {
-						linkedRequireEntries.add(fileURLToPath(resolved.url));
+					if ((parentGeneration || code.tracks(context.parentURL)) && isOutsideNodeModulesFileUrl(resolved.url)) {
+						// Package-local imports are part of the extension graph. A # alias may
+						// also resolve to an external package, whose instance must stay shared.
+						if (
+							specifier.startsWith("#") &&
+							isLocalPackageImport(specifier, context.parentURL, resolved.url, context.conditions)
+						) {
+							if (!parentGeneration) code.resolveDelegated(resolved.url, context.parentURL, false);
+							return { ...resolved, url: withReloadGeneration(resolved.url, parentGeneration) };
+						}
+						if (parentGeneration && requiring) linkedRequireEntries.add(fileURLToPath(resolved.url));
 					}
 					return resolved;
 				}
-				const parentGeneration = getReloadGeneration(context.parentURL);
 				const reloadGeneration =
-					parentGeneration && isOutsideNodeModulesFileUrl(new URL(specifier, context.parentURL).href)
+					parentGeneration &&
+					isOutsideNodeModulesFileUrl(
+						path.isAbsolute(specifier)
+							? pathToFileURL(specifier).href
+							: new URL(specifier, context.parentURL).href,
+					)
 						? parentGeneration
 						: undefined;
-				const tsFallbackUrl = resolveRelativeTsFallback(specifier, context.parentURL);
+				const tsFallbackUrl =
+					usesNativeExtensionImport || parentGeneration
+						? resolveRelativeTsFallback(specifier, context.parentURL)
+						: undefined;
 				if (tsFallbackUrl) {
 					return {
 						url: withReloadGeneration(tsFallbackUrl, reloadGeneration),
@@ -309,7 +369,26 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 					};
 				}
 				const resolved = nextResolve(specifier, context);
+				const jitiDelegation =
+					context.parentURL !== undefined && state.jitiParents?.has(context.parentURL) === true;
+				if (
+					jitiDelegation &&
+					entry?.kind === "jiti" &&
+					resolved.url === entry.url &&
+					resolved.format === "module"
+				) {
+					// A .js ES module selected as the entry reaches Node through Jiti in the
+					// source runtime. This exact URL is known, unlike Jiti's dependency requests.
+					return { ...resolved, url: withReloadGeneration(resolved.url, entry.generation) };
+				}
 				const reloadedUrl = withReloadGeneration(resolved.url, reloadGeneration);
+				if (
+					(jitiDelegation || code.tracks(context.parentURL)) &&
+					!getReloadGeneration(reloadedUrl) &&
+					isOutsideNodeModulesFileUrl(reloadedUrl)
+				) {
+					code.resolveDelegated(reloadedUrl, context.parentURL, jitiDelegation);
+				}
 				return reloadedUrl === resolved.url ? resolved : { ...resolved, url: reloadedUrl };
 			}
 			if (current.kind === "virtual") {
@@ -367,22 +446,40 @@ function ensureNodeExtensionHooks(mode: NodeExtensionHookMode): void {
 		},
 		load(url, context, nextLoad) {
 			if (!url.startsWith(VIRTUAL_MODULE_URL_PREFIX)) {
-				const loaded = nextLoad(url, context);
 				const generation = getReloadGeneration(url);
 				if (
-					usesNativeExtensionImport &&
-					(generation !== undefined ||
-						(context.conditions?.includes("require") && isOutsideNodeModulesFileUrl(url)))
-				) {
-					// Node keys CommonJS by filename even when the importing ES module uses a fresh URL.
-					const filename = fileURLToPath(url);
-					const cached = require.cache[filename];
-					if (generation !== undefined && cached) evictCommonJsTree(cached, Number(generation));
-					// A sibling may import the module that this extension just required in the same discovery.
-					if (cached || loaded.format === "commonjs" || loaded.format === "commonjs-typescript") {
-						cjsLoadGenerations.set(filename, getExtensionHookState().generation);
-					}
+					(generation === undefined &&
+						!code.tracks(url) &&
+						!code.currentImport &&
+						!state.nativeEntry?.getStore()) ||
+					!isOutsideNodeModulesFileUrl(url)
+				)
+					return nextLoad(url, context);
+				// Node keys CommonJS by filename even when the importing ES module uses a fresh URL.
+				const filename = fileURLToPath(url);
+				code.settleCommonJs(filename);
+				// CommonJS inserts its new module before invoking load hooks. Only the
+				// ESM loader consults this filename cache after running these hooks.
+				const requiring = context.conditions?.includes("require") === true;
+				const existing = require.cache[filename];
+				if (generation !== undefined && !requiring && existing) {
+					evictCommonJsTree(existing, Number(generation));
 				}
+				const cached = require.cache[filename];
+				const loaded = nextLoad(url, context);
+				const commonJs = loaded.format === "commonjs" || loaded.format === "commonjs-typescript";
+				const scope = state.nativeEntry?.getStore();
+				const entry =
+					commonJs && scope?.kind === "native" && url === withReloadGeneration(scope.url, scope.generation)
+						? scope
+						: undefined;
+				if (entry) {
+					entry.commonJs = true;
+				}
+				if (commonJs && generation !== undefined) {
+					cjsLoadGenerations.set(filename, Math.max(cjsLoadGenerations.get(filename) ?? -1, Number(generation)));
+				}
+				code.observe(url, filename, loaded.source, commonJs, cached, requiring, entry);
 				return loaded;
 			}
 			const current = getExtensionHookState().mode;
@@ -598,14 +695,15 @@ export function isContextProjection(handler: HandlerFn): boolean {
 }
 
 let extensionCache: ExtensionCache | undefined;
+let extensionCacheEpoch = 0;
 
 export interface ExtensionCache {
 	cwd: string;
 	generation: number;
 	trackSources: boolean;
-	/** Ownership of entry URLs in the shared generation. */
-	owners: Map<string, ImportOwner>;
-	groups: Map<ImportOwner, ImportGroup>;
+	/** The first selected source claims the entry's original group. */
+	entries: Map<string, { owner: ImportOwner; group: ImportGroup }>;
+	groups: Map<ImportOwner, { shared: ImportGroup; separate?: ImportGroup }>;
 }
 
 type ImportOwner = string | undefined;
@@ -613,32 +711,60 @@ type ImportOwner = string | undefined;
 interface ImportGroup {
 	generation: number;
 	sources?: LoadedSources;
-	imports: Map<string, Promise<ImportedExtension | undefined>>;
+	imports: Map<string, Promise<ExtensionModule | undefined>>;
 }
 
 export function clearExtensionCache(): void {
+	extensionCacheEpoch++;
 	extensionCache = undefined;
 	alternatePiPackageParentCache.clear();
 	cachedJitiLoader = undefined;
 	cachedJitiLoaderPromise = undefined;
 }
 
+function createExtensionCache(cwd: string, trackSources: boolean): ExtensionCache {
+	return {
+		cwd,
+		generation: ++getExtensionHookState().generation,
+		trackSources,
+		entries: new Map(),
+		groups: new Map(),
+	};
+}
+
+function hasExtensionCacheKey(cache: ExtensionCache, cwd: string, trackSources: boolean): boolean {
+	return cache.trackSources === trackSources && pathsEqual(cache.cwd, cwd);
+}
+
+/** A successful reload may supersede an older publication for the same key. */
+export function stageExtensionCache(cwd: string, trackSources: boolean) {
+	const previous = extensionCache;
+	const epoch = extensionCacheEpoch;
+	const cache = createExtensionCache(cwd, trackSources);
+	return {
+		cache,
+		publish() {
+			// Explicit invalidation also matters if the cache was already empty.
+			if (extensionCacheEpoch !== epoch) return;
+			if (
+				extensionCache === previous ||
+				(extensionCache &&
+					extensionCache.generation < cache.generation &&
+					hasExtensionCacheKey(extensionCache, cwd, trackSources))
+			) {
+				extensionCache = cache;
+			}
+		},
+	};
+}
+
 /** Select a generation that can stay pinned through multiple discovery passes. */
 export function selectExtensionCache(cwd: string, trackSources: boolean): ExtensionCache {
 	const resolvedCwd = resolvePath(cwd);
-	if (
-		extensionCache &&
-		(!pathsEqual(extensionCache.cwd, resolvedCwd) || extensionCache.trackSources !== trackSources)
-	) {
+	if (extensionCache && !hasExtensionCacheKey(extensionCache, resolvedCwd, trackSources)) {
 		clearExtensionCache();
 	}
-	extensionCache ??= {
-		cwd: resolvedCwd,
-		generation: ++getExtensionHookState().generation,
-		trackSources,
-		owners: new Map(),
-		groups: new Map(),
-	};
+	extensionCache ??= createExtensionCache(resolvedCwd, trackSources);
 	return extensionCache;
 }
 
@@ -1244,28 +1370,17 @@ async function getJitiLoader(): Promise<ReturnType<typeof createJiti>> {
 
 	const promise = (async () => {
 		const createJitiImpl = await getCreateJiti();
-		// Bundled Node shares lazy shim getters with Jiti. Compiled Bun/SEA binaries use embedded modules.
-		// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
-		// Node builds use dist aliases and do not need the bundled virtual modules.
-		let resolutionOptions: Record<string, unknown>;
-		if (usesEmbeddedModules) {
-			const virtualModules = isBundledNode ? getBundleVirtualModules() : await getVirtualModules();
-			ensureNodeExtensionHooks({ kind: "virtual", modules: virtualModules });
-			resolutionOptions = { virtualModules, tryNative: false };
-		} else if (isTypeScriptSourceRuntime) {
-			const virtualModules = await getVirtualModules();
-			ensureNodeExtensionHooks({ kind: "virtual-fallback", modules: virtualModules });
-			resolutionOptions = { virtualModules, tsconfigPaths: true };
-		} else {
-			const aliases = getAliases();
-			ensureNodeExtensionHooks({ kind: "alias", aliases });
-			resolutionOptions = { alias: aliases };
-		}
+		const mode = await extensionHookMode();
+		ensureNodeExtensionHooks(mode);
 
 		const instance = createJitiImpl(import.meta.url, {
 			fsCache,
 			moduleCache: false,
-			...resolutionOptions,
+			...(mode.kind === "alias"
+				? { alias: mode.aliases }
+				: mode.kind === "virtual"
+					? { virtualModules: mode.modules, tryNative: false }
+					: { virtualModules: mode.modules, tsconfigPaths: true }),
 		});
 		cachedJitiLoader = { cacheDir: fsCache, instance };
 		return instance;
@@ -1282,15 +1397,22 @@ async function getJitiLoader(): Promise<ReturnType<typeof createJiti>> {
 	}
 }
 
+function extensionHookMode(): NodeExtensionHookMode | Promise<NodeExtensionHookMode> {
+	// Bundled Node shares lazy shim getters with Jiti. Compiled Bun/SEA binaries use embedded modules.
+	if (isBundledNode) return { kind: "virtual", modules: getBundleVirtualModules() };
+	if (usesEmbeddedModules || isTypeScriptSourceRuntime) {
+		return getVirtualModules().then((modules) => ({
+			kind: usesEmbeddedModules ? "virtual" : "virtual-fallback",
+			modules,
+		}));
+	}
+	return { kind: "alias", aliases: getAliases() };
+}
+
 /** Runs the import of an extension's code and returns its factory and on-disk baseline. */
-function nativeExtensionFactory(exported: unknown, canonicalPath: string): ExtensionFactory | undefined {
+function nativeExtensionFactory(exported: unknown, commonJs: boolean): ExtensionFactory | undefined {
 	// Node exposes module.exports as the namespace default. Its "module.exports" marker is absent on Node 22.
-	if (
-		typeof exported === "object" &&
-		exported !== null &&
-		"default" in exported &&
-		require.cache[canonicalPath]?.exports === exported
-	) {
+	if (commonJs && typeof exported === "object" && exported !== null && "default" in exported) {
 		exported = exported.default;
 	}
 	return typeof exported === "function" ? (exported as ExtensionFactory) : undefined;
@@ -1301,23 +1423,41 @@ async function loadExtensionModule(
 	generation: number,
 	group?: ImportGroup,
 	source?: SourceFiles,
-): Promise<ImportedExtension | undefined> {
-	const cached = group?.imports.get(extensionPath);
-	if (cached) return cached;
+	key = extensionPath,
+): Promise<ExtensionModule | undefined> {
+	const cached = group?.imports.get(key);
+	if (cached) {
+		const imported = await cached;
+		const alias = source && group?.sources ? group.sources.forAlias(imported, source) : imported;
+		return alias !== imported && imported ? { ...imported, ...alias } : imported;
+	}
 
+	let nativeEntry: NativeEntryScope | undefined;
+	const state = getExtensionHookState();
+	if (!isBunRuntime) {
+		state.packageCode ??= new NativeSourceInputs();
+	}
+	const code = state.packageCode;
 	const importFactory = async (): Promise<ExtensionFactory | undefined> => {
 		const canonicalPath = pinGitImport(extensionPath);
+		if (!isBunRuntime) state.nativeEntry ??= new AsyncLocalStorage();
+		const url = pathToFileURL(canonicalPath).href;
 		if (canAttemptNativeExtensionImport(canonicalPath)) {
-			if (isBundledNode) {
-				ensureNodeExtensionHooks({ kind: "virtual", modules: getBundleVirtualModules() });
-			} else {
-				ensureNodeExtensionHooks({ kind: "alias", aliases: getAliases() });
-			}
-			const baseUrl = pathToFileURL(canonicalPath).href;
-			const targetUrl = generation ? `${baseUrl}?piReload=${generation}` : baseUrl;
+			ensureNodeExtensionHooks(await extensionHookMode());
+			// Even the first generation needs an owner for its CommonJS dependency edges.
+			const targetUrl = `${url}?piReload=${generation}`;
 			try {
-				const loaded = await import(targetUrl);
-				return nativeExtensionFactory(loaded.default, canonicalPath);
+				const entry: NativeEntryScope = { url, generation: String(generation), kind: "native", commonJs: false };
+				const loaded = await (state.nativeEntry
+					? state.nativeEntry.run(entry, () => import(targetUrl))
+					: import(targetUrl));
+				if (entry.commonJs) {
+					nativeEntry = entry;
+				}
+				// An already evaluated import can skip the hook; only the same exports
+				// object can establish CommonJS identity in that case.
+				const commonJs = entry.commonJs || require.cache[canonicalPath]?.exports === loaded.default;
+				return nativeExtensionFactory(loaded.default, commonJs);
 			} catch (error) {
 				if (!shouldFallbackToJiti(error)) {
 					throw error;
@@ -1326,20 +1466,37 @@ async function loadExtensionModule(
 		}
 
 		const jiti = await getJitiLoader();
-		const module = await jiti.import(canonicalPath, { default: true });
+		if (!state.jitiParents && (!usesEmbeddedModules || isBundledNode)) {
+			state.jitiParents = new Set([import.meta.resolve("jiti"), pathToFileURL(require.resolve("jiti")).href]);
+		}
+		const entry: NativeEntryScope = { url, generation: String(generation), kind: "jiti", commonJs: false };
+		const jitiImport = () => jiti.import(canonicalPath, { default: true });
+		const module = await (state.nativeEntry ? state.nativeEntry.run(entry, jitiImport) : jitiImport());
+		nativeEntry = entry;
 		return typeof module === "function" ? (module as ExtensionFactory) : undefined;
 	};
-	const loaded =
+	const packageRoot = source?.kind === "package" && code ? canonicalizePath(source.path) : undefined;
+	let inputs: ReadonlyMap<string, string> = new Map();
+	const importPackageFactory =
+		packageRoot !== undefined && code
+			? async () => {
+					const captured = await code.capture(packageRoot, importFactory, () => nativeEntry?.module);
+					inputs = captured.inputs;
+					return captured.result;
+				}
+			: importFactory;
+	const loaded = (
 		source && group?.sources
-			? group.sources.import(source, importFactory)
-			: importFactory().then((factory) => (factory ? { factory } : undefined));
-	group?.imports.set(extensionPath, loaded);
+			? group.sources.import(source, importPackageFactory, packageRoot !== undefined ? () => inputs : undefined)
+			: importFactory().then((factory) => (factory ? { factory } : undefined))
+	).then((imported) => (imported ? { ...imported, nativeEntry, packageRoot } : imported));
+	group?.imports.set(key, loaded);
 	try {
 		const result = await loaded;
-		if (!result) group?.imports.delete(extensionPath);
+		if (!result) group?.imports.delete(key);
 		return result;
 	} catch (error) {
-		group?.imports.delete(extensionPath);
+		group?.imports.delete(key);
 		throw error;
 	}
 }
@@ -1431,7 +1588,7 @@ async function loadExtensionsInternal(
 	cwd: string,
 	eventBus?: EventBus,
 	runtime?: ExtensionRuntime,
-	loadModule?: (resolvedPath: string) => Promise<ImportedExtension | undefined>,
+	loadModule?: (resolvedPath: string) => Promise<ExtensionModule | undefined>,
 ): Promise<LoadExtensionsResult> {
 	const extensions: Extension[] = [];
 	const errors: Array<{ path: string; error: string }> = [];
@@ -1453,15 +1610,31 @@ async function loadExtensionsInternal(
 				errors.push({ path: extPath, error: `Extension does not export a valid factory function: ${extPath}` });
 				continue;
 			}
-			const extension = await initializeExtension(
-				imported.factory,
-				extPath,
-				resolvedPath,
-				resolvedCwd,
-				resolvedEventBus,
-				resolvedRuntime,
-			);
-			if (imported.source) rememberExtensionSource(extension, imported.source);
+			const initialize = () =>
+				initializeExtension(
+					imported.factory,
+					extPath,
+					resolvedPath,
+					resolvedCwd,
+					resolvedEventBus,
+					resolvedRuntime,
+				);
+			const state = getExtensionHookState();
+			const code = state.packageCode;
+			const nativeEntry = imported.nativeEntry;
+			const initializeNative = () =>
+				nativeEntry && state.nativeEntry ? state.nativeEntry.run(nativeEntry, initialize) : initialize();
+			const captured =
+				code && imported.packageRoot !== undefined
+					? await code.capture(imported.packageRoot, initializeNative, () => nativeEntry?.module)
+					: undefined;
+			const extension = captured?.result ?? (await initializeNative());
+			if (imported.source) {
+				rememberExtensionSource(
+					extension,
+					captured ? withObservedInputs(imported.source, captured.inputs) : imported.source,
+				);
+			}
 			extensions.push(extension);
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
@@ -1499,41 +1672,59 @@ export async function loadExtensionsCached(
 	sourceInfoForPath?: (path: string) => SourceInfo | undefined,
 	cache = selectExtensionCache(cwd, sourceInfoForPath !== undefined),
 ): Promise<LoadExtensionsResult> {
-	const byOwner = new Map<ImportOwner, Array<{ path: string; key: string; info: SourceInfo | undefined }>>();
+	type Entry = { path: string; key: string; info: SourceInfo | undefined };
+	const keys = new ResourcePathCache();
+	const byOwner = new Map<ImportOwner, Entry[]>();
 	for (const path of paths) {
 		const resolved = resolvePath(path, cache.cwd);
 		const info = sourceInfoForPath?.(resolved);
-		const owner = hasPackageRoot(info) ? info.baseDir : undefined;
+		const owner = hasPackageRoot(info) ? keys.key(info.baseDir) : undefined;
 		const entries = byOwner.get(owner) ?? [];
-		entries.push({ path: resolved, key: getResourcePathKey(resolved), info });
+		entries.push({ path: resolved, key: keys.key(resolved), info });
 		byOwner.set(owner, entries);
 	}
-	const imports = new Map<string, { group: ImportGroup; source: SourceFiles | undefined }>();
+	const newGroup = (generation: number): ImportGroup => ({
+		generation,
+		sources: cache.trackSources ? new LoadedSources() : undefined,
+		imports: new Map(),
+	});
+	const byGroup = new Map<ImportGroup, Entry[]>();
 	for (const [owner, entries] of byOwner) {
-		let group = cache.groups.get(owner);
-		const conflicts = entries.some(({ key }) => cache.owners.has(key) && cache.owners.get(key) !== owner);
-		if (!group || (group.generation === cache.generation && conflicts)) {
-			// Keep shared helpers in the original generation unless an entry URL already belongs
-			// to a different source. In that case the entire group needs fresh module URLs.
-			group = {
-				generation: conflicts ? ++getExtensionHookState().generation : cache.generation,
-				sources: cache.trackSources ? new LoadedSources() : undefined,
-				imports: new Map(),
-			};
-			cache.groups.set(owner, group);
+		let groups = cache.groups.get(owner);
+		if (!groups) {
+			groups = { shared: newGroup(cache.generation) };
+			cache.groups.set(owner, groups);
 		}
-		const files: SourceFiles[] = [];
-		for (const { path, key, info } of entries) {
-			if (group.generation === cache.generation) cache.owners.set(key, owner);
-			const source = group.sources?.forEntry(info, path);
-			if (source) files.push(source);
-			imports.set(path, { group, source });
+		const conflicts = entries.some(({ key }) => {
+			const first = cache.entries.get(key);
+			return first && first.owner !== owner;
+		});
+		if (conflicts) groups.separate ??= newGroup(++getExtensionHookState().generation);
+		for (const entry of entries) {
+			const first = cache.entries.get(entry.key);
+			// Conflicting loose entries must not move any unrelated loose entry. New entries from
+			// a single package can share its alternate generation with the conflicting entries.
+			const group =
+				first && first.owner === owner
+					? first.group
+					: ((first || owner !== undefined) && groups.separate) || groups.shared;
+			if (!first) cache.entries.set(entry.key, { owner, group });
+			const grouped = byGroup.get(group) ?? [];
+			grouped.push(entry);
+			byGroup.set(group, grouped);
 		}
-		group.sources?.prime(files);
+	}
+	const imports = new Map<string, { group: ImportGroup; source: SourceFiles | undefined; key: string }>();
+	for (const [group, entries] of byGroup) {
+		const files = group.sources?.forEntries(entries);
+		if (files) group.sources?.prime(files.values());
+		for (const { path, key } of entries) {
+			imports.set(path, { group, source: files?.get(path), key });
+		}
 	}
 	return loadExtensionsInternal(paths, cache.cwd, eventBus, runtime, (resolvedPath) => {
-		const { group, source } = imports.get(resolvedPath)!;
-		return loadExtensionModule(resolvedPath, group.generation, group, source);
+		const { group, source, key } = imports.get(resolvedPath)!;
+		return loadExtensionModule(resolvedPath, group.generation, group, source, key);
 	});
 }
 
