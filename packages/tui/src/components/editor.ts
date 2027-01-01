@@ -29,6 +29,7 @@ import { SelectList, type SelectListLayoutOptions, type SelectListTheme } from "
 
 const graphemeSegmenter = getGraphemeSegmenter();
 const wordSegmenter = getWordSegmenter();
+const EDITOR_BORDER_ROWS = 2;
 
 function hasControlChars(text: string): boolean {
 	for (let i = 0; i < text.length; i++) {
@@ -415,6 +416,8 @@ export class Editor implements Component, Focusable {
 	private visualLayout?: VisualLayout;
 	private renderedVisibleLineCount = 1;
 	private renderedAutocompleteHeight = 0;
+	// How much room the painted viewport can offer a menu, even before suggestions arrive.
+	private autocompleteRowBudget = Infinity;
 	private lastMaxVisibleLines?: number;
 
 	// Vertical scrolling support
@@ -688,7 +691,7 @@ export class Editor implements Component, Focusable {
 	private getMaxVisibleLines(maxHeight = this.tui.terminal.rows): number {
 		const terminalRows = this.tui.terminal.rows;
 		const preferred = Math.max(5, Math.floor(terminalRows * 0.3));
-		return Math.min(preferred, Math.max(1, Math.min(terminalRows, maxHeight) - 2));
+		return Math.min(preferred, Math.max(1, Math.min(terminalRows, maxHeight) - EDITOR_BORDER_ROWS));
 	}
 
 	readonly boundedRender: BoundedRender = {
@@ -697,7 +700,11 @@ export class Editor implements Component, Focusable {
 			if (this.render !== editorRender) return this.renderForLayout(width, { kind: "measure" }).length;
 			const { contentWidth, layoutWidth } = this.getWidths(width);
 			const textHeight = this.getVisualLayout(layoutWidth).rows.length;
-			return Math.min(textHeight, this.getMaxVisibleLines()) + 2 + this.renderAutocomplete(contentWidth).length;
+			return (
+				Math.min(textHeight, this.getMaxVisibleLines()) +
+				EDITOR_BORDER_ROWS +
+				(this.autocompleteList?.render(contentWidth).length ?? 0)
+			);
 		},
 		render: (width: number, maxHeight: number): readonly string[] =>
 			this.renderForLayout(width, { kind: "paint", height: maxHeight }),
@@ -714,16 +721,18 @@ export class Editor implements Component, Focusable {
 		}
 	}
 
-	private renderAutocomplete(width: number): readonly string[] {
-		return this.autocompleteState && this.autocompleteList ? this.autocompleteList.render(width) : [];
-	}
-
 	render(width: number, maxHeight?: number): string[] {
 		maxHeight ??= this.layoutPass?.kind === "paint" ? this.layoutPass.height : undefined;
 		const { paddingX, contentWidth, layoutWidth } = this.getWidths(width);
 		const layout = this.getVisualLayout(layoutWidth);
 		const rowCount = layout.rows.length;
-		const maxVisibleLines = this.getMaxVisibleLines(maxHeight);
+		// Keep both borders and a draft row, then reserve one row for the selected completion before extra draft rows.
+		const linesWithMenu = this.getMaxVisibleLines(maxHeight === undefined ? undefined : maxHeight - 1);
+		const autocompleteRowBudget = Math.max(
+			0,
+			(maxHeight ?? Infinity) - Math.min(rowCount, linesWithMenu) - EDITOR_BORDER_ROWS,
+		);
+		const maxVisibleLines = this.autocompleteList ? linesWithMenu : this.getMaxVisibleLines(maxHeight);
 		const cursorLineIndex = this.findCurrentVisualLine(layout);
 		// Wheel scrolling can hide the cursor until the user resumes editing.
 		const maxScrollOffset = Math.max(0, rowCount - maxVisibleLines);
@@ -795,9 +804,8 @@ export class Editor implements Component, Focusable {
 		result.push(this.renderBottomBorder(width, linesBelow));
 
 		// Add autocomplete list if active
-		const autocompleteHeight = Math.max(0, (maxHeight ?? Infinity) - result.length);
-		const autocompleteResult = autocompleteHeight > 0 ? this.renderAutocomplete(contentWidth) : [];
-		for (const line of autocompleteResult.slice(0, autocompleteHeight)) {
+		const autocompleteResult = this.autocompleteList?.render(contentWidth, autocompleteRowBudget) ?? [];
+		for (const line of autocompleteResult) {
 			const lineWidth = visibleWidth(line);
 			const linePadding = " ".repeat(Math.max(0, contentWidth - lineWidth));
 			result.push(`${leftPadding}${line}${linePadding}${rightPadding}`);
@@ -810,14 +818,15 @@ export class Editor implements Component, Focusable {
 			this.scrollOffset = scrollOffset;
 			if (this.wheelScrollOffset !== undefined) this.wheelScrollOffset = scrollOffset;
 			this.renderedVisibleLineCount = visibleLines.length;
-			this.renderedAutocompleteHeight = Math.min(autocompleteResult.length, autocompleteHeight);
+			this.renderedAutocompleteHeight = autocompleteResult.length;
+			this.autocompleteRowBudget = autocompleteRowBudget;
 		}
 
 		return result;
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		const autocompleteStartRow = this.renderedVisibleLineCount + 2;
+		const autocompleteStartRow = this.renderedVisibleLineCount + EDITOR_BORDER_ROWS;
 		if (
 			this.autocompleteState &&
 			this.autocompleteList &&
@@ -828,13 +837,16 @@ export class Editor implements Component, Focusable {
 			const maxPadding = Math.max(0, Math.floor((event.width - 1) / 2));
 			const paddingX = Math.min(this.paddingX, maxPadding);
 			const contentWidth = Math.max(1, event.width - paddingX * 2);
-			const result = this.autocompleteList.handleMouse({
-				...event,
-				x: event.x - paddingX,
-				y: event.y - autocompleteStartRow,
-				width: contentWidth,
-				height: this.renderedAutocompleteHeight,
-			});
+			const result = this.autocompleteList.handleMouse(
+				{
+					...event,
+					x: event.x - paddingX,
+					y: event.y - autocompleteStartRow,
+					width: contentWidth,
+					height: this.renderedAutocompleteHeight,
+				},
+				this.autocompleteRowBudget,
+			);
 			return result ? { ...result, focus: true } : undefined;
 		}
 
@@ -951,7 +963,7 @@ export class Editor implements Component, Focusable {
 		}
 
 		// Handle autocomplete mode
-		if (this.autocompleteState && this.autocompleteList) {
+		if (this.isShowingAutocomplete() && this.autocompleteList) {
 			if (kb.matches(data, "tui.select.cancel")) {
 				this.cancelAutocomplete();
 				return;
@@ -963,7 +975,7 @@ export class Editor implements Component, Focusable {
 				kb.matches(data, "tui.select.pageUp") ||
 				kb.matches(data, "tui.select.pageDown")
 			) {
-				this.autocompleteList.handleInput(data);
+				this.autocompleteList.handleInput(data, this.autocompleteRowBudget);
 				return;
 			}
 
@@ -2661,7 +2673,7 @@ export class Editor implements Component, Focusable {
 			return;
 		}
 
-		if (options.force && options.explicitTab && suggestions.items.length === 1) {
+		if (options.force && options.explicitTab && suggestions.items.length === 1 && this.autocompleteRowBudget > 0) {
 			this.insertCompletion(suggestions.items[0]!, suggestions.prefix);
 			if (this.onChange) this.onChange(this.getText());
 			this.tui.requestRender();
@@ -2799,7 +2811,7 @@ export class Editor implements Component, Focusable {
 	 * the list no longer fits the text (closed without a change, see currentAutocompletePrefix).
 	 */
 	private applySelectedCompletion(): "applied" | "stale" | "none" {
-		if (!this.autocompleteState || !this.autocompleteList || !this.autocompleteProvider) {
+		if (!this.isShowingAutocomplete() || !this.autocompleteList || !this.autocompleteProvider) {
 			return "none";
 		}
 		const selected = this.autocompleteList.getSelectedItem();
@@ -2814,7 +2826,7 @@ export class Editor implements Component, Focusable {
 	}
 
 	public isShowingAutocomplete(): boolean {
-		return this.autocompleteState !== null;
+		return this.autocompleteState !== null && this.autocompleteRowBudget > 0;
 	}
 
 	private updateAutocomplete(): void {

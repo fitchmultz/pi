@@ -874,6 +874,73 @@ await describe("Bounded-height editor rendering", async () => {
 		return { tui, editor, widgets, rows, borders };
 	}
 
+	await it("keeps the selected completion visible and suspends the menu when only draft chrome fits (#1041)", async (t) => {
+		const terminal = new VirtualTerminal(64, 7);
+		const { tui, editor, rows, borders } = mountDock(terminal, (ui) => new Editor(ui, theme));
+		t.after(() => tui.stop({ preserveScreen: true }));
+		const submitted: string[] = [];
+		editor.onSubmit = (text) => {
+			submitted.push(text);
+		};
+		editor.setAutocompleteProvider({
+			getSuggestions: async (lines, line, col) => {
+				const prefix = (lines[line] ?? "").slice(0, col);
+				if (prefix !== "p" && prefix !== "s") {
+					return null;
+				}
+				const matches = prefix === "p" ? ["project-a", "project-b", "project-c"] : ["single"];
+				return { prefix, items: matches.map((value) => ({ value, label: value })) };
+			},
+			applyCompletion,
+		});
+		editor.setText("previous\np");
+		terminal.sendInput("\t");
+		await terminal.waitForRender(tui);
+		assert.deepEqual(borders(), [1, 3]);
+		assert.equal(rows()[2], "p");
+		assert.equal(rows()[4], "→ project-a");
+		terminal.sendInput("\x1b[6~");
+		await terminal.waitForRender(tui);
+		assert.equal(rows()[4], "→ project-b");
+
+		terminal.resize(64, 6);
+		await terminal.waitForRender(tui);
+		assert.deepEqual(borders(), [1, 3]);
+		assert.equal(editor.isShowingAutocomplete(), false);
+		terminal.sendInput("\t");
+		assert.equal(editor.getText(), "previous\np");
+		terminal.resize(64, 7);
+		await terminal.waitForRender(tui);
+		assert.equal(rows()[4], "→ project-b");
+		terminal.sendInput("\x1b[<65;3;5M");
+		await terminal.waitForRender(tui);
+		assert.equal(rows()[4], "→ project-c");
+		terminal.sendInput("\x1b[<0;3;5M");
+		terminal.sendInput("\x1b[<0;3;5m");
+		await terminal.waitForRender(tui);
+		assert.equal(editor.getText(), "previous\nproject-c");
+
+		editor.setText("previous\np");
+		terminal.sendInput("\t");
+		await terminal.waitForRender(tui);
+		terminal.resize(64, 6);
+		await terminal.waitForRender(tui);
+		terminal.sendInput("\x1b[A");
+		assert.equal(editor.getCursor().line, 0);
+		terminal.sendInput("\r");
+		assert.deepEqual(submitted, ["previous\np"]);
+
+		editor.setText("s");
+		terminal.sendInput("\t");
+		await terminal.waitForRender(tui);
+		assert.equal(editor.getText(), "s");
+		terminal.resize(64, 7);
+		await terminal.waitForRender(tui);
+		assert.equal(rows()[4], "→ single");
+		terminal.sendInput("\t");
+		assert.equal(editor.getText(), "single");
+	});
+
 	await it("keeps five draft rows at 64x12 and keeps both borders through growth, landscape, and cover-screen paste", async (t) => {
 		const terminal = new VirtualTerminal(64, 12);
 		const { tui, editor, widgets, rows, borders } = mountDock(terminal, (ui) => new Editor(ui, theme));
