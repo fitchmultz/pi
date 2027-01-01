@@ -424,8 +424,11 @@ await test("scopes Linux and macOS independently, with narrower macOS coverage o
 		["packages/evals/test/fixture.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/tui/src/tui.ts", ["coding-agent", "other"], ["coding-agent", "other"], []],
 		["packages/agent/src/agent.ts", ["coding-agent", "other"], ["coding-agent", "other"], []],
-		["apps/roam/src/page.ts", ["roam"], []],
-		["apps/roam/package.json", ["roam"], []],
+		["apps/roam/src/page.ts", ["roam"], [], []],
+		["apps/roam/package.json", ["roam"], [], []],
+		["apps/roam/plugins/prompt/skills-form.tsx", ["roam"], [], []],
+		["apps/roam/plugins/shell-env/registry-watch.ts", ["roam"], [], []],
+		["apps/roam/plugins/shell-env/README.md", ["roam"], [], []],
 		["packages/mcp/src/client.ts", ["coding-agent", "other", "roam"], []],
 		["packages/ai/catalog/providers/openai.ts", ["coding-agent", "other", "durable", "roam"], []],
 		["packages/codemode/src/runtime/host.ts", ["coding-agent", "other", "durable", "roam"], []],
@@ -508,24 +511,21 @@ await test("Darwin-sensitive PR paths select only their macOS suites and leave o
 		["packages/tui/src/wheel-scroll.ts", ["coding-agent", "other"], ["other"]],
 		["packages/tui/src/terminal.ts", ["coding-agent", "other"], ["other"]],
 		["packages/tui/src/alt-screen-search.ts", ["coding-agent", "other"], ["other"]],
+		["packages/coding-agent/src/core/footer-data-provider.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/core/tools/local-shell.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/src/utils/fs-watch.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/utils/shell.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/utils/clipboard.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/utils/fork-update.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/utils/open-browser.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/utils/paths.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/utils/tools-manager.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/src/extensions/background-command/watch.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/extensions/restart/watch.ts", ["coding-agent"], ["coding-agent"]],
-		["packages/chord/native/darwin/watch.c", all, ["chord"]],
-		["packages/chord/native/darwin/build.sh", all, ["chord"]],
-		["packages/chord/native/darwin/watch-arm64.node", all, ["chord"]],
-		["packages/chord/src/node/files/darwin-paths.ts", all, ["chord"]],
-		["packages/chord/src/node/files/file-watcher.ts", all, ["chord"]],
-		["packages/chord/test/node/files/darwin-paths.test.ts", all, ["chord"]],
-		["packages/chord/test/node/files/darwin-vnode.test.ts", all, ["chord"]],
-		["packages/chord/test/node/files/file-watcher.test.ts", all, ["chord"]],
-		["packages/chord/src/node/workers/lock.ts", all, ["chord"]],
-		["packages/chord/src/node/tui/actions.ts", all, ["chord"]],
+		["packages/coding-agent/test/footer-data-provider.test.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/test/footer-data-provider-reftable.test.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/test/footer-data-provider-watch.test.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/test/suite/background-command-native-watch.test.ts", ["coding-agent"], ["coding-agent"]],
 	];
 	for (const [path, linuxSuites, macSuites] of darwinPrCases) {
 		f.write(path);
@@ -536,12 +536,73 @@ await test("Darwin-sensitive PR paths select only their macOS suites and leave o
 		base = head;
 	}
 
+	// Chord's Darwin watch runtime paths also exercise CLI consumer Mac checks on PRs and pushes;
+	// unrelated Chord or test-only paths stay on the chord Mac lane alone.
+	/** @type {readonly (readonly [string, readonly string[]])[]} */
+	const chordDarwinCases = [
+		["packages/chord/native/darwin/watch.c", ["coding-agent", "chord"]],
+		["packages/chord/native/darwin/build.sh", ["coding-agent", "chord"]],
+		["packages/chord/native/darwin/watch-arm64.node", ["coding-agent", "chord"]],
+		["packages/chord/src/node/files/darwin-paths.ts", ["coding-agent", "chord"]],
+		["packages/chord/src/node/files/index.ts", ["coding-agent", "chord"]],
+		["packages/chord/native/darwin/test-kevent-fault.c", ["chord"]],
+		["packages/chord/src/node/files/file-watcher.ts", ["chord"]],
+		["packages/chord/test/node/files/darwin-paths.test.ts", ["chord"]],
+		["packages/chord/test/node/files/darwin-vnode.test.ts", ["chord"]],
+		["packages/chord/test/node/files/file-watcher.test.ts", ["chord"]],
+		["packages/chord/src/node/workers/lock.ts", ["chord"]],
+		["packages/chord/src/node/tui/actions.ts", ["chord"]],
+	];
+	for (const [path, macSuites] of chordDarwinCases) {
+		f.write(path);
+		const head = f.commit(`chord darwin ${path}`);
+		const pr = f.invoke(["--event", "pull_request", "--base", base, "--head", head]);
+		assertPlanned(pr, all, macSuites);
+		assert.equal(parseOutputs(pr.output)["mac-full"], "false", path);
+		const pushed = f.push(base, head);
+		assertPlanned(pushed, all, macSuites);
+		assert.equal(parseOutputs(pushed.output)["mac-full"], "true", path);
+		base = head;
+	}
+
+	// Roam native watch plugins ride the existing chord Mac lane without expanding Linux suites or MCP.
+	const roamMacChordPaths = [
+		"apps/roam/src/api/v1/server.ts",
+		"apps/roam/plugins/shell-env/env-watch.ts",
+		"apps/roam/plugins/shell-env/login-shell-env.ts",
+		"apps/roam/plugins/shell-env/server.ts",
+		"apps/roam/plugins/shell-env/test/env-watch.test.ts",
+		"apps/roam/plugins/shell-env/test/server.test.ts",
+		"apps/roam/plugins/prompt/instruction-reader.ts",
+		"apps/roam/plugins/prompt/instruction-server.ts",
+		"apps/roam/plugins/prompt/instruction-sources.ts",
+		"apps/roam/plugins/prompt/loads.ts",
+		"apps/roam/plugins/prompt/project-context.ts",
+		"apps/roam/plugins/prompt/server.ts",
+		"apps/roam/plugins/prompt/worker.ts",
+		"apps/roam/plugins/prompt/test/instruction-reader.test.ts",
+		"apps/roam/plugins/prompt/test/loads.test.ts",
+		"apps/roam/plugins/prompt/test/shared-project-context.test.ts",
+	];
+	for (const path of roamMacChordPaths) {
+		f.write(path);
+		const head = f.commit(`roam darwin ${path}`);
+		const pr = f.invoke(["--event", "pull_request", "--base", base, "--head", head]);
+		assertPlanned(pr, ["roam"], ["chord"]);
+		assert.equal(parseOutputs(pr.output)["mac-full"], "false", path);
+		const pushed = f.push(base, head);
+		assertPlanned(pushed, ["roam"], ["chord"]);
+		assert.equal(parseOutputs(pushed.output)["mac-full"], "true", path);
+		base = head;
+	}
+
 	/** @type {readonly (readonly [string, readonly string[], readonly string[]])[]} */
 	const nonDarwinPrCases = [
 		["packages/env/src/index.ts", ["other", "roam"], ["other"]],
 		// packages/env and durable Node env/conformance PR macOS coverage live in env.yml
 		// so ci.yml does not queue duplicate other/durable Mac lanes.
 		["packages/env/daemon/src/main.rs", ["other", "roam"], ["other"]],
+		["packages/env/daemon/src/watch/macos.rs", ["other", "roam"], ["other"]],
 		["packages/env/scripts/build-daemon.mjs", ["other", "roam"], ["other"]],
 		["packages/env/src/ssh.ts", ["other", "roam"], ["other"]],
 		["packages/durable/src/env/node-watch.ts", ["coding-agent", "other", "durable", "roam"], ["other", "durable"]],
@@ -1015,6 +1076,10 @@ await test("ci-gate accepts a verified matrix skip and independent macOS skip wh
 	// Pi Roam-only changes require every Linux shard but no runtime suites or MCP.
 	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "success", MCP_RESULT: "skipped" }), 0);
 	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "failure", MCP_RESULT: "skipped" }), 1);
+	// Roam native watch changes also require the macOS chord lane while keeping MCP skipped.
+	const roamWithMac = { SKIP_MATRIX: "false", SKIP_MAC: "false", TEST_RESULT: "success", MCP_RESULT: "skipped" };
+	assert.equal(check({ ...roamWithMac, MAC_TEST_RESULT: "success" }), 0);
+	assert.equal(check(roamWithMac), 1);
 	// Platform-independent JS changes require Linux + MCP while allowing test-mac to skip.
 	const linuxOnly = { SKIP_MATRIX: "false", SKIP_RUNTIME: "false", TEST_RESULT: "success" };
 	assert.equal(check(linuxOnly), 0);
@@ -1179,6 +1244,7 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 			pr: { buildDaemons: true, skipMac: false },
 			paths: [
 				"packages/env/daemon/src/main.rs",
+				"packages/env/daemon/src/watch/macos.rs",
 				"packages/env/daemon/Cargo.toml",
 				"packages/env/scripts/build-daemon.mjs",
 				"packages/env/package.json",
@@ -1395,5 +1461,29 @@ await test("every Linux apt-get step in ci.yml and env.yml configures backup DNS
 				);
 			}
 		}
+	}
+});
+
+await test("scripts/ci-mac.sh lists only existing test files and covers Darwin watch regressions", () => {
+	const script = readFileSync(join(repoRoot, "scripts/ci-mac.sh"), "utf8");
+	const paths = [...script.matchAll(/(?:packages\/[^\s\\"]+|scripts\/[^\s\\"]+|plugins\/[^\s\\"]+)\.test\.m?ts/g)].map(
+		([match]) => (match.startsWith("plugins/") ? `apps/roam/${match}` : match),
+	);
+	assert.ok(paths.length > 0);
+	for (const rel of paths) {
+		assert.ok(existsSync(join(repoRoot, rel)), `missing test referenced by scripts/ci-mac.sh: ${rel}`);
+	}
+	for (const required of [
+		"packages/coding-agent/test/footer-data-provider.test.ts",
+		"packages/coding-agent/test/footer-data-provider-reftable.test.ts",
+		"packages/coding-agent/test/footer-data-provider-watch.test.ts",
+		"packages/chord/test/node/files/darwin-paths.test.ts",
+		"apps/roam/plugins/shell-env/test/env-watch.test.ts",
+		"apps/roam/plugins/shell-env/test/server.test.ts",
+		"apps/roam/plugins/prompt/test/instruction-reader.test.ts",
+		"apps/roam/plugins/prompt/test/loads.test.ts",
+		"apps/roam/plugins/prompt/test/shared-project-context.test.ts",
+	]) {
+		assert.ok(paths.includes(required), `scripts/ci-mac.sh must cover ${required}`);
 	}
 });

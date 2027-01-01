@@ -1,8 +1,12 @@
+import { createHook } from "node:async_hooks";
 import { execFileSync, spawnSync } from "node:child_process";
 import type * as fs from "node:fs";
-import { mkdtempSync, rmSync, watchFile } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, watchFile, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import * as chordFiles from "@earendil-works/chord/files";
+import { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "@earendil-works/chord/files";
 import { expect, it, vi } from "vitest";
 import { FooterDataProvider } from "../src/core/footer-data-provider.ts";
 
@@ -11,47 +15,171 @@ vi.mock("fs", async (importOriginal) => {
 	return { ...original, watchFile: vi.fn<typeof fs.watchFile>(original.watchFile) };
 });
 
-it("detects reftable branch switches in the main checkout and linked worktree without polling", async ({ skip }) => {
-	const help = spawnSync("git", ["init", "-h"], { encoding: "utf8" });
-	if (!`${help.stdout}${help.stderr}`.includes("--ref-format")) {
-		skip("Git does not support reftable");
-	}
-	expect(vi.isMockFunction(watchFile)).toBe(true);
+type ReftableCheckout = {
+	readonly cwd: string;
+	readonly gitDir: string;
+	readonly branch: string;
+	readonly otherBranch: string;
+};
 
-	const root = mkdtempSync(join(tmpdir(), "footer-reftable-"));
+type ReftableFixture = {
+	readonly repo: string;
+	readonly checkouts: readonly ReftableCheckout[];
+};
+
+function git(cwd: string, ...args: string[]): string {
+	return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+}
+
+function supportsReftable(): boolean {
+	const help = spawnSync("git", ["init", "-h"], { encoding: "utf8" });
+	const helpText = `${help.stdout}${help.stderr}`;
+	return helpText.includes("--ref-format") || helpText.includes("--ref-storage-format");
+}
+
+function createReftableFixture(root: string): ReftableFixture {
 	const repo = join(root, "repo");
 	const worktree = join(root, "worktree");
-	const providers: FooterDataProvider[] = [];
-	const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" });
-	try {
-		git(root, "init", "--ref-format=reftable", "-b", "main", repo);
-		git(repo, "-c", "user.name=Pi Test", "-c", "user.email=pi@example.test", "commit", "--allow-empty", "-m", "Init");
-		git(repo, "branch", "main-other");
-		git(repo, "branch", "linked-other");
-		git(repo, "worktree", "add", "-b", "linked", worktree);
+	git(root, "init", "--ref-format=reftable", "-b", "main", repo);
+	git(repo, "-c", "user.name=Pi Test", "-c", "user.email=pi@example.test", "commit", "--allow-empty", "-m", "Init");
+	git(repo, "branch", "main-other");
+	git(repo, "branch", "linked-other");
+	git(repo, "worktree", "add", "-b", "linked", worktree);
+	const worktreeGitDir = git(worktree, "rev-parse", "--git-dir");
+	return {
+		repo,
+		checkouts: [
+			{ cwd: repo, gitDir: join(repo, ".git"), branch: "main", otherBranch: "main-other" },
+			{ cwd: worktree, gitDir: worktreeGitDir, branch: "linked", otherBranch: "linked-other" },
+		],
+	};
+}
 
-		for (const [cwd, branch, otherBranch] of [
-			[repo, "main", "main-other"],
-			[worktree, "linked", "linked-other"],
-		]) {
-			const provider = new FooterDataProvider(cwd);
-			providers.push(provider);
-			expect(provider.getGitBranch()).toBe(branch);
-			const changes: Array<string | null> = [];
-			provider.onBranchChange(() => changes.push(provider.getGitBranch()));
+const REFTABLE_SUPPORTED = supportsReftable();
 
-			// The startup reconciliation may catch the first switch. The second must be noticed
-			// by a watcher, even after Git has already atomically replaced tables.list once.
-			git(cwd, "switch", otherBranch);
-			await vi.waitFor(() => expect(changes).toEqual([otherBranch]), { timeout: 4000 });
-			git(cwd, "switch", branch);
-			await vi.waitFor(() => expect(changes).toEqual([otherBranch, branch]), { timeout: 4000 });
+it.skipIf(!REFTABLE_SUPPORTED)(
+	"detects reftable branch switches in the main checkout and linked worktree with portable fs.watch without polling",
+	async () => {
+		expect(vi.isMockFunction(watchFile)).toBe(true);
+		vi.mocked(watchFile).mockClear();
+
+		const root = mkdtempSync(join(tmpdir(), "footer-reftable-portable-"));
+		const providers: FooterDataProvider[] = [];
+		const availability = vi.spyOn(chordFiles, "DARWIN_PATH_WATCH_AVAILABLE", "get").mockReturnValue(false);
+		try {
+			const { checkouts } = createReftableFixture(root);
+			for (const { cwd, branch, otherBranch } of checkouts) {
+				const provider = new FooterDataProvider(cwd);
+				providers.push(provider);
+				expect(provider.getGitBranch()).toBe(branch);
+				const changes: Array<string | null> = [];
+				provider.onBranchChange(() => changes.push(provider.getGitBranch()));
+
+				// The startup reconciliation may catch the first switch. The second must be noticed
+				// by a watcher, even after Git has already atomically replaced tables.list once.
+				git(cwd, "switch", otherBranch);
+				await vi.waitFor(() => expect(changes).toEqual([otherBranch]), { timeout: 4000 });
+				git(cwd, "switch", branch);
+				await vi.waitFor(() => expect(changes).toEqual([otherBranch, branch]), { timeout: 4000 });
+			}
+			expect(watchFile).not.toHaveBeenCalled();
+		} finally {
+			availability.mockRestore();
+			for (const provider of providers) {
+				provider.dispose();
+			}
+			rmSync(root, { recursive: true, force: true });
 		}
-		expect(watchFile).not.toHaveBeenCalled();
-	} finally {
-		for (const provider of providers) {
-			provider.dispose();
+	},
+	20_000,
+);
+
+it.skipIf(!REFTABLE_SUPPORTED || !DARWIN_PATH_WATCH_AVAILABLE)(
+	"uses exact Darwin path watches for reftable checkouts without FSEvents, duplicate syncs, or unrelated .git wakeups",
+	async () => {
+		expect(vi.isMockFunction(watchFile)).toBe(true);
+		vi.mocked(watchFile).mockClear();
+
+		const root = mkdtempSync(join(tmpdir(), "footer-reftable-darwin-"));
+		const providers: FooterDataProvider[] = [];
+		const darwinWatchIds = new Set<number>();
+		let fsEventCreated = 0;
+		let darwinCallbacks = 0;
+		const hook = createHook({
+			init(id, type) {
+				if (type === "FSEVENTWRAP") {
+					fsEventCreated++;
+				} else if (type === "DarwinPathWatch") {
+					darwinWatchIds.add(id);
+				}
+			},
+			before(id) {
+				if (darwinWatchIds.has(id)) {
+					darwinCallbacks++;
+				}
+			},
+			destroy(id) {
+				darwinWatchIds.delete(id);
+			},
+		});
+		const syncSpy = vi.spyOn(DarwinPathWatcher.prototype, "sync");
+		const syncCallsFor = (headPath: string): number =>
+			syncSpy.mock.calls.filter(([paths]) => [...paths].includes(headPath)).length;
+
+		try {
+			const { repo, checkouts } = createReftableFixture(root);
+			hook.enable();
+			for (const { cwd, gitDir, branch, otherBranch } of checkouts) {
+				const headPath = join(gitDir, "HEAD");
+				const provider = new FooterDataProvider(cwd);
+				providers.push(provider);
+				expect(provider.getGitBranch()).toBe(branch);
+				expect(fsEventCreated).toBe(0);
+				expect(darwinWatchIds.size).toBeGreaterThan(0);
+				expect(syncCallsFor(headPath)).toBe(1);
+
+				const changes: Array<string | null> = [];
+				provider.onBranchChange(() => changes.push(provider.getGitBranch()));
+
+				// Drain startup refresh, then verify no duplicate startup sync and no unrelated .git wakeups.
+				await delay(650);
+				expect(syncCallsFor(headPath)).toBe(1);
+				darwinCallbacks = 0;
+				writeFileSync(join(cwd, "unrelated.txt"), `payload-${branch}\n`);
+				git(cwd, "add", "unrelated.txt");
+				writeFileSync(join(gitDir, "FETCH_HEAD"), "0000000000000000000000000000000000000000\tnot-for-merge\n");
+				mkdirSync(join(repo, ".git", "objects", "info", "deep"), { recursive: true });
+				writeFileSync(join(repo, ".git", "objects", "info", "deep", `obj-${branch}`), "data");
+				await delay(200);
+				expect(darwinCallbacks).toBe(0);
+				expect(changes).toEqual([]);
+
+				// Each atomic tables.list replacement re-syncs once on invalidation without duplicating scan-time sync.
+				const syncsBeforeSwitch = syncCallsFor(headPath);
+				git(cwd, "switch", otherBranch);
+				await vi.waitFor(() => expect(changes).toEqual([otherBranch]), { timeout: 4000 });
+				expect(syncCallsFor(headPath)).toBe(syncsBeforeSwitch + 1);
+				git(cwd, "switch", branch);
+				await vi.waitFor(() => expect(changes).toEqual([otherBranch, branch]), { timeout: 4000 });
+				expect(syncCallsFor(headPath)).toBe(syncsBeforeSwitch + 2);
+			}
+
+			expect(watchFile).not.toHaveBeenCalled();
+			expect(fsEventCreated).toBe(0);
+
+			for (const provider of providers) {
+				provider.dispose();
+			}
+			providers.length = 0;
+			await vi.waitFor(() => expect(darwinWatchIds.size).toBe(0), { timeout: 4000 });
+		} finally {
+			syncSpy.mockRestore();
+			for (const provider of providers) {
+				provider.dispose();
+			}
+			hook.disable();
+			rmSync(root, { recursive: true, force: true });
 		}
-		rmSync(root, { recursive: true, force: true });
-	}
-}, 20_000);
+	},
+	20_000,
+);

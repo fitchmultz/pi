@@ -37,6 +37,8 @@ fn finished_holder(scope: &str, id: &str) -> (Arc<Holder>, PathBuf, String, List
         state: Mutex::new(State {
             job: json!({"id": id, "state": "exited", "endedAt": now(), "end": 0, "exitCode": 0, "error": null}),
             sending: 0,
+            connections: 0,
+            delivery: Delivery::Serving,
             closing: false,
         }),
         changed: Condvar::new(),
@@ -61,6 +63,28 @@ fn failed_metadata_rename_removes_its_draft() {
     fs::remove_dir_all(folder).unwrap();
     assert!(result.is_err());
     assert!(!draft_exists);
+}
+
+#[cfg(unix)]
+#[test]
+fn repair_retries_terminal_publication_while_the_old_record_is_present() {
+    let scope = place::new_id();
+    let (holder, folder, file, mut listener) = finished_holder(&scope, "terminal-retry");
+    let draft = place::metadata_draft(&folder, &file);
+    fs::create_dir(&draft).unwrap();
+    holder.finish("exited", None, None);
+    assert_eq!(
+        jobs::metadata(&folder, &file).unwrap().unwrap()["endedAt"],
+        Value::Null
+    );
+    fs::remove_dir(&draft).unwrap();
+
+    assert!(repair_job_socket(&holder, &mut listener));
+    let saved = jobs::metadata(&folder, &file).unwrap().unwrap();
+    assert_eq!(saved["state"], "failed");
+    assert!(saved["endedAt"].is_u64());
+    assert!(holder.state.lock().unwrap().delivery == Delivery::Draining);
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[cfg(unix)]
@@ -893,6 +917,8 @@ fn clean_exit_retries_terminal_publication_while_the_claim_lock_is_held() {
         state: Mutex::new(State {
             job,
             sending: 0,
+            connections: 0,
+            delivery: Delivery::Serving,
             closing: false,
         }),
         changed: Condvar::new(),

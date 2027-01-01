@@ -105,6 +105,9 @@ case "$suite" in
 				packages/coding-agent/test/clipboard-image.test.ts \
 				packages/coding-agent/test/clipboard-image-native-errors.test.ts \
 				packages/coding-agent/test/clipboard-paste-file-paths.test.ts \
+				packages/coding-agent/test/footer-data-provider.test.ts \
+				packages/coding-agent/test/footer-data-provider-reftable.test.ts \
+				packages/coding-agent/test/footer-data-provider-watch.test.ts \
 				packages/coding-agent/test/paths.test.ts \
 				packages/coding-agent/test/tools-manager.test.ts \
 				packages/coding-agent/test/shell-config-cache.test.ts \
@@ -135,13 +138,15 @@ case "$suite" in
 		node scripts/build.mjs durable
 		;;
 	chord)
-		node scripts/build.mjs chord
+		node scripts/build.mjs ai chord
 		ANALYZE=1 packages/chord/native/darwin/build.sh
 		chord_native_out="$(mktemp -d "${TMPDIR:-/tmp}/chord-native-ci.XXXXXX")"
 		trap 'rm -rf -- "$chord_native_out"' EXIT
 		trap 'exit 130' INT
 		trap 'exit 143' TERM
 		packages/chord/native/darwin/build.sh "$chord_native_out"
+		roam_no_daemons="$chord_native_out/no-daemons"
+		mkdir -p "$roam_no_daemons"
 		if [[ "$pr_narrow" == 1 ]]; then
 			./test.sh -- env CHORD_DARWIN_WATCH_ADDON="$chord_native_out/watch-arm64.node" \
 				node node_modules/vitest/dist/cli.js --run \
@@ -151,9 +156,18 @@ case "$suite" in
 				packages/chord/test/node/files/darwin-vnode.test.ts \
 				packages/chord/test/node/workers/lock.test.ts \
 				packages/chord/test/node/tui/actions.test.ts
-			exit 0
+		else
+			./test.sh -- env CHORD_DARWIN_WATCH_ADDON="$chord_native_out/watch-arm64.node" scripts/test-suite.sh "$suite"
 		fi
-		./test.sh -- env CHORD_DARWIN_WATCH_ADDON="$chord_native_out/watch-arm64.node" scripts/test-suite.sh "$suite"
+		./test.sh -- env \
+			CHORD_DARWIN_WATCH_ADDON="$chord_native_out/watch-arm64.node" \
+			PI_ROAM_PI_ENV_DAEMONS="$roam_no_daemons" \
+			npm --prefix apps/roam test -- \
+			plugins/shell-env/test/env-watch.test.ts \
+			plugins/shell-env/test/server.test.ts \
+			plugins/prompt/test/instruction-reader.test.ts \
+			plugins/prompt/test/loads.test.ts \
+			plugins/prompt/test/shared-project-context.test.ts
 		exit 0
 		;;
 	env)

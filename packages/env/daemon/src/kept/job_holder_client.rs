@@ -1,6 +1,10 @@
 //! The kept job's request, reply, and log streaming protocol.
 
-use super::super::{PROTOCOL, Stream, jobs};
+use super::super::{
+    PROTOCOL, Stream,
+    job_record::{CHUNK, offset},
+    jobs,
+};
 use super::{Holder, failed};
 use crate::errors::Failure;
 use crate::exec::Message;
@@ -11,8 +15,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
-
-const CHUNK: u64 = 256 * 1024;
 
 pub(super) fn connection(holder: &Arc<Holder>, mut stream: Stream) {
     let Ok(Some(request)) = frame::read_frame(&mut stream) else {
@@ -39,15 +41,8 @@ pub(super) fn connection(holder: &Arc<Holder>, mut stream: Stream) {
         holder.changed.notify_all();
     }
     if remove {
+        // Preserve explicit removal's deadline even for a client that has stopped reading.
         std::process::exit(0);
-    }
-}
-
-fn offset(json: &Value, key: &str, default: u64) -> Result<u64, Failure> {
-    if json[key].is_null() {
-        Ok(default)
-    } else {
-        crate::number(json, key)
     }
 }
 

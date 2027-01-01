@@ -1,6 +1,7 @@
+import { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "@earendil-works/chord/files";
 import { type ExecFileException, execFile, spawnSync } from "child_process";
 import { existsSync, type FSWatcher, readFileSync, type Stats, unwatchFile, watchFile } from "fs";
-import { dirname, join } from "path";
+import { dirname, join, resolve } from "path";
 import { closeWatcher, FS_WATCH_RETRY_DELAY_MS, watchWithErrorHandler } from "../utils/fs-watch.ts";
 import { isWSL } from "../utils/wsl.ts";
 import { type GitPaths, readGitPaths } from "./git-head.ts";
@@ -82,6 +83,7 @@ export class FooterDataProvider {
 	private extensionStatuses = new Map<string, string>();
 	private cachedBranch: string | null | undefined = undefined;
 	private gitPaths: GitPaths | null | undefined = undefined;
+	private darwinWatcher: DarwinPathWatcher | null = null;
 	private headWatcher: FSWatcher | null = null;
 	private watchedFiles: Array<{ path: string; listener: (current: Stats, previous: Stats) => void }> = [];
 	private reftableWatchers: FSWatcher[] = [];
@@ -95,7 +97,7 @@ export class FooterDataProvider {
 
 	constructor(cwd: string) {
 		this.cwd = cwd;
-		this.gitPaths = findGitPaths(cwd);
+		this.gitPaths = findGitPaths(resolve(cwd));
 		this.setupGitWatcher();
 	}
 
@@ -156,7 +158,7 @@ export class FooterDataProvider {
 		}
 		this.clearGitWatchers();
 		this.cachedBranch = undefined;
-		this.gitPaths = findGitPaths(cwd);
+		this.gitPaths = findGitPaths(resolve(cwd));
 		this.setupGitWatcher();
 		this.notifyBranchChange();
 	}
@@ -247,6 +249,8 @@ export class FooterDataProvider {
 	}
 
 	private clearGitWatchers(): void {
+		this.darwinWatcher?.close();
+		this.darwinWatcher = null;
 		closeWatcher(this.headWatcher);
 		this.headWatcher = null;
 		for (const { path, listener } of this.watchedFiles) {
@@ -291,13 +295,52 @@ export class FooterDataProvider {
 		this.scheduleGitWatcherRetry();
 	}
 
-	private setupGitWatcher(): void {
-		this.clearGitWatchers();
+	private getDarwinWatchPaths(): string[] {
+		if (!this.gitPaths) return [];
+		const headPath = this.gitPaths.headPath;
+		const gitDir = dirname(headPath);
+		const commonGitDir = this.gitPaths.commonGitDir;
+		const paths = [headPath];
+		for (const dir of gitDir === commonGitDir ? [gitDir] : [commonGitDir, gitDir]) {
+			const reftableDir = join(dir, "reftable");
+			if (existsSync(reftableDir)) {
+				paths.push(join(reftableDir, "tables.list"));
+			}
+		}
+		return paths;
+	}
+
+	private handleDarwinWatchChange(paths: readonly string[], uncertain: ReadonlySet<string>): void {
+		if (this.disposed || !this.darwinWatcher) return;
+		if (!paths.some((path) => !uncertain.has(path))) return;
+		try {
+			this.darwinWatcher.sync(this.getDarwinWatchPaths());
+		} catch {
+			this.handleGitWatcherError();
+		}
+		this.scheduleRefresh();
+	}
+
+	private setupDarwinGitWatcher(): boolean {
+		const watcher = new DarwinPathWatcher(
+			(paths, uncertain) => this.handleDarwinWatchChange(paths, uncertain),
+			() => this.handleGitWatcherError(),
+		);
+		try {
+			watcher.sync(this.getDarwinWatchPaths());
+		} catch {
+			watcher.close();
+			return false;
+		}
+		this.darwinWatcher = watcher;
+		return true;
+	}
+
+	private setupFsWatchers(pollGitHead: boolean): void {
 		if (!this.gitPaths) return;
 
 		const gitDir = dirname(this.gitPaths.headPath);
 		const commonGitDir = this.gitPaths.commonGitDir;
-		const pollGitHead = shouldPollGitHead(this.gitPaths.repoDir);
 
 		// Watch the directory containing HEAD, not HEAD itself.
 		// Git uses atomic writes (write temp, rename over HEAD), which changes the inode.
@@ -343,6 +386,20 @@ export class FooterDataProvider {
 
 		// Catch changes missed while native watchers and polling baselines are starting.
 		this.scheduleRefresh();
+	}
+
+	private setupGitWatcher(): void {
+		this.clearGitWatchers();
+		if (!this.gitPaths) return;
+
+		const pollGitHead = shouldPollGitHead(this.gitPaths.repoDir);
+		if (!pollGitHead && DARWIN_PATH_WATCH_AVAILABLE && this.setupDarwinGitWatcher()) {
+			// Catch changes missed while native watchers are starting.
+			this.scheduleRefresh();
+			return;
+		}
+
+		this.setupFsWatchers(pollGitHead);
 	}
 }
 

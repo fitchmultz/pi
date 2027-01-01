@@ -34,7 +34,7 @@ export function newPlace(): Place {
 			}
 		} finally {
 			await Promise.all([connection, ...place.connections].map((entry) => entry.close()));
-			rmSync(tmp, { recursive: true, force: true });
+			rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 		}
 	});
 	return place;
@@ -53,7 +53,7 @@ export function connectTo(place: Place): Connection {
 	return connection;
 }
 
-function runtimeFolder(place: Place): string {
+export function runtimeFolder(place: Place): string {
 	const name = readdirSync(place.tmpdir).find((entry) => entry.startsWith("pi-env-"));
 	if (name === undefined) {
 		throw new Error(`no runtime folder in ${place.tmpdir}`);
@@ -166,8 +166,11 @@ export function isJsonObject(value: unknown): value is Json {
 
 export function findJobMetadata(place: Place, jobId: string): { path: string; metadata: ParsedMetadata } {
 	const root = runtimeFolder(place);
-	for (const scopeDir of readdirSync(root)) {
-		const scopePath = join(root, scopeDir);
+	for (const entry of readdirSync(root, { withFileTypes: true })) {
+		if (!entry.isDirectory()) {
+			continue;
+		}
+		const scopePath = join(root, entry.name);
 		for (const file of readdirSync(scopePath)) {
 			if (!file.startsWith("j-") || !file.endsWith(".json")) {
 				continue;

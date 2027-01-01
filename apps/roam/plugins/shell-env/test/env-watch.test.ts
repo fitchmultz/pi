@@ -22,17 +22,20 @@
 // error; no file is watched itself elsewhere, nor a folder or a missing file; a file's stamp hashed in chunks; a
 // folder's stamp is its entries' names (nothing below it read), stamps compared field by field; a pipe's stamp is
 // nothing, never read (a read of one may never end), also one the path became after its check.
+// Apple Silicon also runs real login-shell controls: no home-tree stream or comparison for unrelated writes, with
+// edits and relinks still delivered, and unrelated snippet names listed without hashing startup files.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fsSync, { mkdirSync, rmSync } from "node:fs";
-import fs, { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import fs, { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
+import { DARWIN_PATH_WATCH_AVAILABLE } from "@earendil-works/pi-roam/v1/server";
 import { eventually } from "../../../test/until.ts";
 import {
 	EnvWatch,
@@ -44,7 +47,7 @@ import {
 	systemWatchDeps,
 	type WatchDeps,
 } from "../env-watch.ts";
-import type { ShellRead } from "../login-shell-env.ts";
+import { runShell, type ShellRead } from "../login-shell-env.ts";
 import type { RegistryHandlers } from "../registry-watch.ts";
 
 /** A timer of the stand-in clock. */
@@ -208,8 +211,8 @@ async function drained(): Promise<void> {
 }
 
 /** A watch on the stand-in machine, recording what it tells. */
-function watching(): EnvWatch {
-	return new EnvWatch(m.deps, {
+function watching(deps = m.deps): EnvWatch {
+	return new EnvWatch(deps, {
 		changed: (name, value) => m.told.push([name, value]),
 		unread: () => m.readsTold.push("unread"),
 		resumed: () => m.readsTold.push("resumed"),
@@ -219,6 +222,33 @@ function watching(): EnvWatch {
 
 /** The folders watched now (not closed). */
 const open = () => [...m.folders].filter(([, { closed }]) => !closed).map(([folder]) => folder);
+
+/** Follows a fixture's real login shell, recording the values it told. */
+function followShell(deps: WatchDeps) {
+	const values: (string | undefined)[] = [];
+	let failure: string | undefined;
+	const watch = new EnvWatch(deps, {
+		changed: (_name, value) => values.push(value),
+		unread: () => {
+			failure = "the login shell could not be read";
+		},
+		resumed: () => {
+			failure = "the login shell lost its watch";
+		},
+		stopped: (reason) => {
+			failure = `the login shell watch stopped: ${reason.kind}`;
+		},
+	});
+	watch.follow(new Set(["PI_SHELL_WATCH_TEST"]));
+	return {
+		values,
+		seen: async (count: number) => {
+			await eventually(async () => values.length >= count || failure !== undefined, Boolean);
+			assert.equal(failure, undefined);
+		},
+		close: () => watch.close(),
+	};
+}
 
 describe("reading", () => {
 	it("tells every followed variable at the first read, a newly followed one read at once", async () => {
@@ -374,6 +404,32 @@ describe("watching the startup files", () => {
 		await drained();
 		assert.equal(m.reads, 5, "a later change reads again; its own write again reads nothing more");
 		watch.close();
+	});
+
+	it("verifies a startup file removed and recreated during consecutive reads", async () => {
+		const startup = "/home/ann/.zshrc";
+		m.stamps.set(startup, "initial");
+		m.answer = () => {
+			if (m.reads === 2) m.stamps.set(startup, "edited");
+			if (m.reads === 3) m.stamps.delete(startup);
+			if (m.reads === 4) m.stamps.set(startup, "recreated");
+			// In each case the external change landed after the shell had already sourced the startup file.
+			return shell(
+				m.reads < 4 ? { OPENAI_API_KEY: "sk-before-removal" } : m.reads === 4 ? {} : { OPENAI_API_KEY: "sk-after" },
+			);
+		};
+		const watch = watching();
+		try {
+			watch.follow(new Set(["OPENAI_API_KEY"]));
+			await drained();
+			assert.deepEqual(m.told, [
+				["OPENAI_API_KEY", "sk-before-removal"],
+				["OPENAI_API_KEY", undefined],
+				["OPENAI_API_KEY", "sk-after"],
+			]);
+		} finally {
+			watch.close();
+		}
 	});
 
 	it("reads nothing when the file's content is unchanged, and ignores another file of the folder", async () => {
@@ -613,6 +669,40 @@ describe("a folder's watch failing", () => {
 		watch.close();
 	});
 
+	it("compares a confirmed path change after an immediate read failed", async () => {
+		const startup = "/home/ann/.zshrc";
+		let invalidate: () => void = () => assert.fail("the native path watch has not started");
+		const watch = watching({
+			...m.deps,
+			openPaths: (changed) => {
+				invalidate = () => changed([startup], new Set());
+				return { sync: () => {}, close: () => {} };
+			},
+		});
+		try {
+			m.stamps.set(startup, "original");
+			m.answer = () => shell({ OPENAI_API_KEY: "sk-original" });
+			watch.follow(new Set(["OPENAI_API_KEY"]));
+			await drained();
+			m.stamps.set(startup, "edited");
+			invalidate();
+			m.answer = () => new Error("temporarily unreadable");
+			watch.follow(new Set(["OPENAI_API_KEY", "GEMINI_API_KEY"]));
+			await drained();
+			assert.deepEqual(m.readsTold, ["unread"]);
+			m.answer = () => shell({ OPENAI_API_KEY: "sk-edited" });
+			settle();
+			await drained();
+			assert.deepEqual(m.readsTold, ["unread", "resumed"]);
+			assert.deepEqual(m.told.slice(1), [
+				["OPENAI_API_KEY", "sk-edited"],
+				["GEMINI_API_KEY", undefined],
+			]);
+		} finally {
+			watch.close();
+		}
+	});
+
 	it("stops at once for a shell that is not read", async () => {
 		m.answer = () => ({ kind: "skipped", shell: "nu" });
 		const watch = watching();
@@ -744,6 +834,21 @@ describe("a folder's watch on this machine", () => {
 		);
 	};
 
+	/** Exercise fish's discovery without installing fish: sh sources the same fixture entries at startup. */
+	const fishDeps = async (home: string) => {
+		await writeFile(
+			join(home, ".profile"),
+			'for snippet in "$HOME"/.config/fish/conf.d/*.fish; do [ ! -f "$snippet" ] || . "$snippet"; done\n',
+		);
+		return systemWatchDeps({
+			platform: process.platform,
+			shell: "/usr/bin/fish",
+			home,
+			env: { PATH: "/usr/bin:/bin", HOME: home },
+			run: (_file, args, options) => runShell("/bin/sh", args, options),
+		});
+	};
+
 	it("tells an entry made by its name", async () => {
 		const { start, events, next } = watched(root);
 		assert.equal(start.kind, "watching");
@@ -755,6 +860,217 @@ describe("a folder's watch on this machine", () => {
 		});
 		if (start.kind === "watching") start.watch.close();
 	});
+
+	it(
+		"follows a real login shell across target edits and relinks without subscribing to the home tree",
+		{ skip: !DARWIN_PATH_WATCH_AVAILABLE },
+		async (t) => {
+			const home = join(root, "home");
+			const build = join(home, "project", "build");
+			await mkdir(build, { recursive: true });
+			const target = join(root, "profile");
+			const startup = join(home, ".zshrc");
+			const setValue = (file: string, value: string) => writeFile(file, `export PI_SHELL_WATCH_TEST=${value}\n`);
+			await setValue(target, "original");
+			await symlink(target, startup);
+			const registered: string[] = [];
+			const watchFs = fsSync.watch;
+			t.mock.method(fsSync, "watch", (...args: Parameters<typeof watchFs>) => {
+				registered.push(String(args[0]));
+				return watchFs(...args);
+			});
+			syncBuiltinESMExports();
+			try {
+				const deps = systemWatchDeps({
+					platform: process.platform,
+					shell: "/bin/zsh",
+					home,
+					env: { PATH: "/usr/bin:/bin", HOME: home, ZDOTDIR: home },
+					run: runShell,
+				});
+				let siblingWrite: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+				const absent = join(home, ".zlogin");
+				const openPaths = deps.openPaths;
+				assert.ok(openPaths);
+				let timers = 0;
+				const watch = followShell({
+					...deps,
+					openPaths: (changed, failed) =>
+						openPaths((paths, uncertain) => {
+							changed(paths, uncertain);
+							if (uncertain.has(absent)) siblingWrite?.resolve();
+						}, failed),
+					timers: {
+						...deps.timers,
+						setTimeout: (fn, ms) => {
+							timers++;
+							return deps.timers.setTimeout(fn, ms);
+						},
+					},
+				});
+				try {
+					await watch.seen(1);
+					assert.deepEqual(watch.values, ["original"]);
+					assert.deepEqual(registered, [], "no fs.watch subscriptions, including the whole home subtree");
+					await setValue(target, "edited");
+					await watch.seen(2);
+					const hot = timers;
+					for (let index = 0; index < 100; index++) {
+						await writeFile(join(build, `${index}.log`), "unrelated build output");
+					}
+					const seenSibling = Promise.withResolvers<void>();
+					siblingWrite = seenSibling;
+					await writeFile(join(home, ".unrelated-watch-probe"), "unrelated entry");
+					await seenSibling.promise;
+					assert.equal(timers, hot, "neither nested writes nor a missing-name hint schedule a startup scan");
+					const replacement = join(root, "new-profile");
+					const newLink = join(home, ".zshrc.tmp");
+					await setValue(replacement, "relinked");
+					await symlink(replacement, newLink);
+					await rename(newLink, startup);
+					await watch.seen(3);
+					await setValue(replacement, "new-target-edited");
+					await watch.seen(4);
+					await rm(startup);
+					await watch.seen(5);
+					await setValue(startup, "recreated");
+					await watch.seen(6);
+					assert.deepEqual(watch.values, [
+						"original",
+						"edited",
+						"relinked",
+						"new-target-edited",
+						undefined,
+						"recreated",
+					]);
+					assert.deepEqual(registered, [], "the recreated path still needs no fs.watch subscription");
+				} finally {
+					watch.close();
+				}
+			} finally {
+				t.mock.restoreAll();
+				syncBuiltinESMExports();
+			}
+		},
+	);
+
+	it(
+		"reads only snippet names for unrelated entries and follows a newly added snippet",
+		{ skip: !DARWIN_PATH_WATCH_AVAILABLE },
+		async () => {
+			const conf = join(root, ".config", "fish", "conf.d");
+			await mkdir(conf, { recursive: true });
+			const first = join(conf, "a.fish");
+			const second = join(conf, "b.fish");
+			const setValue = (file: string, value: string) => writeFile(file, `export PI_SHELL_WATCH_TEST=${value}\n`);
+			await setValue(first, "original");
+			const deps = await fishDeps(root);
+			const paths: string[] = [];
+			let shells = 0;
+			const watch = followShell({
+				...deps,
+				read: (names) => {
+					shells++;
+					return deps.read(names);
+				},
+				stamp: async (path) => {
+					const stamp = await deps.stamp(path);
+					paths.push(path);
+					return stamp;
+				},
+			});
+			try {
+				await watch.seen(1);
+				// The initial scan and the verifying read's two scans finish at its final snippet directory.
+				await eventually(
+					async () => paths.filter((path) => path === "/etc/fish/conf.d").length,
+					(count) => count >= 3,
+				);
+				const before = shells;
+				paths.length = 0;
+				await writeFile(join(conf, "README.txt"), "not a startup snippet");
+				await eventually(async () => paths.includes(conf), Boolean);
+				assert.deepEqual(paths, [conf], "only the direct snippet folder was listed, with no startup file hashed");
+				assert.equal(shells, before, "a non-snippet entry does not read the shell");
+				await setValue(second, "added");
+				await watch.seen(2);
+				await rm(second);
+				await watch.seen(3);
+				assert.deepEqual(watch.values, ["original", "added", "original"]);
+			} finally {
+				watch.close();
+			}
+		},
+	);
+
+	for (const keepFirst of [true, false]) {
+		it(
+			`follows a second late fish snippet when the first ${keepFirst ? "is still discovered" : "was removed before discovery"}`,
+			{ skip: !DARWIN_PATH_WATCH_AVAILABLE },
+			async () => {
+				const conf = join(root, ".config", "fish", "conf.d");
+				await mkdir(conf, { recursive: true });
+				const first = join(conf, "a.fish");
+				const second = join(conf, "b.fish");
+				const deps = await fishDeps(root);
+				let reads = 0;
+				const watch = followShell({
+					...deps,
+					read: async (names) => {
+						const at = ++reads;
+						if (at === 3 && !keepFirst) await rm(first);
+						const result = await deps.read(names);
+						// Installation completes after the shell ran and readLoginShell discovered names, but
+						// before the watch stamps conf.d. Split the installs across two consecutive reads.
+						if (at === 2) await writeFile(first, "export PI_SHELL_WATCH_TEST=staged\n");
+						if (at === 3) await writeFile(second, "export PI_SHELL_WATCH_TEST=installed\n");
+						return result;
+					},
+				});
+				try {
+					await watch.seen(keepFirst ? 3 : 2);
+					assert.deepEqual(
+						watch.values,
+						keepFirst ? [undefined, "staged", "installed"] : [undefined, "installed"],
+					);
+				} finally {
+					watch.close();
+				}
+			},
+		);
+	}
+
+	it(
+		"keeps following other startup files when one is unreadable and picks it up when access returns",
+		{ skip: !DARWIN_PATH_WATCH_AVAILABLE || process.getuid?.() === 0 },
+		async () => {
+			const blocked = join(root, ".zprofile");
+			const startup = join(root, ".zshrc");
+			const setStartup = (prefix: string) =>
+				writeFile(startup, `export PI_SHELL_WATCH_TEST=${prefix}-\${PROFILE_VALUE:-unreadable}\n`);
+			await writeFile(blocked, "export PROFILE_VALUE=restored\n", { mode: 0o000 });
+			await setStartup("original");
+			const watch = followShell(
+				systemWatchDeps({
+					platform: process.platform,
+					shell: "/bin/zsh",
+					home: root,
+					env: { PATH: "/usr/bin:/bin", HOME: root, ZDOTDIR: root },
+					run: runShell,
+				}),
+			);
+			try {
+				await watch.seen(1);
+				await setStartup("edited");
+				await watch.seen(2);
+				await chmod(blocked, 0o600);
+				await watch.seen(3);
+				assert.deepEqual(watch.values, ["original-unreadable", "edited-unreadable", "edited-restored"]);
+			} finally {
+				watch.close();
+			}
+		},
+	);
 
 	it(
 		"watches a file itself on macOS, telling a change written right after its watch started",

@@ -1,5 +1,6 @@
 import { type BigIntStats, existsSync, type FSWatcher, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "@earendil-works/chord/files";
 import { closeWatcher, watchWithErrorHandler } from "../../utils/fs-watch.ts";
 import { type BackgroundCommandJob, backgroundCommandControlDirectory } from "./jobs.ts";
 
@@ -20,6 +21,8 @@ function directoryIdentity(path: string): BigIntStats | undefined {
 export class BackgroundCommandWatch {
 	private readonly watchers = new Map<string, FSWatcher>();
 	private readonly unavailable = new Set<string>();
+	private darwinPaths?: Set<string>;
+	private darwinWatcher?: DarwinPathWatcher;
 	private recovery?: NodeJS.Timeout;
 	private rootScanPending = false;
 	private readonly root: string;
@@ -28,9 +31,16 @@ export class BackgroundCommandWatch {
 	constructor(root: string, changed: () => void) {
 		this.root = root;
 		this.changed = changed;
+		if (DARWIN_PATH_WATCH_AVAILABLE) {
+			this.darwinPaths = new Set();
+		}
 	}
 
 	watchStorage(): Set<string> {
+		if (this.darwinPaths !== undefined) {
+			this.syncDarwin(this.darwinPaths);
+			return this.darwinPaths;
+		}
 		const parent = dirname(this.root);
 		let directory = parent;
 		let child = basename(this.root);
@@ -70,6 +80,11 @@ export class BackgroundCommandWatch {
 	}
 
 	watchJobs(paths: Set<string>, jobs: BackgroundCommandJob[], outstanding: boolean): void {
+		if (this.darwinPaths !== undefined) {
+			this.watchDarwinJobs(paths, jobs, outstanding);
+			this.updateRecovery(outstanding || this.darwinWatcher === undefined);
+			return;
+		}
 		for (const job of jobs) {
 			const control = backgroundCommandControlDirectory(join(this.root, job.id));
 			paths.add(control);
@@ -83,6 +98,9 @@ export class BackgroundCommandWatch {
 	}
 
 	close(): void {
+		this.darwinWatcher?.close();
+		this.darwinWatcher = undefined;
+		this.darwinPaths?.clear();
 		clearInterval(this.recovery);
 		this.recovery = undefined;
 		this.rootScanPending = false;
@@ -91,6 +109,57 @@ export class BackgroundCommandWatch {
 		}
 		this.watchers.clear();
 		this.unavailable.clear();
+	}
+
+	private syncDarwin(paths: Set<string>): void {
+		this.darwinWatcher ??= new DarwinPathWatcher(
+			(changed, uncertain) => {
+				// Creating a sibling can signal a missing edge. Only lasting changes matter for job delivery.
+				if (changed.some((path) => !uncertain.has(path))) {
+					this.changed();
+				}
+			},
+			() => {
+				this.darwinWatcher = undefined;
+				this.changed();
+			},
+		);
+		try {
+			// Only this session's job-ID directory needs direct-entry notifications.
+			this.darwinWatcher.sync(paths, [this.root]);
+		} catch {
+			this.darwinWatcher.close();
+			this.darwinWatcher = undefined;
+		}
+	}
+
+	private watchDarwinJobs(paths: Set<string>, jobs: BackgroundCommandJob[], outstanding: boolean): void {
+		const next = new Set<string>();
+		if (outstanding) {
+			next.add(`${this.root}.lock`);
+		}
+		for (const job of jobs) {
+			const directory = join(this.root, job.id);
+			next.add(join(directory, "job.json"));
+			next.add(join(backgroundCommandControlDirectory(directory), "state.json"));
+		}
+		let added = false;
+		for (const path of next) {
+			if (!paths.has(path)) {
+				added = true;
+				break;
+			}
+		}
+		if (added || next.size !== paths.size) {
+			this.darwinPaths = next;
+			if (this.darwinWatcher !== undefined) {
+				this.syncDarwin(next);
+				// New file watches were installed after the job snapshot. Cover changes in that gap.
+				if (added) {
+					this.changed();
+				}
+			}
+		}
 	}
 
 	private pruneWatchers(paths: Set<string>): void {

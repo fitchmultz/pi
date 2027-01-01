@@ -9,6 +9,7 @@
 mod attachment;
 mod holder;
 mod job_holder;
+mod job_record;
 pub mod jobs;
 mod place;
 

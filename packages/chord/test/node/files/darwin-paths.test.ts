@@ -1,7 +1,9 @@
+// Live Darwin path registrations and their logical invalidations.
 import { createHook } from "node:async_hooks";
 import {
 	appendFileSync,
 	chmodSync,
+	linkSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -18,6 +20,7 @@ import { waitFor } from "../../wait-for.ts";
 
 async function withGuard(
 	run: (root: string, guard: DarwinPathWatcher, changed: string[], uncertain: string[]) => Promise<void>,
+	mode?: ConstructorParameters<typeof DarwinPathWatcher>[2],
 ) {
 	const root = mkdtempSync(join(tmpdir(), "chord-path-guard-"));
 	const changed: string[] = [];
@@ -30,6 +33,7 @@ async function withGuard(
 			}
 		},
 		(error) => errors.push(error),
+		mode,
 	);
 	try {
 		await run(root, guard, changed, uncertain);
@@ -40,7 +44,144 @@ async function withGuard(
 	}
 }
 
+async function changesAtCheckpoint(barrier: string, changed: string[]): Promise<Set<string>> {
+	// This file write and the preceding mutations are ready in the same kqueue batch.
+	appendFileSync(barrier, "checkpoint");
+	await waitFor(() => expect(changed).toContain(barrier));
+	const paths = new Set(changed);
+	paths.delete(barrier);
+	changed.length = 0;
+	return paths;
+}
+
 describe.skipIf(!DARWIN_PATH_WATCH_AVAILABLE)("Darwin path topology", () => {
+	it("reports direct entries through an alias without routing changes to other roles on the same vnode", () =>
+		withGuard(async (root, guard, changed) => {
+			const dir = join(root, "actual");
+			const other = join(root, "other");
+			const nested = join(dir, "nested");
+			const deep = join(nested, "deep");
+			const alias = join(root, "alias");
+			const entries = `${alias}/.`;
+			const identity = join(root, "identity");
+			const barrier = join(root, "barrier");
+			const existing = join(dir, "existing");
+			const created = join(dir, "created");
+			mkdirSync(deep, { recursive: true });
+			mkdirSync(other);
+			symlinkSync("actual", alias);
+			symlinkSync("actual", identity);
+			writeFileSync(existing, "");
+			writeFileSync(barrier, "");
+			const paths = [root, dir, nested, identity, barrier];
+			const directories = [entries, nested];
+			guard.sync(paths, directories);
+
+			appendFileSync(existing, "child bytes");
+			writeFileSync(join(deep, "below both watches"), "");
+			mkdirSync(join(root, "unrelated"));
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set());
+
+			writeFileSync(created, "");
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([entries]));
+			renameSync(created, existing);
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([entries]));
+			rmSync(existing);
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([entries]));
+			mkdirSync(join(nested, "new direct directory"));
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([nested]));
+
+			symlinkSync("other", join(root, "replacement"));
+			renameSync(join(root, "replacement"), alias);
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([entries]));
+			guard.sync(paths, directories);
+			writeFileSync(join(dir, "old referent"), "");
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set());
+			writeFileSync(join(other, "new referent"), "");
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([entries]));
+		}));
+
+	it("keeps direct entry signals distinct from uncertain missing hints and watches a new directory after sync", () =>
+		withGuard(async (root, guard, changed, uncertain) => {
+			const parent = join(root, "parent");
+			const target = join(parent, "target");
+			const barrier = join(root, "barrier");
+			mkdirSync(parent);
+			writeFileSync(barrier, "");
+			guard.sync([barrier], [parent, target]);
+
+			mkdirSync(join(parent, "sibling"));
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([parent]));
+			expect(new Set(uncertain)).toEqual(new Set([target]));
+			uncertain.length = 0;
+
+			mkdirSync(target);
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([parent, target]));
+			expect(uncertain).toEqual([]);
+			guard.sync([barrier], [parent, target]);
+
+			writeFileSync(join(target, "entry"), "");
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([target]));
+			expect(uncertain).toEqual([]);
+		}));
+
+	it("keeps hard-link writes scoped to explicit file content targets", () =>
+		withGuard(async (root, guard, changed) => {
+			const file = join(root, "file");
+			const alias = join(root, "hard-link");
+			const directory = join(root, "file-blocking-directory");
+			const barrier = join(root, "barrier");
+			writeFileSync(file, "");
+			writeFileSync(barrier, "");
+			linkSync(file, alias);
+			linkSync(file, directory);
+			guard.sync([file, alias, join(directory, "blocked"), barrier], [root, directory]);
+
+			appendFileSync(directory, "shared file bytes");
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([file, alias]));
+			writeFileSync(join(root, "unrelated entry"), "");
+			expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([root]));
+		}));
+
+	it("releases the entry watch while keeping path identity and closes all remaining registrations", () =>
+		withGuard(async (root, guard, changed) => {
+			const dir = join(root, "dir");
+			const barrier = join(root, "barrier");
+			mkdirSync(dir);
+			writeFileSync(barrier, "");
+			const registrations = new Set<number>();
+			const hook = createHook({
+				init(id, type) {
+					if (type === "DarwinPathWatch") {
+						registrations.add(id);
+					}
+				},
+				destroy(id) {
+					registrations.delete(id);
+				},
+			});
+			hook.enable();
+			try {
+				guard.sync([dir, barrier]);
+				const identities = registrations.size;
+				guard.sync([dir, barrier], [dir]);
+				expect(registrations.size).toBe(identities + 1);
+				guard.sync([dir, barrier], [dir]);
+				expect(registrations.size).toBe(identities + 1);
+
+				guard.sync([dir, barrier]);
+				await waitFor(() => expect(registrations.size).toBe(identities));
+				mkdirSync(join(dir, "unwatched"));
+				expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set());
+				renameSync(dir, join(root, "moved"));
+				expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([dir]));
+				guard.close();
+				await waitFor(() => expect(registrations.size).toBe(0));
+			} finally {
+				hook.disable();
+			}
+		}));
+
 	it("bounds repeated registration races without losing existing coverage and recovers from one race", () =>
 		withGuard(async (root, guard, changed) => {
 			const kept = join(root, "kept");
@@ -182,6 +323,55 @@ describe.skipIf(!DARWIN_PATH_WATCH_AVAILABLE)("Darwin path topology", () => {
 			await waitFor(() => expect(changed).toContain(target));
 			expect(new Set(changed)).toEqual(new Set([target]));
 		}));
+
+	it.skipIf(process.getuid?.() === 0)("watches readable files while recovering denied files and their aliases", () =>
+		withGuard(async (root, guard, changed, uncertain) => {
+			const readable = join(root, "startup");
+			const denied = join(root, "denied");
+			const referent = join(root, "denied-referent");
+			const alias = join(root, "alias");
+			const replaced = join(root, "replaced");
+			const replacement = join(root, "replacement");
+			const barrier = join(root, "barrier");
+			const paths = [denied, alias, replaced, readable, barrier];
+			for (const path of [denied, referent, replaced]) {
+				writeFileSync(path, "unreadable", { mode: 0 });
+			}
+			symlinkSync("denied-referent", alias);
+			for (const path of [readable, replacement, barrier]) {
+				writeFileSync(path, "readable");
+			}
+			vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+			try {
+				guard.sync(paths);
+				expect(vi.getTimerCount()).toBe(1);
+				appendFileSync(readable, "watch remains live");
+				writeFileSync(join(root, "unrelated"), "");
+				expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([readable]));
+				expect(uncertain).toEqual([]);
+
+				renameSync(replacement, replaced);
+				expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([replaced]));
+				guard.sync(paths);
+				expect(vi.getTimerCount()).toBe(1);
+
+				chmodSync(denied, 0o600);
+				chmodSync(referent, 0o600);
+				vi.advanceTimersToNextTimer();
+				expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([denied, alias]));
+				expect(uncertain).toEqual([]);
+				guard.sync(paths);
+				expect(vi.getTimerCount()).toBe(0);
+
+				for (const path of [denied, referent, replaced]) {
+					appendFileSync(path, "native file coverage restored");
+				}
+				expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([denied, alias, replaced]));
+			} finally {
+				vi.useRealTimers();
+			}
+		}, "best-effort-files"),
+	);
 
 	it("checks only denied directories, using one timer that stops on unwatch or close", () =>
 		withGuard(async (root, guard) => {

@@ -1,28 +1,32 @@
 //! `pi-env hold-job`: one detached owner of a process group and its durable, byte-addressed output.
 
-use super::{ENDED_LIFETIME, Listener, detach_stdio, jobs, place, prepare_holder};
+use super::{
+    INFO_LIMIT, Listener, connect, detach_stdio, job_record, jobs, place, prepare_holder,
+    remove_address,
+};
 use crate::errors::Failure;
 use crate::exec::{self, Ending, ExecRequest, Groups, Message, Registered};
 use crate::sys::{self, Input, Launch};
 use serde_json::{Value, json};
-use std::fs::{self, File, OpenOptions};
+#[cfg(all(test, unix))]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 #[path = "job_holder_client.rs"]
 mod client;
 
 use client::connection;
+use job_record::{LogMode, now, open as open_log, remaining};
 
-const INTERRUPTED: &str = "job holder exited unexpectedly";
-const LOG_LIMIT: u64 = 1024 * 1024;
 const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// How long to wait before retrying a claim check whose ownership is still unresolved.
 const CLAIM_RETRY: Duration = Duration::from_millis(10);
@@ -32,7 +36,16 @@ const CLAIM_RETRY_BUDGET: Duration = Duration::from_secs(5);
 struct State {
     job: Value,
     sending: usize,
+    connections: usize,
+    delivery: Delivery,
     closing: bool,
+}
+
+#[derive(PartialEq, Eq)]
+enum Delivery {
+    Serving,
+    PendingPublication,
+    Draining,
 }
 
 impl State {
@@ -40,9 +53,7 @@ impl State {
         !self.job["endedAt"].is_null()
     }
     fn end(&self) -> Result<u64, Failure> {
-        self.job["end"]
-            .as_u64()
-            .ok_or_else(|| Failure::new("EIO", "invalid job log end"))
+        job_record::end(&self.job)
     }
     fn ended_at(&self) -> Result<u64, Failure> {
         self.job["endedAt"]
@@ -111,13 +122,6 @@ fn join_log_reader(reader: thread::JoinHandle<io::Result<()>>) -> io::Result<()>
         .map_err(|_| io::Error::other("job log reader panicked"))?
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 fn failed(e: io::Error) -> Failure {
     Failure::new("spawn_error", e.to_string())
 }
@@ -151,86 +155,9 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
-enum LogMode {
-    New,
-    Interrupted,
-    Finished,
-}
-
-fn open_log(path: &str, mode: LogMode) -> io::Result<File> {
-    let path = Path::new(path);
-    let fresh = matches!(mode, LogMode::New);
-    let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
-    if fresh && let Some(parent) = parent {
-        fs::create_dir_all(parent)?;
-    }
-    let mut options = OpenOptions::new();
-    options
-        .read(true)
-        .write(!matches!(mode, LogMode::Finished))
-        .create(fresh);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let log = options.open(path)?;
-    if !log.metadata()?.is_file() {
-        return Err(io::Error::other("job log must be a regular file"));
-    }
-    if fresh {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            log.set_permissions(fs::Permissions::from_mode(0o600))?;
-        }
-        log.set_len(0)?;
-        #[cfg(unix)]
-        File::open(parent.unwrap_or_else(|| Path::new(".")))?.sync_all()?;
-    }
-    Ok(log)
-}
-
-fn remaining(ended_at: u64, current: u64) -> Duration {
-    ENDED_LIFETIME.saturating_sub(Duration::from_millis(current.saturating_sub(ended_at)))
-}
-
-/// Only a missing record permits a launch. A replacement holder serves the original log, even if it died before
-/// reporting the spawn. An interrupted job's actual file length is the last committed output boundary we have.
-fn restore(mut job: Value, scope: &str, id: &str, file: &str) -> Result<Value, Failure> {
-    if job["scope"] != scope || job["id"] != id || job["fileId"] != file {
-        return Err(jobs::unknown());
-    }
-    if job["end"].as_u64().is_none() || !job["logPath"].is_string() {
-        return Err(Failure::new("EIO", "invalid job metadata"));
-    }
-    if matches!(job["state"].as_str(), Some("running" | "starting")) {
-        #[cfg(unix)]
-        if let Some(pid) = job["pid"].as_u64().and_then(|n| u32::try_from(n).ok())
-            && let Some(stamp) = job["stamp"].as_u64()
-        {
-            sys::end_orphan(pid, stamp);
-        }
-        job["state"] = json!("failed");
-        job["error"] = json!(INTERRUPTED);
-        job["endedAt"] = json!(now());
-    } else if job["endedAt"].as_u64().is_none() {
-        return Err(Failure::new("EIO", "invalid job end time"));
-    }
-    let Some(fields) = job.as_object_mut() else {
-        return Err(jobs::unknown());
-    };
-    for field in ["scope", "fileId", "holder", "holderStamp", "stamp"] {
-        fields.remove(field);
-    }
-    Ok(job)
-}
-
 fn run(folder: PathBuf, file: &str, json: Value) -> Result<(), Failure> {
     run_with_serve_spawner(folder, file, json, |task| {
-        thread::Builder::new().spawn(task).map(drop)
+        thread::Builder::new().spawn(task)
     })
 }
 
@@ -238,7 +165,7 @@ fn run_with_serve_spawner(
     folder: PathBuf,
     file: &str,
     json: Value,
-    spawn_serve: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+    spawn_serve: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<thread::JoinHandle<()>>,
 ) -> Result<(), Failure> {
     let (scope, id) = jobs::key(&json)?;
     let request = match json["op"].as_str() {
@@ -254,12 +181,22 @@ fn run_with_serve_spawner(
         report(json!({"existing":true}));
         return Ok(());
     };
-    let old = jobs::metadata(&folder, file)?;
-    let interrupted = old
-        .as_ref()
-        .is_some_and(|job| matches!(job["state"].as_str(), Some("starting" | "running")));
-    let (job, request) = match (old, request) {
-        (Some(old), _) => (restore(old, scope, id, file)?, None),
+    let mut log_stamp = Value::Null;
+    let (job, request) = match (jobs::metadata(&folder, file)?, request) {
+        (Some(old), Some(_)) => {
+            job_record::check(&old, scope, id, file)?;
+            report(json!({"existing":true}));
+            return Ok(());
+        }
+        // An already running older daemon can exec the new binary during an upgrade.
+        (Some(mut old), None) => {
+            job_record::check(&old, scope, id, file)?;
+            if job_record::active(&old) {
+                job_record::interrupt(&mut old);
+            }
+            log_stamp = old["logStamp"].take();
+            (job_record::descriptor(old), None)
+        }
         (None, None) => {
             place::remove(&folder, file);
             return Err(jobs::unknown());
@@ -270,9 +207,7 @@ fn run_with_serve_spawner(
         ),
     };
     let fresh = request.is_some();
-    if let Some(end) = job["endedAt"].as_u64()
-        && remaining(end, now()).is_zero()
-    {
+    if job_record::expired(&job, now()) {
         place::remove(&folder, file);
         return Err(jobs::unknown());
     }
@@ -300,6 +235,8 @@ fn run_with_serve_spawner(
         state: Mutex::new(State {
             job,
             sending: 0,
+            connections: 0,
+            delivery: Delivery::Serving,
             closing: false,
         }),
         changed: Condvar::new(),
@@ -324,42 +261,36 @@ fn run_with_serve_spawner(
             .persist(&holder.state.lock().unwrap())
             .map_err(|e| cleanup(failed(e)))?;
         LogMode::New
-    } else if interrupted {
-        LogMode::Interrupted
     } else {
         LogMode::Finished
     };
     match open_log(&holder.log_path, mode) {
-        Ok(log) => {
-            let job = &mut holder.state.get_mut().unwrap().job;
-            // A crash before the PID was recorded may have left the previous file untouched.
-            if interrupted && !job["pid"].is_null() {
-                match log.sync_all().and_then(|()| log.metadata()) {
-                    Ok(metadata) => job["end"] = json!(metadata.len()),
-                    Err(e) => {
-                        job["end"] = json!(0);
-                        job["error"] = json!(format!("{INTERRUPTED}: {e}"));
-                    }
-                }
-            }
+        Ok(log)
+            if log_stamp.is_null()
+                || log
+                    .metadata()
+                    .is_ok_and(|meta| job_record::stamp(&log, &meta) == log_stamp) =>
+        {
             holder.log = Some(Mutex::new(log));
         }
         // No command was attempted. Let the caller fix the path and retry without leaving a detached holder.
         // Once we call launch, its failed commands still have the normal inspection and idempotency contract.
         Err(e) if fresh => return Err(cleanup(failed(e))),
-        Err(_) => {}
+        _ => {}
     }
     if !fresh {
-        holder
-            .persist(&holder.state.lock().unwrap())
-            .map_err(failed)?;
+        let mut meta = holder.state.lock().unwrap().job.clone();
+        if !log_stamp.is_null() {
+            meta["logStamp"] = log_stamp;
+        }
+        holder.write_metadata(meta).map_err(failed)?;
     }
     let holder = Arc::new(holder);
     let serving = holder.clone();
-    if let Err(e) = spawn_serve(Box::new(move || serve(&serving, listener))) {
-        drop(holder);
-        return Err(cleanup(failed(e)));
-    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = stop.clone();
+    let server = spawn_serve(Box::new(move || serve(&serving, listener, &stopping)))
+        .map_err(|e| cleanup(failed(e)))?;
     if let Some(request) = request {
         match launch(&holder, request) {
             Ok(running) => {
@@ -375,15 +306,41 @@ fn run_with_serve_spawner(
         report(json!({"existing":true}));
     }
     drop(json);
-    linger(&holder)
+    linger(&holder)?;
+    let mut state = holder.state.lock().unwrap();
+    state.delivery = Delivery::Draining;
+    // Prioritize complete delivery, with the original lifetime bounding an abandoned terminal stream.
+    let drain = remaining(state.ended_at()?, now()).max(INFO_LIMIT);
+    drop(
+        holder
+            .changed
+            .wait_timeout_while(state, drain, |s| s.connections != 0)
+            .unwrap(),
+    );
+    stop.store(true, Ordering::SeqCst);
+    // Wake a blocked accept. If a cleaner removed the address, the current accept deadline wakes it instead.
+    let _ = connect(&holder.folder, &holder.file);
+    let _ = server.join();
+    if holder.owns_claim() {
+        remove_address(&holder.folder, &holder.file);
+    }
+    Ok(())
 }
 
 fn linger(holder: &Holder) -> Result<(), Failure> {
     loop {
         let state = holder.state.lock().unwrap();
+        if state.delivery == Delivery::Draining || holder.relinquished.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         if state.closing {
             // An explicit removal owns the holder unless a busy claim rolls it back; wait for it to resolve.
-            let state = holder.changed.wait_while(state, |s| s.closing).unwrap();
+            let state = holder
+                .changed
+                .wait_while(state, |s| {
+                    s.closing && !holder.relinquished.load(Ordering::SeqCst)
+                })
+                .unwrap();
             drop(state);
             continue;
         }
@@ -410,17 +367,32 @@ fn linger(holder: &Holder) -> Result<(), Failure> {
         }
         let state = holder.state.lock().unwrap();
         if state.closing {
-            let state = holder.changed.wait_while(state, |s| s.closing).unwrap();
+            let state = holder
+                .changed
+                .wait_while(state, |s| {
+                    s.closing && !holder.relinquished.load(Ordering::SeqCst)
+                })
+                .unwrap();
             drop(state);
             continue;
         }
         let linger = remaining(state.ended_at()?, now());
         let (state, _) = holder
             .changed
-            .wait_timeout_while(state, linger, |s| !s.closing)
+            .wait_timeout_while(state, linger, |s| {
+                !s.closing && s.delivery != Delivery::Draining
+            })
             .unwrap();
+        if state.delivery == Delivery::Draining {
+            return Ok(());
+        }
         if state.closing {
-            let state = holder.changed.wait_while(state, |s| s.closing).unwrap();
+            let state = holder
+                .changed
+                .wait_while(state, |s| {
+                    s.closing && !holder.relinquished.load(Ordering::SeqCst)
+                })
+                .unwrap();
             drop(state);
             continue;
         }
@@ -678,6 +650,7 @@ impl Holder {
                     self.relinquished.store(true, Ordering::SeqCst);
                     drop(claim);
                     place::remove(&self.folder, &self.file);
+                    self.changed.notify_all();
                     drop(state);
                     return Ok(());
                 }
@@ -777,12 +750,15 @@ impl Holder {
                     .ok_or_else(|| io::Error::other("cannot identify job leader"))?
             );
         }
-        let draft = place::metadata_draft(&self.folder, &self.file);
-        let mut record = File::create(&draft)?;
-        let published = (|| {
-            record.write_all(meta.to_string().as_bytes())?;
-            record.sync_all()?;
-            drop(record);
+        if let Some(log) = &self.log {
+            let log = log.lock().unwrap();
+            if meta["endedAt"].is_null() {
+                meta["logIdentity"] = job_record::identity(&log, &log.metadata()?);
+            } else if meta["logStamp"].is_null() {
+                meta["logStamp"] = job_record::stamp(&log, &log.metadata()?);
+            }
+        }
+        job_record::write(&self.folder, &self.file, &meta, || {
             #[cfg(test)]
             {
                 let hook = self.finish_hook.lock().unwrap().take();
@@ -791,16 +767,7 @@ impl Holder {
                     let _ = hook.release.recv();
                 }
             }
-            fs::rename(&draft, place::metadata(&self.folder, &self.file))
-        })();
-        if published.is_err() {
-            let _ = fs::remove_file(&draft);
-        }
-        published?;
-        // Publishing the record is part of the Unix launch gate. Sync its directory entry before acknowledging.
-        #[cfg(unix)]
-        File::open(&self.folder)?.sync_all()?;
-        Ok(())
+        })
     }
 
     fn write(&self, bytes: &[u8]) -> io::Result<()> {
@@ -862,19 +829,25 @@ impl Holder {
                 state.job["error"] = json!(pending_error.take());
                 state.job["exitCode"] = json!(status.map(sys::exit_code));
                 state.job["signal"] = json!(status.and_then(sys::exit_signal));
+                state.delivery = Delivery::PendingPublication;
                 terminal = true;
+            } else if state.delivery == Delivery::Draining {
+                break;
             }
             match outcome {
                 ClaimState::Owned => {
                     let unpublished = self.relinquished.load(Ordering::SeqCst)
                         || remaining(ended_at, now()).is_zero()
                         || !self.owns_claim();
-                    if !unpublished
-                        && let Err(e) = self.write_metadata(state.job.clone())
-                        && !self.relinquished.load(Ordering::SeqCst)
-                    {
-                        state.job["state"] = json!("failed");
-                        state.job["error"] = json!(e.to_string());
+                    if !unpublished {
+                        match self.write_metadata(state.job.clone()) {
+                            Ok(()) => state.delivery = Delivery::Draining,
+                            Err(e) if !self.relinquished.load(Ordering::SeqCst) => {
+                                state.job["state"] = json!("failed");
+                                state.job["error"] = json!(e.to_string());
+                            }
+                            Err(_) => (),
+                        }
                     }
                     self.changed.notify_all();
                     break;
@@ -903,10 +876,7 @@ impl Holder {
     }
 
     fn read(&self, offset: u64, end: u64, length: u64) -> Result<Vec<u8>, Failure> {
-        let available = end
-            .checked_sub(offset)
-            .ok_or_else(|| Failure::new("ERANGE", "offset past the job log"))?;
-        let count = available.min(length).min(LOG_LIMIT) as usize;
+        let count = job_record::count(offset, end, length)?;
         if count == 0 {
             return Ok(Vec::new());
         }
@@ -916,21 +886,36 @@ impl Holder {
             .ok_or_else(|| Failure::new("ENOENT", "job log is missing"))?
             .lock()
             .unwrap();
-        let bytes = crate::fs::pread(&file, &self.log_path, offset, count)?;
-        if bytes.len() != count {
-            return Err(Failure::new("EIO", "job log was truncated"));
-        }
-        Ok(bytes)
+        job_record::read(&file, &self.log_path, offset, count)
     }
 }
 
-fn serve(holder: &Arc<Holder>, mut listener: Listener) {
+fn serve(holder: &Arc<Holder>, mut listener: Listener, stop: &AtomicBool) {
+    let finished = |state: &State| {
+        stop.load(Ordering::SeqCst)
+            || holder.relinquished.load(Ordering::SeqCst)
+            || (state.delivery == Delivery::Draining && state.connections == 0)
+    };
     let mut checked = Instant::now();
     loop {
-        match listener.accept(Some(CHECK_INTERVAL.saturating_sub(checked.elapsed()))) {
-            Ok(Some(stream)) => {
-                let holder = holder.clone();
-                let _ = thread::Builder::new().spawn(move || connection(&holder, stream));
+        let state = holder.state.lock().unwrap();
+        if finished(&state) {
+            return;
+        }
+        let timeout = CHECK_INTERVAL.saturating_sub(checked.elapsed());
+        drop(state);
+        match listener.accept(Some(timeout)) {
+            Ok(Some(mut stream)) => {
+                let mut state = holder.state.lock().unwrap();
+                if finished(&state) {
+                    return;
+                }
+                if stream.set_read_timeout(Some(INFO_LIMIT)).is_ok() {
+                    state.connections += 1;
+                    let pending = PendingConnection(holder.clone());
+                    drop(state);
+                    let _ = thread::Builder::new().spawn(move || pending.serve(stream));
+                }
             }
             Ok(None) => (),
             Err(_) => thread::sleep(Duration::from_secs(1)),
@@ -945,17 +930,36 @@ fn serve(holder: &Arc<Holder>, mut listener: Listener) {
     }
 }
 
+struct PendingConnection(Arc<Holder>);
+
+impl PendingConnection {
+    fn serve(self, stream: super::Stream) {
+        connection(&self.0, stream);
+    }
+}
+
+impl Drop for PendingConnection {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().connections -= 1;
+        self.0.changed.notify_all();
+    }
+}
+
 /// Keep the job socket and metadata in place. Provisional removal closing skips repair rather than stopping serve;
 /// only a permanently relinquished holder returns false.
 fn repair_job_socket(holder: &Holder, listener: &mut Listener) -> bool {
     let listening = listener.in_place(&holder.folder, &holder.file);
-    if listening && place::metadata(&holder.folder, &holder.file).exists() {
-        return true;
-    }
     // Hold the same lock as removal through repair and publication so a close cannot resurrect the job.
-    let state = holder.state.lock().unwrap();
+    let mut state = holder.state.lock().unwrap();
     if state.closing {
         return !holder.relinquished.load(Ordering::SeqCst);
+    }
+    if state.delivery == Delivery::Draining && state.connections == 0 {
+        return false;
+    }
+    let recorded = place::metadata(&holder.folder, &holder.file).exists();
+    if listening && recorded && state.delivery != Delivery::PendingPublication {
+        return true;
     }
     if !matches!(holder.ensure_claim(), ClaimState::Owned) {
         return true;
@@ -968,7 +972,13 @@ fn repair_job_socket(holder: &Holder, listener: &mut Listener) -> bool {
     } else if place::claim_folder(&holder.folder, &holder.scope).is_err() {
         return true;
     }
-    let _ = holder.persist(&state);
+    if (!recorded || state.delivery == Delivery::PendingPublication)
+        && holder.persist(&state).is_ok()
+        && state.delivery == Delivery::PendingPublication
+    {
+        state.delivery = Delivery::Draining;
+        holder.changed.notify_all();
+    }
     true
 }
 

@@ -1,3 +1,5 @@
+import * as chordFiles from "@earendil-works/chord/files";
+import { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "@earendil-works/chord/files";
 import { execFile, spawnSync } from "child_process";
 import type * as fs from "fs";
 import { existsSync, type FSWatcher, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
@@ -123,10 +125,29 @@ function createReftableWorktree(tempDir: string): WorktreeFixture {
 	return { worktreeDir, reftableDir };
 }
 
-function emitReftableChange(provider: FooterDataProvider): void {
-	const { reftableWatchers } = provider as unknown as { reftableWatchers: FSWatcher[] };
-	expect(reftableWatchers).toHaveLength(1);
-	reftableWatchers[0].emit("change", "change", "tables.list");
+type ProviderInternals = {
+	darwinWatcher: DarwinPathWatcher | null;
+	headWatcher: FSWatcher | null;
+	reftableWatchers: FSWatcher[];
+	gitWatcherRetryTimer: ReturnType<typeof setTimeout> | null;
+	handleDarwinWatchChange(paths: readonly string[], uncertain: ReadonlySet<string>): void;
+	handleGitWatcherError(): void;
+};
+
+function internalsOf(provider: FooterDataProvider): ProviderInternals {
+	return provider as unknown as ProviderInternals;
+}
+
+function emitReftableChange(provider: FooterDataProvider, reftableDir: string): void {
+	const internals = internalsOf(provider);
+	if (chordFiles.DARWIN_PATH_WATCH_AVAILABLE) {
+		expect(internals.darwinWatcher).not.toBeNull();
+		expect(internals.reftableWatchers).toHaveLength(0);
+		internals.handleDarwinWatchChange([join(reftableDir, "tables.list")], new Set());
+		return;
+	}
+	expect(internals.reftableWatchers).toHaveLength(1);
+	internals.reftableWatchers[0].emit("change", "change", "tables.list");
 }
 
 async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
@@ -224,7 +245,7 @@ describe("FooterDataProvider reftable branch detection", () => {
 	// Drive debounce behavior explicitly; native fs.watch delivery can race watcher startup.
 	it("does not notify listeners when reftable updates keep the same branch", async () => {
 		vi.useFakeTimers();
-		const { worktreeDir } = createReftableWorktree(tempDir);
+		const { worktreeDir, reftableDir } = createReftableWorktree(tempDir);
 		process.chdir(worktreeDir);
 
 		const provider = new FooterDataProvider(worktreeDir);
@@ -236,7 +257,7 @@ describe("FooterDataProvider reftable branch detection", () => {
 			const onBranchChange = vi.fn();
 			provider.onBranchChange(onBranchChange);
 
-			emitReftableChange(provider);
+			emitReftableChange(provider, reftableDir);
 			await vi.advanceTimersByTimeAsync(501);
 
 			expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
@@ -251,7 +272,7 @@ describe("FooterDataProvider reftable branch detection", () => {
 
 	it("debounces rapid reftable updates into a single async refresh", async () => {
 		vi.useFakeTimers();
-		const { worktreeDir } = createReftableWorktree(tempDir);
+		const { worktreeDir, reftableDir } = createReftableWorktree(tempDir);
 		process.chdir(worktreeDir);
 
 		const provider = new FooterDataProvider(worktreeDir);
@@ -260,9 +281,9 @@ describe("FooterDataProvider reftable branch detection", () => {
 			await vi.advanceTimersByTimeAsync(501);
 			vi.mocked(execFile).mockClear();
 
-			emitReftableChange(provider);
-			emitReftableChange(provider);
-			emitReftableChange(provider);
+			emitReftableChange(provider, reftableDir);
+			emitReftableChange(provider, reftableDir);
+			emitReftableChange(provider, reftableDir);
 			await vi.advanceTimersByTimeAsync(499);
 			expect(vi.mocked(execFile)).not.toHaveBeenCalled();
 			await vi.advanceTimersByTimeAsync(2);
@@ -311,12 +332,14 @@ describe("FooterDataProvider reftable branch detection", () => {
 		const provider = new FooterDataProvider(worktreeDir);
 		try {
 			expect(provider.getGitBranch()).toBe("main");
+			// Detach the Darwin path watcher too so no native event can deliver this change.
+			internalsOf(provider).darwinWatcher?.close();
 			const onBranchChange = vi.fn();
 			provider.onBranchChange(onBranchChange);
 
 			resolvedBranch = "foo";
 			writeFileSync(join(reftableDir, "tables.list"), "1\n");
-			// Native sources are detached: neither fs.watch nor watchFile delivers an event.
+			// Native sources are detached: neither fs.watch, DarwinPathWatcher, nor watchFile delivers an event.
 			await vi.advanceTimersByTimeAsync(501);
 
 			expect(provider.getGitBranch()).toBe("foo");
@@ -359,20 +382,17 @@ describe("FooterDataProvider reftable branch detection", () => {
 		vi.useFakeTimers();
 		const repoDir = createPlainRepo(tempDir);
 		process.chdir(repoDir);
+		const availability = vi.spyOn(chordFiles, "DARWIN_PATH_WATCH_AVAILABLE", "get").mockReturnValue(false);
 
 		const provider = new FooterDataProvider(repoDir);
 		try {
-			const providerWithInternals = provider as unknown as {
-				headWatcher: FSWatcher | null;
-			};
-			const scheduled = vi.spyOn(globalThis, "setTimeout");
+			const providerWithInternals = internalsOf(provider);
 			const originalWatcher = providerWithInternals.headWatcher;
 			expect(originalWatcher).not.toBeNull();
 			expect(originalWatcher?.listenerCount("error")).toBeGreaterThan(0);
 
 			originalWatcher?.emit("error", new Error("simulated EMFILE"));
-			expect(scheduled.mock.results.at(-1)?.value.hasRef()).toBe(false);
-			scheduled.mockRestore();
+			expect(providerWithInternals.gitWatcherRetryTimer?.hasRef()).toBe(false);
 			expect(providerWithInternals.headWatcher).toBeNull();
 
 			await vi.advanceTimersByTimeAsync(4999);
@@ -383,9 +403,166 @@ describe("FooterDataProvider reftable branch detection", () => {
 			expect(providerWithInternals.headWatcher).not.toBe(originalWatcher);
 		} finally {
 			provider.dispose();
+			availability.mockRestore();
 			vi.useRealTimers();
 		}
 	});
+
+	it.skipIf(!DARWIN_PATH_WATCH_AVAILABLE)("resolves relative cwd for Darwin path watches", () => {
+		const repoDir = createPlainRepo(tempDir);
+		process.chdir(repoDir);
+
+		const provider = new FooterDataProvider(".");
+		try {
+			expect(provider.getGitBranch()).toBe("main");
+			expect(internalsOf(provider).darwinWatcher).not.toBeNull();
+			expect(internalsOf(provider).headWatcher).toBeNull();
+		} finally {
+			provider.dispose();
+		}
+	});
+
+	it.skipIf(!DARWIN_PATH_WATCH_AVAILABLE)(
+		"ignores uncertain-only missing hints while honoring confirmed Darwin changes in the same batch",
+		async () => {
+			vi.useFakeTimers();
+			const repoDir = createPlainReftableRepo(tempDir);
+			const headPath = join(repoDir, ".git", "HEAD");
+			const tablesListPath = join(repoDir, ".git", "reftable", "tables.list");
+			process.chdir(repoDir);
+
+			const provider = new FooterDataProvider(repoDir);
+			try {
+				expect(provider.getGitBranch()).toBe("main");
+				await vi.advanceTimersByTimeAsync(501);
+				vi.mocked(execFile).mockClear();
+
+				const internals = internalsOf(provider);
+				expect(internals.darwinWatcher).not.toBeNull();
+
+				// Uncertain-only missing hint must not trigger a refresh.
+				internals.handleDarwinWatchChange([tablesListPath], new Set([tablesListPath]));
+				await vi.advanceTimersByTimeAsync(600);
+				expect(vi.mocked(execFile)).not.toHaveBeenCalled();
+
+				// Confirmed path alongside a different uncertain path in the same batch must still refresh.
+				resolvedBranch = "confirmed";
+				const onBranchChange = vi.fn();
+				provider.onBranchChange(onBranchChange);
+				internals.handleDarwinWatchChange([headPath, tablesListPath], new Set([tablesListPath]));
+				await vi.advanceTimersByTimeAsync(501);
+
+				expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
+				expect(provider.getGitBranch()).toBe("confirmed");
+				expect(onBranchChange).toHaveBeenCalledTimes(1);
+			} finally {
+				provider.dispose();
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	it.skipIf(!DARWIN_PATH_WATCH_AVAILABLE)(
+		"filters live uncertain-only missing tables.list hints and still notices tables.list creation",
+		async () => {
+			const repoDir = createPlainReftableRepo(tempDir);
+			const reftableDir = join(repoDir, ".git", "reftable");
+			process.chdir(repoDir);
+
+			const provider = new FooterDataProvider(repoDir);
+			try {
+				expect(provider.getGitBranch()).toBe("main");
+				await waitFor(() => vi.mocked(execFile).mock.calls.length === 1, 3000);
+				vi.mocked(execFile).mockClear();
+
+				const onBranchChange = vi.fn();
+				provider.onBranchChange(onBranchChange);
+
+				// Negative control: unrelated file creation in .git/reftable while tables.list is missing
+				// emits an uncertain-only missing hint that must not trigger a refresh.
+				writeFileSync(join(reftableDir, "unrelated.tmp"), "noise\n");
+				await new Promise((resolve) => setTimeout(resolve, 700));
+				expect(vi.mocked(execFile)).not.toHaveBeenCalled();
+				expect(onBranchChange).not.toHaveBeenCalled();
+
+				// Positive control: creating tables.list emits a confirmed change and refreshes the branch.
+				resolvedBranch = "created";
+				writeFileSync(join(reftableDir, "tables.list"), "1\n");
+				await waitFor(() => provider.getGitBranch() === "created", 3000);
+				expect(onBranchChange).toHaveBeenCalledTimes(1);
+			} finally {
+				provider.dispose();
+			}
+		},
+	);
+
+	it.skipIf(!DARWIN_PATH_WATCH_AVAILABLE)("falls back to fs.watch when Darwin path watcher setup fails", () => {
+		const repoDir = createPlainRepo(tempDir);
+		process.chdir(repoDir);
+		const syncSpy = vi.spyOn(DarwinPathWatcher.prototype, "sync").mockImplementationOnce(() => {
+			throw Object.assign(new Error("simulated EMFILE"), { code: "EMFILE" });
+		});
+
+		const provider = new FooterDataProvider(repoDir);
+		try {
+			expect(syncSpy).toHaveBeenCalledTimes(1);
+			expect(internalsOf(provider).darwinWatcher).toBeNull();
+			expect(internalsOf(provider).headWatcher).not.toBeNull();
+			expect(provider.getGitBranch()).toBe("main");
+		} finally {
+			syncSpy.mockRestore();
+			provider.dispose();
+		}
+	});
+
+	it.skipIf(!DARWIN_PATH_WATCH_AVAILABLE)(
+		"retries Darwin path watcher 5 seconds after failure without losing the triggering branch refresh",
+		async () => {
+			vi.useFakeTimers();
+			const { worktreeDir, reftableDir } = createReftableWorktree(tempDir);
+			process.chdir(worktreeDir);
+
+			const provider = new FooterDataProvider(worktreeDir);
+			try {
+				expect(provider.getGitBranch()).toBe("main");
+				await vi.advanceTimersByTimeAsync(501);
+				vi.mocked(execFile).mockClear();
+
+				const internals = internalsOf(provider);
+				const originalWatcher = internals.darwinWatcher;
+				expect(originalWatcher).not.toBeNull();
+
+				const syncSpy = vi.spyOn(DarwinPathWatcher.prototype, "sync").mockImplementationOnce(() => {
+					throw Object.assign(new Error("simulated ESTALE"), { code: "ESTALE" });
+				});
+				resolvedBranch = "recovered";
+				const onBranchChange = vi.fn();
+				provider.onBranchChange(onBranchChange);
+
+				internals.handleDarwinWatchChange([join(reftableDir, "tables.list")], new Set());
+				syncSpy.mockRestore();
+
+				expect(internals.darwinWatcher).toBeNull();
+				expect(internals.gitWatcherRetryTimer?.hasRef()).toBe(false);
+
+				// Triggering branch change still completes after the debounce window.
+				await vi.advanceTimersByTimeAsync(501);
+				expect(provider.getGitBranch()).toBe("recovered");
+				expect(onBranchChange).toHaveBeenCalledTimes(1);
+				expect(internals.darwinWatcher).toBeNull();
+
+				await vi.advanceTimersByTimeAsync(4498);
+				expect(internals.darwinWatcher).toBeNull();
+
+				await vi.advanceTimersByTimeAsync(1);
+				expect(internals.darwinWatcher).not.toBeNull();
+				expect(internals.darwinWatcher).not.toBe(originalWatcher);
+			} finally {
+				provider.dispose();
+				vi.useRealTimers();
+			}
+		},
+	);
 
 	it("retains tables.list stat polling on WSL /mnt reftable repos when native watch events do not fire", async () => {
 		vi.useFakeTimers();
