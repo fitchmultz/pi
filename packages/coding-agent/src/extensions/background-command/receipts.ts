@@ -8,9 +8,24 @@ import { BACKGROUND_COMMAND_STATUSES } from "./jobs.ts";
 export const BACKGROUND_COMMAND_NOTICE = "background-command-complete";
 export const BACKGROUND_COMMAND_RUN_STATE = "background-command-run-state";
 export const BACKGROUND_COMMAND_RECEIPT = "background-command-receipt";
+export const LOG_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isTerminalJobStatus(status: string): boolean {
+	return (
+		BACKGROUND_COMMAND_STATUSES.has(status) && status !== "starting" && status !== "running" && status !== "unknown"
+	);
+}
+
+function parseFinishedLogExpiry(finishedAt: unknown): number | undefined {
+	if (typeof finishedAt !== "string") {
+		return undefined;
+	}
+	const expires = Date.parse(finishedAt) + LOG_RETENTION_MS;
+	return Number.isFinite(expires) ? expires : undefined;
 }
 
 function isEnoent(error: unknown): boolean {
@@ -34,7 +49,7 @@ function extractRecordedJobs(details: Record<string, unknown>): unknown[] {
 		return details.jobs;
 	}
 	if (typeof details.id === "string" && typeof details.status === "string") {
-		return [{ id: details.id, status: details.status }];
+		return [details];
 	}
 	return [];
 }
@@ -58,6 +73,11 @@ export function shownJobIds(callId: string, block: InputContent): string[] {
 /** Index journal receipts without copying the full session tree after every append. */
 export class BackgroundCommandReceipts {
 	readonly seen = new Set<string>();
+	/**
+	 * Acknowledged job IDs with a definitive terminal status (excludes provisional "unknown" outcomes).
+	 * Maps to the earliest possible log-expiry timestamp (`finishedAt + 14d`) when recorded in the journal.
+	 */
+	readonly terminal = new Map<string, number | undefined>();
 	readonly pending = new Set<string>();
 	readonly wakeAllowedOnBind: Set<string> | undefined;
 	private readonly indexed = new Set<string>();
@@ -190,14 +210,37 @@ export class BackgroundCommandReceipts {
 		if (!isRecord(details) || !Array.isArray(details.jobIds)) {
 			return;
 		}
+		const noticeIds = new Set<string>();
 		for (const id of details.jobIds) {
 			if (typeof id !== "string") {
 				continue;
 			}
+			noticeIds.add(id);
 			this.seen.add(id);
 			if (source === "journal") {
 				this.pending.delete(id);
 			}
+		}
+		if (!Array.isArray(details.jobs)) {
+			return;
+		}
+		for (const job of details.jobs) {
+			if (
+				isRecord(job) &&
+				typeof job.id === "string" &&
+				noticeIds.has(job.id) &&
+				typeof job.status === "string" &&
+				isTerminalJobStatus(job.status)
+			) {
+				this.recordTerminal(job.id, parseFinishedLogExpiry(job.finishedAt));
+			}
+		}
+	}
+
+	private recordTerminal(id: string, finishedExpires?: number): void {
+		const existing = this.terminal.get(id);
+		if (existing === undefined || (finishedExpires !== undefined && finishedExpires > existing)) {
+			this.terminal.set(id, finishedExpires);
 		}
 	}
 
@@ -205,6 +248,7 @@ export class BackgroundCommandReceipts {
 		for (const id of data) {
 			if (typeof id === "string") {
 				this.seen.add(id);
+				this.recordTerminal(id);
 			}
 		}
 	}
@@ -222,6 +266,9 @@ export class BackgroundCommandReceipts {
 			}
 			if (job.status !== "starting" && job.status !== "running") {
 				this.seen.add(job.id);
+				if (job.status !== "unknown") {
+					this.recordTerminal(job.id, parseFinishedLogExpiry(job.finishedAt));
+				}
 			}
 		}
 	}

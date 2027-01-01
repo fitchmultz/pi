@@ -37,7 +37,7 @@ vi.mock("../src/core/theme/theme.ts", () => ({
 
 import { selectConfig } from "../src/cli/config-selector.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
-import type { SettingsManager } from "../src/core/settings-manager.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
 
 describe("selectConfig keybindings", () => {
 	let agentDir: string | undefined;
@@ -54,11 +54,7 @@ describe("selectConfig keybindings", () => {
 			join(agentDir, "keybindings.json"),
 			JSON.stringify({ "tui.select.up": ["up", "ctrl+p"], "tui.select.down": ["down", "ctrl+n"] }),
 		);
-		const settingsManager = {
-			getTheme: () => undefined,
-			getShowHardwareCursor: () => false,
-			getClearOnShrink: () => false,
-		} as unknown as SettingsManager;
+		const settingsManager = SettingsManager.create(agentDir, agentDir);
 
 		await selectConfig({
 			resolvedPaths: {} as never,

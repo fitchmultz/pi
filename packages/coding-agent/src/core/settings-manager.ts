@@ -6,8 +6,9 @@ import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "fs";
 import { basename, dirname, join } from "path";
 import lockfile from "proper-lockfile";
+import { setTimeout as sleep } from "timers/promises";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
-import { atomicWriteFileSync, resolveFileTarget } from "../utils/atomic-file.ts";
+import { atomicWriteFileSync, fileErrorCode, resolveFileTarget } from "../utils/atomic-file.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import { sleepSync } from "../utils/sleep-sync.ts";
 import { stripBom } from "../utils/text.ts";
@@ -231,12 +232,14 @@ export interface SettingsManagerCreateOptions {
 	projectTrusted?: boolean;
 }
 
+type SettingsUpdate = (current: string | undefined) => string | undefined;
+type SettingsWriteResult = { kind: "complete" } | { kind: "locked"; error: unknown };
+const WRITE_COMPLETE = { kind: "complete" } as const;
+
 export interface SettingsStorage {
-	withLock(
-		scope: SettingsScope,
-		fn: (current: string | undefined) => string | undefined,
-		options?: { readOnly?: boolean },
-	): void;
+	withLock(scope: SettingsScope, fn: SettingsUpdate, options?: { readOnly?: boolean }): void;
+	/** Return lock contention without invoking the update if another writer holds the lock. */
+	tryWithLock?(scope: SettingsScope, fn: SettingsUpdate): SettingsWriteResult;
 }
 
 export interface SettingsError {
@@ -255,6 +258,20 @@ function toSettingsError(scope: SettingsScope, error: unknown, path?: string): S
 	};
 }
 
+// Keep proper-lockfile's default lease and give queued writes one lease window to wait.
+const SETTINGS_LOCK_STALE_MS = 10_000;
+const LOCK_RETRY_DELAY_MS = 20;
+
+function retrySettingsWriteSync(write: () => SettingsWriteResult): void {
+	const maxAttempts = 10;
+	for (let attempt = 1; ; attempt++) {
+		const result = write();
+		if (result.kind === "complete") return;
+		if (attempt === maxAttempts) throw result.error;
+		sleepSync(LOCK_RETRY_DELAY_MS);
+	}
+}
+
 export class FileSettingsStorage implements SettingsStorage {
 	private globalSettingsPath: string;
 	private projectSettingsPath: string;
@@ -266,56 +283,35 @@ export class FileSettingsStorage implements SettingsStorage {
 		this.projectSettingsPath = join(resolvedCwd, CONFIG_DIR_NAME, "settings.json");
 	}
 
-	private acquireLockSyncWithRetry(path: string): () => void {
-		const maxAttempts = 10;
-		const delayMs = 20;
-		let lastError: unknown;
-
-		for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-			try {
-				return lockfile.lockSync(path, { realpath: false });
-			} catch (error) {
-				const code =
-					typeof error === "object" && error !== null && "code" in error
-						? String((error as { code?: unknown }).code)
-						: undefined;
-				if (code !== "ELOCKED" || attempt === maxAttempts) {
-					throw error;
-				}
-				lastError = error;
-				sleepSync(delayMs);
-			}
+	withLock(scope: SettingsScope, fn: SettingsUpdate, options: { readOnly?: boolean } = {}): void {
+		if (!options.readOnly) {
+			retrySettingsWriteSync(() => this.tryWithLock(scope, fn));
+			return;
 		}
-
-		throw (lastError as Error) ?? new Error("Failed to acquire settings lock");
+		const path = scope === "global" ? this.globalSettingsPath : this.projectSettingsPath;
+		if (fn(existsSync(path) ? readFileSync(path, "utf-8") : undefined) !== undefined) {
+			throw new Error("Cannot write settings in read-only mode");
+		}
 	}
 
-	withLock(
-		scope: SettingsScope,
-		fn: (current: string | undefined) => string | undefined,
-		options: { readOnly?: boolean } = {},
-	): void {
+	tryWithLock(scope: SettingsScope, fn: SettingsUpdate): SettingsWriteResult {
 		const path = scope === "global" ? this.globalSettingsPath : this.projectSettingsPath;
-		const dir = dirname(path);
-
-		let release: (() => void) | undefined;
+		mkdirSync(dirname(path), { recursive: true });
+		const target = resolveFileTarget(path);
+		const destination = join(realpathSync(dirname(target)), basename(target));
+		let release: () => void;
 		try {
-			if (!options.readOnly) {
-				mkdirSync(dir, { recursive: true });
-				const target = resolveFileTarget(path);
-				const lockPath = join(realpathSync(dirname(target)), basename(target));
-				release = this.acquireLockSyncWithRetry(lockPath);
-			}
-			const current = existsSync(path) ? readFileSync(path, "utf-8") : undefined;
-			const next = fn(current);
-			if (next !== undefined) {
-				if (options.readOnly) throw new Error("Cannot write settings in read-only mode");
-				atomicWriteFileSync(path, next);
-			}
+			release = lockfile.lockSync(destination, { realpath: false, stale: SETTINGS_LOCK_STALE_MS });
+		} catch (error) {
+			if (fileErrorCode(error) === "ELOCKED") return { kind: "locked", error };
+			throw error;
+		}
+		try {
+			const next = fn(existsSync(destination) ? readFileSync(destination, "utf-8") : undefined);
+			if (next !== undefined) atomicWriteFileSync(destination, next);
+			return WRITE_COMPLETE;
 		} finally {
-			if (release) {
-				release();
-			}
+			release();
 		}
 	}
 }
@@ -360,7 +356,7 @@ export class SettingsManager {
 	private projectSettingsLoadError: Error | null = null; // Track if project settings file had parse errors
 	private writeQueue: Promise<void> = Promise.resolve();
 	private readonly reloadEdits = new Set<SettingsEdit[]>();
-	private readonly writeErrors = new Map<SettingsScope, Error>();
+	private readonly writeErrors = new Map<SettingsScope | "deviceId", Error>();
 	private errors: SettingsError[];
 	private settingsPaths: SettingsPaths;
 
@@ -457,11 +453,11 @@ export class SettingsManager {
 			{ readOnly: true },
 		);
 
-		if (!content) {
-			return {};
-		}
-		const settings = JSON.parse(stripBom(content));
-		return SettingsManager.migrateSettings(settings);
+		return SettingsManager.parseSettings(content);
+	}
+
+	private static parseSettings(content: string | undefined): Settings {
+		return content ? SettingsManager.migrateSettings(JSON.parse(stripBom(content))) : {};
 	}
 
 	private static tryLoadFromStorage(
@@ -779,8 +775,7 @@ export class SettingsManager {
 
 	/** Mark a global field as modified during this session */
 	private markModified(field: keyof Settings, nestedKey?: string): void {
-		for (const edits of this.reloadEdits) edits.push({ scope: "global", field, nestedKey });
-		this.refreshSetting(field, nestedKey);
+		this.recordGlobalEdit(field, nestedKey);
 		this.modifiedFields.add(field);
 		if (nestedKey) {
 			if (!this.modifiedNestedFields.has(field)) {
@@ -788,6 +783,11 @@ export class SettingsManager {
 			}
 			this.modifiedNestedFields.get(field)!.add(nestedKey);
 		}
+	}
+
+	private recordGlobalEdit(field: keyof Settings, nestedKey?: string): void {
+		for (const edits of this.reloadEdits) edits.push({ scope: "global", field, nestedKey });
+		this.refreshSetting(field, nestedKey);
 	}
 
 	/** Mark a project field as modified during this session */
@@ -823,19 +823,33 @@ export class SettingsManager {
 		this.modifiedProjectNestedFields.clear();
 	}
 
-	private enqueueWrite(scope: SettingsScope, task: () => void): void {
+	private recordWriteError(write: SettingsScope | "deviceId", error: unknown): void {
+		const scope = write === "deviceId" ? "global" : write;
+		const diagnostic = toSettingsError(scope, error, this.settingsPaths[scope]);
+		this.writeErrors.set(write, diagnostic.error);
+		this.errors.push(diagnostic);
+	}
+
+	private enqueueWrite(scope: SettingsScope, task: () => SettingsWriteResult): void {
+		const deadline = performance.now() + SETTINGS_LOCK_STALE_MS;
 		this.writeQueue = this.writeQueue
-			.then(() => {
-				if (scope === "project") {
-					this.assertProjectTrustedForWrite();
+			.then(async () => {
+				while (true) {
+					if (scope === "project") this.assertProjectTrustedForWrite();
+					// Try even after waiting out the budget: the lock may be free or reclaimable now.
+					const result = task();
+					if (result.kind === "complete") break;
+					const remaining = deadline - performance.now();
+					if (remaining <= 0) throw result.error;
+					// Wait only on an occupied lock, without blocking the event loop. Jitter keeps
+					// writers from waking together again. The lock is never held across this wait.
+					await sleep(Math.min(LOCK_RETRY_DELAY_MS * (1 + Math.random()), Math.ceil(remaining)));
 				}
-				task();
 				this.writeErrors.delete(scope);
 				this.clearModifiedScope(scope);
 			})
 			.catch((error) => {
-				this.writeErrors.set(scope, error instanceof Error ? error : new Error(String(error)));
-				this.recordError(scope, error);
+				this.recordWriteError(scope, error);
 			});
 	}
 
@@ -844,11 +858,9 @@ export class SettingsManager {
 		scopedSettings: Settings,
 		modifiedFields: Set<keyof Settings>,
 		modifiedNestedFields: Map<keyof Settings, Set<string>>,
-	): void {
-		this.storage.withLock(scope, (current) => {
-			const currentFileSettings = current
-				? SettingsManager.migrateSettings(JSON.parse(stripBom(current)) as Record<string, unknown>)
-				: {};
+	): SettingsWriteResult {
+		const update: SettingsUpdate = (current) => {
+			const currentFileSettings = SettingsManager.parseSettings(current);
 			const mergedSettings: Settings = { ...currentFileSettings };
 			for (const field of modifiedFields) {
 				const value = scopedSettings[field];
@@ -873,7 +885,14 @@ export class SettingsManager {
 			}
 
 			return JSON.stringify(mergedSettings, null, 2);
-		});
+		};
+		return this.tryStorageWrite(scope, update);
+	}
+
+	private tryStorageWrite(scope: SettingsScope, update: SettingsUpdate): SettingsWriteResult {
+		if (this.storage.tryWithLock) return this.storage.tryWithLock(scope, update);
+		this.storage.withLock(scope, update);
+		return WRITE_COMPLETE;
 	}
 
 	private save(): void {
@@ -881,10 +900,11 @@ export class SettingsManager {
 			return;
 		}
 
-		this.enqueueWrite("global", () => {
-			if (this.modifiedFields.size === 0) return;
-			this.persistScopedSettings("global", this.globalSettings, this.modifiedFields, this.modifiedNestedFields);
-		});
+		this.enqueueWrite("global", () =>
+			this.modifiedFields.size > 0
+				? this.persistScopedSettings("global", this.globalSettings, this.modifiedFields, this.modifiedNestedFields)
+				: WRITE_COMPLETE,
+		);
 	}
 
 	private saveProjectSettings(settings: Settings): void {
@@ -895,15 +915,16 @@ export class SettingsManager {
 			return;
 		}
 
-		this.enqueueWrite("project", () => {
-			if (this.modifiedProjectFields.size === 0) return;
-			this.persistScopedSettings(
-				"project",
-				this.projectSettings,
-				this.modifiedProjectFields,
-				this.modifiedProjectNestedFields,
-			);
-		});
+		this.enqueueWrite("project", () =>
+			this.modifiedProjectFields.size > 0
+				? this.persistScopedSettings(
+						"project",
+						this.projectSettings,
+						this.modifiedProjectFields,
+						this.modifiedProjectNestedFields,
+					)
+				: WRITE_COMPLETE,
+		);
 	}
 
 	private updateProjectSettings(field: keyof Settings, update: (settings: Settings) => void): void {
@@ -1404,12 +1425,39 @@ export class SettingsManager {
 	 * settings file cannot give every clone the same ID.
 	 */
 	getOrCreateDeviceId(): string {
-		if (!this.globalSettings.deviceId) {
-			this.globalSettings.deviceId = randomUUID();
-			this.markModified("deviceId");
-			this.save();
+		const cached = this.globalSettings.deviceId;
+		if (typeof cached === "string" && cached) {
+			this.writeErrors.delete("deviceId");
+			return cached;
 		}
-		return this.globalSettings.deviceId;
+		this.beforeMutation?.();
+		let deviceId = "";
+		try {
+			retrySettingsWriteSync(() => {
+				// Once a competing initializer publishes the ID, readers need not queue behind other writers.
+				const stored = SettingsManager.loadFromStorage(this.storage, "global").deviceId;
+				if (typeof stored === "string" && stored) {
+					deviceId = stored;
+					return WRITE_COMPLETE;
+				}
+				return this.tryStorageWrite("global", (current) => {
+					const settings = SettingsManager.parseSettings(current);
+					if (typeof settings.deviceId === "string" && settings.deviceId) {
+						deviceId = settings.deviceId;
+						return undefined;
+					}
+					deviceId = randomUUID();
+					return JSON.stringify({ ...settings, deviceId }, null, 2);
+				});
+			});
+		} catch (error) {
+			this.recordWriteError("deviceId", error);
+			throw error;
+		}
+		this.writeErrors.delete("deviceId");
+		this.globalSettings.deviceId = deviceId;
+		this.recordGlobalEdit("deviceId");
+		return deviceId;
 	}
 
 	getPackages(): PackageSource[] {

@@ -24,7 +24,7 @@ import {
 import { detectInstallChange, getInstallChangePaths } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { ExtensionAPI, ExtensionContext, ManagedHost, ShutdownDisposition } from "../../core/extensions/types.ts";
-import { getLoadedCodeSources, type StaleSource } from "../../core/loaded-sources.ts";
+import type { StaleSource } from "../../core/loaded-sources.ts";
 import { getGitUpdateMarkerPath } from "../../core/package-resolver.ts";
 import { type WorkingSession, writeWorkingSession } from "../../core/working-session.ts";
 import { type StaleWatch, watchStaleSources } from "./watch.ts";
@@ -616,7 +616,7 @@ export function createManagedRestart(
 						? [managedInvocation, managedWorker, ...getInstallChangePaths()]
 						: [];
 				staleWatch = watchStaleSources(
-					getLoadedCodeSources(current.resourceLoader.getExtensions().extensions),
+					current.getLoadedCodeSources(),
 					runtimeFiles,
 					(isCurrent) => checkStale(context, current, isCurrent),
 					reportStaleError,

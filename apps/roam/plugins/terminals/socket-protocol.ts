@@ -12,6 +12,8 @@
 //   screen with colored scrollback can be larger than it). A viewer whose lag passes `OUTPUT_WINDOW` gets no output
 //   until its lag is at most a quarter of it, then a fresh `snapshot`: a flood costs a slow page one screen, never a
 //   buffer without bound.
+// - **Input:** a snapshot can advertise `inputAck`. A page opts in with `inputAck`, then sends one binary chunk at
+//   a time, waiting for the server's `inputAck` before sending the next. The terminal input write paces the socket.
 // - **Size:** `size` is sent on every change of the terminal's size, the page's own resize included; a `snapshot`
 //   carries it too. `driving` says whether this page drives the terminal's size (its person typed last, or it is the
 //   only page there with Use: `drive`, the number its resizes name) or no longer does (`null`).
@@ -21,12 +23,14 @@
 //   the plugin, the server's restart, a lost network, the person's access changed: `CLOSE_ACCESS`) is opened again by
 //   the page, with a new address.
 
-import { int, lit, obj, type Static } from "@earendil-works/pi-roam/v1";
+import { int, lit, obj, type Static, union } from "@earendil-works/pi-roam/v1";
 
 /** What the server sends as text. */
 export type ServerMessage =
 	/** The next binary frame is a snapshot of the screen (it resets the page's terminal), at this size. */
-	| { readonly type: "snapshot"; readonly cols: number; readonly rows: number }
+	| { readonly type: "snapshot"; readonly cols: number; readonly rows: number; readonly inputAck?: true }
+	/** The terminal accepted the previous input chunk. */
+	| { readonly type: "inputAck" }
 	/** The terminal's size changed (any viewer's resize, this page's own included): the page follows. */
 	| { readonly type: "size"; readonly cols: number; readonly rows: number }
 	/** This page drives the terminal's size now, as drive `drive` (see "Size"), or no longer (`null`: someone else typed). */
@@ -40,7 +44,7 @@ export type ServerMessage =
  * What the page sends as text, checked by the server (its trust boundary): the binary bytes its socket delivered since
  * its last `ack` (snapshots included).
  */
-export const ViewerMessage = obj({ type: lit("ack"), bytes: int({ min: 0 }) });
+export const ViewerMessage = union([obj({ type: lit("ack"), bytes: int({ min: 0 }) }), obj({ type: lit("inputAck") })]);
 
 /** What the page sends as text (see `ViewerMessage`). */
 export type ViewerMessage = Static<typeof ViewerMessage>;
@@ -72,6 +76,9 @@ export const CLOSE_RESTART = 1012;
  * 5 Mbit/s, 256 KiB is 0.4 s. The page acknowledges every `ACK_BATCH` bytes, so four batches are in flight.
  */
 export const OUTPUT_WINDOW = 256 * 1024;
+
+/** The daemon's input frame size; a paste can span many chunks. */
+export const INPUT_CHUNK = 1024 * 1024;
 
 /** How many delivered bytes the page acknowledges at once (or after `ACK_DELAY_MS`). */
 export const ACK_BATCH = 64 * 1024;

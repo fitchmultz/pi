@@ -19,21 +19,27 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearExtensionCache } from "../src/core/extensions/loader.ts";
 import type { Extension } from "../src/core/extensions/types.ts";
 import {
-	describeLoadedSource,
 	findStaleSources,
-	importRemembered,
-	primeLoadedSources,
+	getLoadedCodeSources,
+	LoadedSources,
+	rememberExtensionSource,
 } from "../src/core/loaded-sources.ts";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
+import { describeRuntime } from "../src/core/runtime-record.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
+import { watchStaleSources } from "../src/extensions/restart/watch.ts";
+import * as fsWatch from "../src/utils/fs-watch.ts";
 
 let root: string;
 let repo: string;
 let trace: string;
+let sources: LoadedSources;
 
 beforeEach(() => {
 	root = mkdtempSync(join(tmpdir(), "pi-loaded-sources-"));
 	repo = join(root, "repo");
 	trace = join(root, "git.trace");
+	sources = new LoadedSources();
 	vi.stubEnv("GIT_TRACE2_EVENT", trace);
 });
 
@@ -62,8 +68,12 @@ function expectGitCalls(count: number): void {
 	expect(lines ?? []).toHaveLength(count);
 }
 
+function describePackage(path: string) {
+	return sources.files({ kind: "package", path }).readPackageProvenance();
+}
+
 async function expectCurrentHead(path: string): Promise<void> {
-	expect(await describeLoadedSource({ kind: "package", path })).toEqual({ commit: git(path, "rev-parse", "HEAD") });
+	expect(await describePackage(path)).toEqual({ commit: git(path, "rev-parse", "HEAD") });
 }
 
 /** Check twice: count subprocesses independently of the Git oracle. */
@@ -85,7 +95,7 @@ it("refreshes Git's answer when a loose ref changes or only packed-refs changes"
 	await expectCachedHead(repo, 0);
 	const nested = join(repo, "nested");
 	mkdirSync(nested);
-	expect(await describeLoadedSource({ kind: "package", path: nested })).toEqual({});
+	expect(await describePackage(nested)).toEqual({});
 	expectGitCalls(0);
 });
 
@@ -96,7 +106,7 @@ it.each(["sha1", "sha256"])("refreshes a detached %s HEAD", async (format) => {
 	await expectCachedHead(repo, 0);
 	git(repo, "switch", "--detach", "HEAD^");
 	await expectCachedHead(repo, 0);
-	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({
+	expect(await describePackage(repo)).toEqual({
 		commit: git(repo, "rev-parse", "HEAD"),
 	});
 });
@@ -113,7 +123,7 @@ it("reads linked worktree branches and worktree-private refs from their respecti
 	await expectCachedHead(linked, 0);
 	git(linked, "update-ref", "refs/worktree/current", "refs/heads/linked");
 	await expectCachedHead(linked, 0);
-	expect(await describeLoadedSource({ kind: "package", path: linked })).toEqual({
+	expect(await describePackage(linked)).toEqual({
 		commit: git(linked, "rev-parse", "HEAD"),
 	});
 });
@@ -137,7 +147,7 @@ it("tracks both a symbolic ref's target and changes to the symbolic ref itself",
 	await expectCachedHead(repo, 0);
 	git(repo, "symbolic-ref", "refs/heads/alias", "refs/heads/original");
 	await expectCachedHead(repo, 0);
-	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({
+	expect(await describePackage(repo)).toEqual({
 		commit: git(repo, "rev-parse", "HEAD"),
 	});
 });
@@ -150,7 +160,7 @@ it.each(["GIT_DIR", "GIT_COMMON_DIR"])("asks Git when %s overrides the checkout"
 	vi.stubEnv(name, join(other, ".git"));
 	await expectCurrentHead(repo);
 	expectGitCalls(1);
-	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({
+	expect(await describePackage(repo)).toEqual({
 		commit: git(repo, "rev-parse", "HEAD"),
 	});
 });
@@ -168,15 +178,15 @@ it("leaves symlinks and malformed loose refs to Git rather than reading a packed
 	rmSync(main);
 	writeFileSync(main, "z".repeat(40));
 	expect(() => git(repo, "rev-parse", "HEAD")).toThrow(Error);
-	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({});
+	expect(await describePackage(repo)).toEqual({});
 	expectGitCalls(2);
 });
 
 it("caches an unborn branch until its first commit", async () => {
 	init();
 	git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn");
-	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({});
-	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({});
+	expect(await describePackage(repo)).toEqual({});
+	expect(await describePackage(repo)).toEqual({});
 	expectGitCalls(1);
 	git(repo, "commit", "--allow-empty", "-m", "first on branch");
 	await expectCachedHead(repo, 1);
@@ -195,7 +205,7 @@ it.each(["cycle", "traversal"])("does not cache a %s", async (layout) => {
 	});
 	const expected = answer.status === 0 ? { commit: answer.stdout.trim() } : {};
 	for (let i = 0; i < 2; i++) {
-		expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual(expected);
+		expect(await describePackage(repo)).toEqual(expected);
 	}
 	expectGitCalls(2);
 });
@@ -206,7 +216,7 @@ it("leaves an unsupported ref storage format to Git, even with a readable loose 
 	git(repo, "config", "core.repositoryFormatVersion", "1");
 	git(repo, "config", "extensions.refStorage", "unknown");
 	expect(() => git(repo, "rev-parse", "HEAD")).toThrow(Error);
-	expect(await describeLoadedSource({ kind: "package", path: repo })).toEqual({});
+	expect(await describePackage(repo)).toEqual({});
 	expectGitCalls(1);
 });
 
@@ -237,12 +247,12 @@ it("reuses Git's reftable HEAD until the common or worktree table list changes",
 
 it("PIF-455: reads Git metadata once across priming duplicate entries and starting the import", async () => {
 	init();
-	const source = { kind: "package" as const, path: repo };
+	const source = sources.files({ kind: "package", path: repo });
 	const read = vi.spyOn(fs, "readFileSync");
 	syncBuiltinESMExports();
 	try {
-		primeLoadedSources([source, source]);
-		await importRemembered(source, async () => "loaded");
+		sources.prime([source, source]);
+		await sources.import(source, async () => () => {});
 		expect(read.mock.calls.filter(([path]) => path === join(repo, ".git", "HEAD"))).toHaveLength(1);
 	} finally {
 		read.mockRestore();
@@ -272,15 +282,16 @@ it("PIF-455: one-shot CLI discovery still loads flags without hashing package co
 	}
 });
 
-it("starts fallback Git queries during primeLoadedSources and reuses them in importRemembered", async () => {
+it("starts fallback Git queries during priming and reuses them in the import", async () => {
 	init();
 	git(repo, "symbolic-ref", "HEAD", "refs/heads/unborn");
-	const source = { kind: "package" as const, path: repo };
-	primeLoadedSources([source, source]);
+	const source = sources.files({ kind: "package", path: repo });
+	sources.prime([source, source]);
 	await vi.waitFor(() => expectGitCalls(1));
-	const loaded = await importRemembered(source, async () => "ok");
-	expect(loaded).toBe("ok");
-	expect(await describeLoadedSource(source)).toEqual({});
+	const factory = () => {};
+	const loaded = await sources.import(source, async () => factory);
+	expect(loaded?.factory).toBe(factory);
+	expect(loaded?.source?.identity.sha256).toMatch(/^[0-9a-f]{64}$/);
 	expectGitCalls(1);
 });
 
@@ -322,6 +333,143 @@ it.each(["startup", "project switch"])("primes pre-trust packages and rechecks c
 	expect(extensions.map((extension) => extension.path)).toEqual([join(repo, "index.ts"), join(second, "index.ts")]);
 	expect(await findStaleSources(extensions)).toEqual([]);
 	expectGitCalls(0);
+});
+
+it("keeps one package baseline through trust discovery when another cwd opens in between", async () => {
+	init();
+	const agentDir = join(root, "agent");
+	const otherCwd = join(root, "other");
+	mkdirSync(agentDir);
+	mkdirSync(otherCwd);
+	const manifest = join(repo, "package.json");
+	const first = join(repo, "first.ts");
+	const second = join(repo, "second.ts");
+	const writeFirst = (version: string) => {
+		writeFileSync(first, `export default pi => pi.registerFlag("first", { type: "string", default: "${version}" })`);
+	};
+	writeFirst("v1");
+	writeFileSync(manifest, JSON.stringify({ name: "test", version: "1.0.0", pi: { extensions: ["first.ts"] } }));
+	git(repo, "add", "first.ts", "package.json");
+	git(repo, "commit", "-m", "v1");
+	const original = git(repo, "rev-parse", "HEAD");
+	writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [repo] }));
+
+	const loader = new DefaultResourceLoader({ cwd: root, agentDir });
+	await loader.reload({
+		resolveProjectTrust: async () => {
+			writeFirst("v2");
+			writeFileSync(
+				manifest,
+				JSON.stringify({ name: "test", version: "2.0.0", pi: { extensions: ["first.ts", "second.ts"] } }),
+			);
+			writeFileSync(second, "export default function () {}");
+			git(repo, "add", "first.ts", "second.ts", "package.json");
+			git(repo, "commit", "-m", "v2");
+			await new DefaultResourceLoader({ cwd: otherCwd, agentDir }).reload();
+			return true;
+		},
+	});
+
+	const { extensions, runtime, errors } = loader.getExtensions();
+	expect(errors).toEqual([]);
+	expect(extensions.map(({ path }) => path)).toEqual([first, second]);
+	expect(runtime.flagValues.get("first")).toBe("v1");
+	expect(getLoadedCodeSources(extensions)).toMatchObject([
+		{ kind: "package", path: repo, loaded: { version: "1.0.0" } },
+	]);
+	expect(await findStaleSources(extensions)).toMatchObject([{ path: repo, loaded: { commit: original } }]);
+	const record = await describeRuntime(
+		{ process: { pid: process.pid, mode: "print" }, trigger: "startup" },
+		loader,
+		extensions,
+	);
+	expect(record.packages).toEqual([{ path: repo, scope: "user", source: repo, version: "1.0.0", commit: original }]);
+});
+
+it("records and watches both package generations when trust admits an entry previously imported as loose", async () => {
+	init();
+	const agentDir = join(root, "agent");
+	const configDir = join(repo, ".pi");
+	const first = join(repo, "test", "first.ts");
+	const second = join(repo, "tests", "second.ts");
+	for (const dir of [agentDir, configDir, join(repo, "test"), join(repo, "tests")]) {
+		mkdirSync(dir);
+	}
+	writeFileSync(
+		join(agentDir, "settings.json"),
+		JSON.stringify({ packages: [{ source: repo, extensions: ["test/first.ts"] }] }),
+	);
+	writeFileSync(join(configDir, "settings.json"), JSON.stringify({ packages: [repo] }));
+	const writeVersion = (version: string) => {
+		writeFileSync(
+			join(repo, "package.json"),
+			JSON.stringify({ name: "test", version, pi: { extensions: ["test/first.ts", "tests/second.ts"] } }),
+		);
+		for (const [name, entry] of [
+			["first", first],
+			["second", second],
+		] as const) {
+			writeFileSync(
+				entry,
+				`export default pi => pi.registerFlag("${name}", { type: "string", default: "${version}" })`,
+			);
+		}
+	};
+	const openLoader = (additionalExtensionPaths: string[]) =>
+		new DefaultResourceLoader({
+			cwd: repo,
+			agentDir,
+			settingsManager: SettingsManager.create(repo, agentDir, { projectTrusted: false }),
+			additionalExtensionPaths,
+		});
+	writeVersion("1.0.0");
+	await openLoader([second]).reload();
+	const loader = openLoader([]);
+	await loader.reload({
+		resolveProjectTrust: async ({ extensionsResult }) => {
+			expect(extensionsResult.extensions.map(({ path }) => path)).toEqual([first]);
+			writeVersion("2.0.0");
+			return true;
+		},
+	});
+
+	const { extensions, runtime, errors } = loader.getExtensions();
+	expect(errors).toEqual([]);
+	expect([...runtime.flagValues]).toEqual([
+		["first", "1.0.0"],
+		["second", "2.0.0"],
+	]);
+	const record = await describeRuntime(
+		{ process: { pid: process.pid, mode: "print" }, trigger: "startup" },
+		loader,
+		extensions,
+	);
+	expect(record.packages.map(({ version }) => version)).toEqual(["1.0.0", "2.0.0"]);
+	expect(await findStaleSources(extensions)).toMatchObject([
+		{ path: repo, loaded: { version: "1.0.0" }, current: { version: "2.0.0" } },
+	]);
+
+	const watch = vi.spyOn(fsWatch, "watchWithErrorHandler");
+	const active = watchStaleSources(
+		getLoadedCodeSources(extensions),
+		[],
+		async () => undefined,
+		() => {},
+	);
+	try {
+		const recursive = watch.mock.calls.filter(
+			([path, , , options]) => path === realpathSync(repo) && options?.recursive === true,
+		);
+		expect(recursive).toHaveLength(1);
+		const options: (fs.WatchOptions & { ignore?: (name: string) => boolean }) | undefined = recursive[0]?.[3];
+		const ignore = options?.ignore;
+		expect(ignore?.("test")).toBe(false);
+		expect(ignore?.("tests")).toBe(false);
+		expect(ignore?.("skills")).toBe(true);
+	} finally {
+		active.close();
+		watch.mockRestore();
+	}
 });
 
 it("hashes only the extension file listed in packages, not its siblings (PIF-450)", async () => {
@@ -496,11 +644,11 @@ it.each(["package", "extension"] as const)("caches async %s reads and detects ed
 	const oldTime = new Date(Date.now() - 5_000);
 	utimesSync(extPath, oldTime, oldTime);
 
-	const source = { kind, path: kind === "package" ? dir : extPath };
+	const source = sources.files({ kind, path: kind === "package" ? dir : extPath });
 	const readSpy = vi.spyOn(fsp, "readFile");
 	syncBuiltinESMExports();
 	try {
-		await importRemembered(source, async () => "loaded");
+		const imported = await sources.import(source, async () => () => {});
 		const readsAfterImport = readSpy.mock.calls.filter(([p]) => p === extPath).length;
 		expect(readsAfterImport).toBe(1);
 
@@ -521,6 +669,10 @@ it.each(["package", "extension"] as const)("caches async %s reads and detects ed
 			flags: new Map(),
 			shortcuts: new Map(),
 		};
+		if (!imported?.source) {
+			throw new Error("Expected a loaded source");
+		}
+		rememberExtensionSource(ext, imported.source);
 		expect(await findStaleSources([ext])).toEqual([]);
 		expect(readSpy.mock.calls.filter(([p]) => p === extPath).length).toBe(readsAfterImport);
 

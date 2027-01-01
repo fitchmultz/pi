@@ -585,7 +585,7 @@ describe("Harness close", () => {
 		await closing;
 	});
 
-	it("completes reads queued at the seal and rejects queued waits and acquisitions that would follow commits", async () => {
+	it.each([1, 300])("completes reads queued at the seal with %i entries", async (entryCount) => {
 		const Notes = defineDoc<{ text: string }>({
 			checkpointWhen: () => false,
 			kind: "test.queued-at-seal",
@@ -604,6 +604,9 @@ describe("Harness close", () => {
 		const storage = new ControlledStorage();
 		const { harness } = await openTasks(storage, []);
 		const root = await harness.root(context);
+		await root.commit(async (tx) => {
+			for (let n = 1; n < entryCount; n++) await tx.appendEntry(root.id, { kind: "note" });
+		}, context);
 		await harness.commit((tx) => tx.doc(Notes).then(() => {}), context);
 		const taskId = await start(root, Pending);
 		const write = await root.submit({ type: "write", entry: { kind: "note" } }, context);
@@ -617,8 +620,9 @@ describe("Harness close", () => {
 				(value) => (value === undefined ? "undefined" : "resolved"),
 				(error: unknown) => (/closed/.test(String(error)) ? "closed" : String(error)),
 			);
+		const reading = root.context(context);
 		const queued = {
-			context: settle(root.context(context)),
+			context: settle(reading),
 			snapshot: settle(harness.snapshot(Notes, context)),
 			settledWait: settle(write.wait(context)),
 			absentWatch: settle(harness.watchDoc(Absent, context)),
@@ -642,6 +646,9 @@ describe("Harness close", () => {
 			watch: "closed",
 			watchTaskGraph: "closed",
 		});
+		const { entries } = await reading;
+		expect(entries).toHaveLength(entryCount + 1);
+		expect(entries.at(-1)?.kind).toBe("blocker");
 		await closing;
 	});
 });

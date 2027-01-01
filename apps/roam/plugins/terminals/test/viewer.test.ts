@@ -90,12 +90,15 @@ function colourOf(report: string): number {
 }
 
 /** A kept terminal as the machine gives one, recording input and sizes. */
-function remote() {
+function remote(drained: Promise<void> = Promise.resolve()) {
 	const written: string[] = [];
 	const sizes: [number, number][] = [];
 	const terminal = {
-		write: (data: Uint8Array | string) =>
-			written.push(typeof data === "string" ? data : new TextDecoder().decode(data)),
+		write: (data: Uint8Array | string) => {
+			written.push(typeof data === "string" ? data : new TextDecoder().decode(data));
+			return drained;
+		},
+		reply: (data: Uint8Array) => written.push(new TextDecoder().decode(data)),
 		resize: (cols: number, rows: number) => sizes.push([cols, rows]),
 	} as unknown as RemoteTerminal;
 	return { terminal, written, sizes };
@@ -126,9 +129,9 @@ function viewerOf<S extends Socket>(
 }
 
 /** A running terminal attached to a stand-in machine, and a viewer with `access` on a stand-in socket. */
-function attached(access: TerminalAccess = "use") {
+function attached(access: TerminalAccess = "use", drained?: Promise<void>) {
 	const running = new RunningTerminal(ROW, { cols: 80, rows: 24 }, ghostty, { screenChanged: () => {} });
-	const machine = remote();
+	const machine = remote(drained);
 	running.attached(machine.terminal, { kind: "continued", from: 0, liveFrom: 0, cols: 80, rows: 24 });
 	return { running, machine, socket: viewerOf(running, access) };
 }
@@ -145,7 +148,7 @@ describe("a viewer", () => {
 	it("gets the screen first, then live output", () => {
 		const { running, socket } = attached();
 		running.output(new TextEncoder().encode("hello"), 0);
-		assert.deepEqual(socket.texts[0], { type: "snapshot", cols: 80, rows: 24 });
+		assert.deepEqual(socket.texts[0], { type: "snapshot", cols: 80, rows: 24, inputAck: true });
 		assert.equal(new TextDecoder().decode(socket.frames.at(-1)), "hello");
 	});
 
@@ -162,7 +165,7 @@ describe("a viewer", () => {
 		running.output(chunk, offset);
 		assert.equal(socket.frames.length, sent, "nothing more while behind");
 		socket.page({ type: "ack", bytes: 6 * chunk.length });
-		assert.deepEqual(socket.texts.at(-1), { type: "snapshot", cols: 80, rows: 24 });
+		assert.deepEqual(socket.texts.at(-1), { type: "snapshot", cols: 80, rows: 24, inputAck: true });
 	});
 
 	it("passes input to the program, never a resize in text, and ignores a malformed message", () => {
@@ -172,6 +175,38 @@ describe("a viewer", () => {
 		socket.emit("message", Buffer.from("{nope"), false);
 		assert.deepEqual(machine.written, ["ls\r"]);
 		assert.deepEqual(machine.sizes, []);
+	});
+
+	it("acknowledges input only when its terminal write completes, without blocking output", async () => {
+		const drained = Promise.withResolvers<void>();
+		const { machine, running, socket } = attached("use", drained.promise);
+		socket.page({ type: "inputAck" });
+		socket.emit("message", Buffer.from("ls\r"), true);
+		assert.deepEqual(machine.written, ["ls\r"]);
+		assert.notDeepEqual(socket.texts.at(-1), { type: "inputAck" });
+		running.output(Buffer.from("hello"), 0);
+		assert.equal(new TextDecoder().decode(socket.frames.at(-1)), "hello");
+		drained.resolve();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		assert.deepEqual(socket.texts.at(-1), { type: "inputAck" });
+	});
+
+	it("waits for a disconnected terminal to reattach, but does not replay input of a closed viewer", async () => {
+		const { machine, running, socket } = attached();
+		const abandoned = viewerOf(running, "use");
+		running.detached();
+		socket.page({ type: "inputAck" });
+		abandoned.page({ type: "inputAck" });
+		socket.emit("message", Buffer.from("keep"), true);
+		abandoned.emit("message", Buffer.from("abandoned"), true);
+		abandoned.close(1000);
+		assert.deepEqual(machine.written, []);
+		assert.notDeepEqual(socket.texts.at(-1), { type: "inputAck" });
+
+		running.attached(machine.terminal, { kind: "continued", from: 0, liveFrom: 0, cols: 80, rows: 24 });
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		assert.deepEqual(machine.written, ["keep"]);
+		assert.deepEqual(socket.texts.at(-1), { type: "inputAck" });
 	});
 
 	it("sizes the terminal on a resize; every viewer hears the size", () => {

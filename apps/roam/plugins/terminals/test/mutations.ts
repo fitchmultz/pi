@@ -24,8 +24,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a watcher's keys never reach the program",
 		file: `${T}/viewer.ts`,
-		find: 'if (this.#access === "use") this.#terminal.input(this, data);',
-		replace: "this.#terminal.input(this, data);",
+		find: 'if (this.#access !== "use") return;',
+		replace: "",
 		tests: VIEWER,
 		fails: "a watcher's keys reached the program",
 	},

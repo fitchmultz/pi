@@ -394,7 +394,16 @@ describe("compact view settings and native event lifecycle", () => {
 			(message): message is CustomMessage =>
 				message.role === "custom" && message.customType === BACKGROUND_COMMAND_NOTICE,
 		);
-		expect(notice?.details).toEqual({ jobIds: [job.id], jobs: [{ id: job.id, status: "succeeded" }] });
+		expect(notice?.details).toEqual({
+			jobIds: [job.id],
+			jobs: [
+				{
+					id: job.id,
+					status: "succeeded",
+					...(job.finishedAt === undefined ? {} : { finishedAt: job.finishedAt }),
+				},
+			],
+		});
 		expect(notice?.content).toMatch(/^Background commands finished:\n/);
 		expect(notice?.content).toContain(job.logFile);
 		const saved = structuredClone(harness.session.messages);

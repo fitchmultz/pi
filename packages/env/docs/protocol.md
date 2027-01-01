@@ -56,15 +56,21 @@ contents and output travel as raw payload bytes.
 A cancel names one request. The daemon registers each request before running it, so a cancel sent right after its
 request is never lost. `exec`, `pty` and `process` kill the command's process group and finish with `aborted`; `{ mode: "kill" }` kills
 without aborting, so the command finishes with the killed process's status, as `cleanup()` does. `scanLines` stops
-between chunks and `listFiles` between entries, with `aborted`. `watch` stops and finishes with `{}`. Other operations
-are short and finish normally. Cancelling `ptyAttach`, `jobAttach` or a `pty` with `keep`, in either mode, only detaches: the request finishes with `aborted` and the program keeps running.
+between chunks and `listFiles` between entries, with `aborted`. On Unix, cancelling while opening a FIFO or waiting
+for stream file I/O also finishes with `aborted`. Bytes a stream already accepted cannot be rolled back. `watch`
+stops and finishes with `{}`. Cancelling `ptyAttach`, `jobAttach` or a `pty` with `keep`, in either mode, only detaches:
+the request finishes with `aborted` and the program keeps running.
 
 ## Scheduling
 
 File operations run on a fixed pool of worker threads; `exec`, `pty`, `ptyAttach`, `process`, `watch`, `jobStart`,
 `jobAttach`, `jobInfo`, `jobList`, `jobLog`, `jobCancel`, and `jobRemove` run on their own threads.
-`ptyWrite`, `ptyResize`, `ptyForeground`, `processWrite` and `processCloseStdin` are answered in arrival order by the
-thread that reads frames, so keystrokes and protocol messages never swap. Chunk writes to one handle run in arrival order; staged chunks carry their offset instead. Results, errors, pings and `watch` events are sent before queued
+On Unix, blocking operations on FIFOs and other stream files also run outside the file pool. A FIFO still waits
+for its peer at open, even through a symbolic link. That wait does not delay unrelated file operations.
+`ptyWrite`, `ptyResize`, `ptyForeground`, `processWrite` and `processCloseStdin` reach their target from the thread
+that reads frames, so keystrokes and protocol messages never swap. With [input acknowledgements](#input-acknowledgements),
+the input writer sends the reply, without blocking the reader or unrelated requests. Chunk writes to one handle run in
+arrival order; staged chunks carry their offset instead. Results, errors, pings and `watch` events are sent before queued
 command output, and results with payloads above 64 KiB queue behind output too, so a slow link delays bulk data, not
 replies. Output of a command without an output window waits while more than 4 MiB of output is unsent, which slows the
 command as a full pipe would. For `exec`, `pty` and `process`, time spent waiting for this output to drain does not
@@ -92,7 +98,7 @@ places Pi's folders there ([paths.md](paths.md)); `tmpdir` follows the remote No
 `driveCwds` (Windows' `=C:` variables) are what Node's `path.resolve` falls back to for drive-relative paths. `exe` is
 the full path of the running binary, which a client runs to start its other modes (`pi-env http`); older daemons omit
 it, and so does a system that cannot tell. `features` lists operations added to protocol 1 after its first release
-(`listFiles`, `process`, `fsyncdir`, `search`, `pty`, `keptPty`, `keptJobs`, `stagedWrite`, `execStdin`); older daemons omit the field and refuse those operations as
+(`listFiles`, `process`, `fsyncdir`, `search`, `pty`, `keptPty`, `keptJobs`, `stagedWrite`, `execStdin`, `inputAck`); older daemons omit the field and refuse new operations as
 unknown, so clients check it first. `pty` marks a daemon that runs terminals on every system: Unix daemons always did,
 Windows daemons before it answered `pty` with `ENOTSUP`. Sessions of `pi-env agent` also list `forwards`; `serve` never does.
 
@@ -179,7 +185,7 @@ follows; then `{ kind: "change", paths }` or `{ kind: "change", overflow: true, 
 failed), or `{ kind: "error", code, message }`, after which nothing follows. The request lasts until cancelled.
 Failing to establish coverage is an error of the request.
 
-`pty { argv?, cwd, env, inheritEnv, cols, rows }` runs a program in a new pseudo-terminal of `cols` × `rows` cells
+`pty { argv?, cwd, env, inheritEnv, cols, rows, inputAck? }` runs a program in a new pseudo-terminal of `cols` × `rows` cells
 (1 to 4096), as the leader of a new session with the terminal as its controlling terminal. Without `argv`, it runs
 `SHELL` (from `env`, else the daemon's environment, else `/bin/sh`) as a login shell (`-` before its name). The
 environment is built as for `exec`; set `TERM` in `env`. Once the program runs, an event `{ kind: "started", pid }`
@@ -205,8 +211,8 @@ files are refused: start them through `cmd.exe`). The console needs Windows 10 1
 
 While a `pty` request runs, `ptyWrite { target }` writes its payload to the terminal's input, and
 `ptyResize { target, cols, rows }` changes its size (the program gets `SIGWINCH`); `target` is the id of the `pty`
-request. Both return `{}` at once; input is queued and written in order, waiting while the program does not read it.
-Once the terminal has ended, they fail with `EBADF`.
+request. Resizing does not wait for pending input. Input is written in order, with replies as described under
+[input acknowledgements](#input-acknowledgements). Once the terminal has ended, they fail with `EBADF`.
 
 `ptyForeground { target }` reports what is in the terminal's foreground: `{ kind: "program" }` while the program itself
 is in front, `{ kind: "job", pid, name }` for another process group, where `pid` is the group's id and `name` its
@@ -232,7 +238,7 @@ terminal. `tag` is any JSON value, reported by `ptyList`. The request is an atta
 is `{ kind: "started", pid, kept }`, `kept` being the terminal's id (12 characters of `[a-z2-7]`), then `output`
 events.
 
-`ptyAttach { scope, id, from }` attaches to a kept terminal. The first event is
+`ptyAttach { scope, id, from, inputAck? }` attaches to a kept terminal. The first event is
 `{ kind: "attached", pid, cols, rows, from, skipped, end }`: `from` is the offset of the first byte it delivers, the
 requested one or the oldest kept byte if that is later (at most `end`), `skipped` counts the bytes after the requested
 offset that are no longer kept, and `end` is the output's end at that moment: output before it is replay, output from
@@ -291,16 +297,18 @@ other end's process runs as the user. The holder always keeps an instance of the
 closed one way, the holder ends an attachment by waiting until the daemon has read everything, then disconnecting it. Its protocol with
 the daemon is internal: frames as above, without the sync line. The daemon's first frame is a request
 `{ protocol: 1, scope, op }` with `op` one of `info` (answered with the `ptyList` entry), `close` (answered once closed)
-or `attach` with `from`; an attachment then carries the `attached`, `output` and `ended { exitCode, end }` events from
+or `attach` with `from` and optional `inputAck: true`; an attachment then carries the `attached`, `output` and `ended { exitCode, end }` events from
 the holder and `write`, `resize` and `foreground` requests from the daemon, and the holder ends it once everything
-through the end was sent.
+through the end was sent. A holder that supports input acknowledgements echoes `inputAck: true` in `attached` when
+the daemon opted in. In that mode, `write` carries a request id and the holder replies once it wrote the chunk into
+the PTY. Otherwise `write` keeps its original id of 0 and the holder sends no reply.
 
 A holder lives in the cgroup of whoever started the daemon. Under a systemd unit with the default
 `KillMode=control-group`, such as `pi-env agent`'s user service, stopping or restarting the unit kills the holders too:
 an agent restart or upgrade ends its kept terminals. On Windows a daemon started in a job that forbids leaving it keeps
 its holders in that job, which may end them with the daemon's session (an SSH server's job for a connection, say).
 
-`process { argv, cwd, env, inheritEnv }` runs a program with plain pipes for stdin, stdout and stderr (feature
+`process { argv, cwd, env, inheritEnv, inputAck? }` runs a program with plain pipes for stdin, stdout and stderr (feature
 `process`), for programs that speak a protocol on stdin and stdout, such as MCP servers. `argv` is required and runs
 directly, without a shell, resolved and started as an `exec` argv command is (its own process group, the same
 environment rules), and on Windows also in a job object of its own. When the program exits, whatever it started in its
@@ -317,9 +325,23 @@ is collected until both pipes close or 100 ms pass without output. The result is
 
 While a `process` request runs, `processWrite { target }` writes its payload to the program's stdin and
 `processCloseStdin { target }` closes stdin after the input queued before it; `target` is the id of the `process`
-request. Both return `{}` at once; input is queued and written in order, waiting while the program does not read it.
-Input queued after `processCloseStdin` is dropped; once stdin is closed, and once the program has ended, both fail
-with `EBADF`.
+request. Input is written in order, with replies as described below. Once stdin is closed or the program has
+ended, both fail with `EBADF`.
+
+### Input acknowledgements
+
+When `hello.features` includes `inputAck`, a client can send `inputAck: true` on `process`, `pty`, or `ptyAttach`.
+That target accepts one outstanding input request, including `processCloseStdin`. A write carries at most 1 MiB
+(`EINVAL` if larger) and replies with `{}` once all its bytes were written to the OS pipe or PTY. Wait for the reply
+before sending another write or EOF to that target; an overlapping request fails with `EAGAIN` before any of its bytes
+are taken. The limit is per target, so a process that does not read does not block other streams, file requests,
+terminal control requests, or cancelling its parent request. A closed or detached stream fails unfinished writes with
+`EBADF`; bytes already written before cancellation may have arrived, so do not resend a failed write automatically.
+
+Without the option, replies still acknowledge queueing, for clients that predate flow control. A kept terminal
+started by an older holder remains attachable: the daemon confirms delivery to that holder's socket, but cannot
+backpressure its legacy queue. Full backpressure for a kept terminal therefore requires a current holder as well as
+a current client and daemon.
 
 ## Kept jobs
 

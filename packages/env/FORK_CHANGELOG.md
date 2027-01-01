@@ -16,6 +16,9 @@
 - Updated `serde_json` in the Rust daemon to `1.0.157` (resolving its security advisory) and aligned the daemon and CI with the Rust Engineering Standard `v2.4` (Rust `1.101.0`, `rustfmt.toml`, `clippy.toml`, `deny.toml` `v2.4` advisory/license/source policy, `--message-format=short`, strict Rust and Clippy lints, and release-mode test coverage).
 - Reduced daemon frame/scanner allocations, bounded client read-ahead and sorted directory listings with precomputed keys.
 - Completed non-PTY kept job holders now exit once their terminal state is committed and active attachments finish, instead of lingering for 24 hours. The daemon replays saved job records and verified logs directly without starting another holder and keeps finished records visible for 24 hours after completion.
+- Await `RemoteProcess.write()`, `RemoteProcess.closeStdin()`, and `RemoteTerminal.write()` to pace input to a slow reader and catch failures. With `inputAck`, the daemon confirms each chunk after writing it to the pipe or terminal. Older peers confirm queueing instead. Unawaited writes still buffer in order.
+- `RemoteTerminal.reply()` batches automatic terminal replies in input order. Closing or detaching releases pending replies.
+- `connectionFetch()` now rejects outstanding requests if its helper's stdin fails before the helper exits.
 
 ### Fixed
 
@@ -34,3 +37,4 @@
 - Remote file operations honor cancellation while waiting for replies. A throwing event consumer no longer interrupts other requests, and HTTP redirect errors reject even without a `Location` header.
 - Fixed the daemon's macOS command watcher treating a shell stopped during cancellation as exited. It now waits for the real exit, so aborts and cleanup kill the step being forked before reporting completion instead of leaving it running.
 - Concurrent commands on macOS no longer inherit each other's pipes and delay output completion. On Unix, kept jobs now release their locks immediately so another process can recover them even during a concurrent command launch.
+- On Unix, waiting on named pipes or other streams no longer ties up the file worker pool. Cancelling an open, read, or write interrupts the wait with `aborted` without undoing bytes already sent.

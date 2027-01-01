@@ -1,14 +1,20 @@
 //! File operations with Node's semantics where the Rust standard library differs (docs/semantics.md).
 
 use crate::errors::Failure;
+use crate::file_wait;
 use crate::sys;
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 pub type Outcome<T> = Result<T, Failure>;
+
+pub fn is_stream(metadata: &Metadata) -> bool {
+    !metadata.is_file() && !metadata.is_dir()
+}
 
 /// lstat or fstat metadata, including the permission and special bits on POSIX.
 pub fn info(path: &str, metadata: &Metadata) -> Value {
@@ -113,7 +119,13 @@ pub fn mkdir(path: &str, recursive: bool) -> Outcome<Value> {
 
 /// `writeFile`/`appendFile`: create missing parents like Node's recursive `mkdir`, then write. Returns the open file
 /// for further chunks.
-pub fn write(path: &str, append: bool, parents: bool, content: &[u8]) -> Outcome<File> {
+pub fn write(
+    path: &str,
+    append: bool,
+    parents: bool,
+    content: &[u8],
+    stop: &AtomicBool,
+) -> Outcome<(File, bool)> {
     if let Some(parent) = Path::new(path)
         .parent()
         .filter(|_| parents)
@@ -127,24 +139,59 @@ pub fn write(path: &str, append: bool, parents: bool, content: &[u8]) -> Outcome
     } else {
         sys::OpenMode::Write
     };
-    let mut file = sys::open(path, mode).map_err(|error| Failure::io(&error, "open", path))?;
-    file.write_all(content)
-        .map_err(|error| Failure::io(&error, "write", path))?;
-    Ok(file)
+    let file = open(path, mode, stop)?;
+    let stream = file.metadata().as_ref().map_or(true, is_stream);
+    write_all(&file, path, stream, content, stop)?;
+    Ok((file, stream))
 }
 
-fn open_existing_for_write(path: &str) -> Outcome<File> {
-    sys::open(path, sys::OpenMode::ReadWrite).map_err(|error| Failure::io(&error, "open", path))
+pub fn open(path: &str, mode: sys::OpenMode, stop: &AtomicBool) -> Outcome<File> {
+    #[cfg(unix)]
+    let result = sys::open(path, mode, stop);
+    #[cfg(not(unix))]
+    let result = {
+        let _ = stop;
+        sys::open(path, mode)
+    };
+    result.map_err(|error| Failure::io(&error, "open", path))
 }
 
-pub fn truncate(path: &str, size: u64) -> Outcome<Value> {
-    let file = open_existing_for_write(path)?;
+pub fn write_all(
+    mut file: &File,
+    path: &str,
+    stream: bool,
+    content: &[u8],
+    stop: &AtomicBool,
+) -> Outcome<()> {
+    let result = if stream {
+        StreamWriter(file, stop).write_all(content)
+    } else {
+        file.write_all(content)
+    };
+    result.map_err(|error| Failure::io(&error, "write", path))
+}
+
+/// `write_all` and `io::copy` normally retry EINTR without checking cancellation.
+pub struct StreamWriter<'a>(pub &'a File, pub &'a AtomicBool);
+
+impl Write for StreamWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        file_wait::retry(self.1, || self.0.write(bytes))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+pub fn truncate(path: &str, size: u64, stop: &AtomicBool) -> Outcome<Value> {
+    let file = open(path, sys::OpenMode::ReadWrite, stop)?;
     file.set_len(size)
         .map_err(|error| Failure::io(&error, "ftruncate", path))?;
     Ok(json!({}))
 }
 
-pub fn fsync(path: &str) -> Outcome<Value> {
+pub fn fsync(path: &str, stop: &AtomicBool) -> Outcome<Value> {
     // POSIX refuses to open a directory for writing; check first so Windows reports the same.
     if fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
         return Err(Failure::new(
@@ -153,7 +200,7 @@ pub fn fsync(path: &str) -> Outcome<Value> {
         )
         .path(path));
     }
-    let file = open_existing_for_write(path)?;
+    let file = open(path, sys::OpenMode::ReadWrite, stop)?;
     file.sync_all()
         .map_err(|error| Failure::io(&error, "fsync", path))?;
     Ok(json!({}))
@@ -227,15 +274,27 @@ pub fn open_reader(path: &str, no_follow: bool) -> Outcome<(File, Value)> {
 
 /// Up to `length` bytes at `offset`; fewer only at the end of the file.
 pub fn pread(file: &File, path: &str, offset: u64, length: usize) -> Outcome<Vec<u8>> {
+    pread_with_stop(file, path, offset, length, &AtomicBool::new(false))
+}
+
+pub fn pread_with_stop(
+    file: &File,
+    path: &str,
+    offset: u64,
+    length: usize,
+    stop: &AtomicBool,
+) -> Outcome<Vec<u8>> {
     let mut buffer = vec![0u8; length];
     let mut filled = 0;
     while filled < length {
-        match sys::read_at(file, &mut buffer[filled..], offset + filled as u64) {
-            Ok(0) => break,
-            Ok(read) => filled += read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(Failure::io(&error, "read", path)),
+        let read = file_wait::retry(stop, || {
+            sys::read_at(file, &mut buffer[filled..], offset + filled as u64)
+        })
+        .map_err(|error| Failure::io(&error, "read", path))?;
+        if read == 0 {
+            break;
         }
+        filled += read;
     }
     buffer.truncate(filled);
     Ok(buffer)
@@ -243,18 +302,12 @@ pub fn pread(file: &File, path: &str, offset: u64, length: usize) -> Outcome<Vec
 
 /// Up to `length` bytes from the current position: one `read` call, as Node's `readFile` makes for files of unknown
 /// size (FIFOs, devices).
-pub fn read(mut file: &File, path: &str, length: usize) -> Outcome<Vec<u8>> {
+pub fn read(mut file: &File, path: &str, length: usize, stop: &AtomicBool) -> Outcome<Vec<u8>> {
     let mut buffer = vec![0u8; length];
-    loop {
-        match file.read(&mut buffer) {
-            Ok(read) => {
-                buffer.truncate(read);
-                return Ok(buffer);
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(Failure::io(&error, "read", path)),
-        }
-    }
+    let read = file_wait::retry(stop, || file.read(&mut buffer))
+        .map_err(|error| Failure::io(&error, "read", path))?;
+    buffer.truncate(read);
+    Ok(buffer)
 }
 
 /// One directory entry as Node lists it: the name decoded as UTF-8 (invalid bytes replaced), and lstat of the

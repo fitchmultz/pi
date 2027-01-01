@@ -112,6 +112,7 @@ export class BackgroundCommandWatch {
 	}
 
 	private syncDarwin(paths: Set<string>): void {
+		const rearming = this.darwinWatcher === undefined && paths.size > 0;
 		this.darwinWatcher ??= new DarwinPathWatcher(
 			(changed, uncertain) => {
 				// Creating a sibling can signal a missing edge. Only lasting changes matter for job delivery.
@@ -130,6 +131,11 @@ export class BackgroundCommandWatch {
 		} catch {
 			this.darwinWatcher.close();
 			this.darwinWatcher = undefined;
+			return;
+		}
+		if (rearming) {
+			// The remembered paths did not change, but the files may have while unwatched.
+			this.changed();
 		}
 	}
 

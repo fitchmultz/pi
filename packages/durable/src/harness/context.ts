@@ -17,8 +17,9 @@ import { CompactionEntry, readProviderSummary, SystemEntry } from "../entries.ts
 import { idFromNumber } from "../ids.ts";
 import { isStoredMedia, type PersistedMessage as Message } from "../media/content.ts";
 import type { SessionImpl } from "../session/session.ts";
-import type { ContextEdit, ConversationId, Cursor, EntryId, EntryQuery, EntryRecord, Storage } from "../types.ts";
+import type { ContextEdit, ConversationId, EntryId, EntryQuery, EntryRecord, Storage } from "../types.ts";
 import type { ContextView } from "./types.ts";
+import { scanAll } from "./util.ts";
 
 const SCAN_PAGE_SIZE = 256;
 const EXCLUDED_STOP_REASONS: ReadonlySet<AssistantMessage["stopReason"]> = new Set(["aborted", "error", "deferred"]);
@@ -42,8 +43,7 @@ export type ContextBounds = {
 /**
  * Capture the bounds of the current context, or of the context cut off at the visible entry `at`. The newest entry
  * and head marker are known from the Session's commits, so the current bounds usually cost no Storage read. Run this
- * on the Session line; entries at or below the tail are immutable, so `deriveContext()` can then scan them off the
- * line.
+ * on the Session line; entries at or below the tail are immutable, so a live read can scan them off the line.
  */
 export async function captureContextBounds(
 	session: SessionImpl,
@@ -112,17 +112,14 @@ export async function readContextFrom(
 	at: EntryId | undefined,
 	previous: ContextRange | undefined,
 ): Promise<{ readonly view: ContextView; readonly range: ContextRange | undefined }> {
-	const visible = at !== undefined && previous !== undefined && rangeEntry(previous, at) !== undefined;
-	const bounds = await session.readOnLine((line) =>
-		captureContextBounds(session, line, conversationId, context, at, visible),
-	);
-	if (bounds === undefined) return { view: emptyView(), range: undefined };
+	const read = await readContextEntries(session, storage, conversationId, at, previous, context);
+	if (read === undefined) return { view: emptyView(), range: undefined };
+	const { bounds, entries } = read;
 	freezeJson(bounds.head);
 	const current = at === undefined;
 	let range: ContextRange;
 	if (previous === undefined || previous.bounds.head?.id !== bounds.head?.id) {
-		const entries = freezeJson(await scanRange(storage, conversationId, rangeQuery(bounds), context));
-		range = deriveRange(bounds, entries, current);
+		range = deriveRange(bounds, freezeJson(entries), current);
 	} else if (bounds.tail === previous.bounds.tail) {
 		range = previous;
 	} else if (bounds.tail < previous.bounds.tail) {
@@ -132,9 +129,7 @@ export async function readContextFrom(
 			false,
 		);
 	} else {
-		const minEntryId = idFromNumber<EntryId>(previous.bounds.tail + 1);
-		const added = await scanRange(storage, conversationId, { minEntryId, maxEntryId: bounds.tail }, context);
-		range = extendRange(previous, bounds, freezeJson(added), current);
+		range = extendRange(previous, bounds, freezeJson(entries), current);
 	}
 	// Entries committed while the scan ran off the line are not in the range: it is current only if none was.
 	if (range.current && session.knownLatestEntryId(conversationId) !== range.bounds.tail) {
@@ -152,7 +147,7 @@ export async function readContextFrom(
 	};
 }
 
-/** Committed context of one conversation: bounds captured on the Session line, entries derived off it. */
+/** Committed context of one conversation. The immutable entries are projected off the Session line. */
 export async function readContext(
 	session: SessionImpl,
 	storage: Storage,
@@ -160,24 +155,8 @@ export async function readContext(
 	context: Context,
 	at?: EntryId,
 ): Promise<ContextView> {
-	const bounds = await session.readOnLine((line) => captureContextBounds(session, line, conversationId, context, at));
-	return deriveContext(storage, conversationId, bounds, context);
-}
-
-/**
- * Derive the active transcript and model context of one conversation within captured bounds.
- *
- * H = newest visible head marker; the range runs from `H.head` (or transcript start) through the tail. Per target,
- * the newest edit in the range wins. Context entries are H followed by the range's non-head entries.
- */
-export async function deriveContext(
-	storage: Storage,
-	conversationId: ConversationId,
-	bounds: ContextBounds | undefined,
-	context: Context,
-): Promise<ContextView> {
-	if (bounds === undefined) return emptyView();
-	return deriveRange(bounds, await scanRange(storage, conversationId, rangeQuery(bounds), context), false).view;
+	const read = await readContextEntries(session, storage, conversationId, at, undefined, context);
+	return read === undefined ? emptyView() : deriveRange(read.bounds, read.entries, false).view;
 }
 
 function emptyView(): ContextView {
@@ -218,7 +197,10 @@ export function advanceRange(range: ContextRange, appended: readonly EntryRecord
 	return deriveRange(bounds, entries, true);
 }
 
-/** Derive the context view from the entries scanned within `bounds`. */
+/**
+ * Derive context within the captured range. The newest edit per target wins; the head marker is followed by the
+ * range's non-head entries.
+ */
 function deriveRange(bounds: ContextBounds, entries: readonly EntryRecord[], current: boolean): ContextRange {
 	const edits = new Map<EntryId, AppliedEdit>();
 	// Edits of every entry in the range count, including older head markers that `selectActive()` drops.
@@ -544,21 +526,42 @@ function rangeQuery(bounds: ContextBounds): Omit<EntryQuery, "conversationId"> {
 	return head === undefined ? { maxEntryId: bounds.tail } : { minEntryId: head.head, maxEntryId: bounds.tail };
 }
 
-/** Visible entries within `range`, oldest first. */
-async function scanRange(
+/**
+ * A read queued at the seal finishes on the line, before Storage closes. A live read hands off the immutable range
+ * to scan off the line, where each page checks admission again.
+ */
+async function readContextEntries(
+	session: SessionImpl,
 	storage: Storage,
 	conversationId: ConversationId,
-	range: Omit<EntryQuery, "conversationId">,
+	at: EntryId | undefined,
+	previous: ContextRange | undefined,
 	context: Context,
-): Promise<EntryRecord[]> {
-	const entries: EntryRecord[] = [];
-	let cursor: Cursor | undefined;
-	do {
-		const page = await storage.scanEntries({ conversationId, ...range }, SCAN_PAGE_SIZE, cursor, context);
-		entries.push(...page.items);
-		cursor = page.next;
-	} while (cursor !== undefined);
-	return entries.reverse();
+): Promise<{ readonly bounds: ContextBounds; readonly entries: EntryRecord[] } | undefined> {
+	const visible = at !== undefined && previous !== undefined && rangeEntry(previous, at) !== undefined;
+	const read = await session.readOnLine(async (line) => {
+		const bounds = await captureContextBounds(session, line, conversationId, context, at, visible);
+		if (bounds === undefined) return undefined;
+		const tail =
+			previous !== undefined && previous.bounds.head?.id === bounds.head?.id ? previous.bounds.tail : undefined;
+		if (tail !== undefined && tail >= bounds.tail) return { kind: "complete" as const, bounds, entries: [] };
+		const range =
+			tail === undefined
+				? rangeQuery(bounds)
+				: { minEntryId: idFromNumber<EntryId>(tail + 1), maxEntryId: bounds.tail };
+		const query = { conversationId, ...range };
+		if (session.closing) {
+			const entries = await scanAll((cursor) => line.scanEntries(query, SCAN_PAGE_SIZE, cursor, context));
+			return { kind: "complete" as const, bounds, entries: entries.reverse() };
+		}
+		return { kind: "paging" as const, bounds, query };
+	});
+	if (read === undefined || read.kind === "complete") return read;
+	const entries = await scanAll((cursor) => {
+		session.assertUsable();
+		return storage.scanEntries(read.query, SCAN_PAGE_SIZE, cursor, context);
+	});
+	return { bounds: read.bounds, entries: entries.reverse() };
 }
 
 /** The head marker followed by the range's non-head entries, or the whole range without a marker. */

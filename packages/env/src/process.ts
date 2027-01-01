@@ -1,7 +1,5 @@
 import { type Connection, RemoteError } from "./connection.ts";
-
-/** Input larger than this goes to the daemon in several writes; frames are at most 16 MiB. */
-const WRITE_CHUNK = 1024 * 1024;
+import { RemoteInput } from "./input.ts";
 
 export interface ProcessOptions {
 	/** Cancels the start. Once started, the process belongs to the caller until close or exit. */
@@ -33,6 +31,7 @@ export class RemoteProcess {
 	readonly #id: number;
 	readonly #session: number;
 	readonly #abort: AbortController;
+	readonly #input: RemoteInput;
 
 	constructor(
 		connection: Connection,
@@ -48,19 +47,17 @@ export class RemoteProcess {
 		this.pid = pid;
 		this.exited = exited;
 		this.#abort = abort;
+		this.#input = new RemoteInput((bytes) => this.#request("processWrite", bytes));
 	}
 
-	/** Write to the program's stdin, in order; once stdin is closed or the program has ended, input is dropped. */
-	write(data: Uint8Array | string): void {
-		const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-		for (let offset = 0; offset < bytes.length; offset += WRITE_CHUNK) {
-			this.#request("processWrite", bytes.subarray(offset, offset + WRITE_CHUNK));
-		}
+	/** Write to stdin in order. Await before producing more input to let a slow program pace the producer. */
+	write(data: Uint8Array | string): Promise<void> {
+		return this.#input.write(data);
 	}
 
 	/** Close the program's stdin after the input written before it. */
-	closeStdin(): void {
-		this.#request("processCloseStdin");
+	closeStdin(): Promise<void> {
+		return this.#input.close(() => this.#request("processCloseStdin"));
 	}
 
 	/** Kill the program and its process group. */
@@ -68,11 +65,12 @@ export class RemoteProcess {
 		this.#abort.abort();
 	}
 
-	#request(op: string, payload?: Uint8Array): void {
-		this.#connection
-			.request(op, { target: this.#id }, { session: this.#session, ...(payload ? { payload } : {}) })
-			// Stdin already closed, the program ended, or a lost connection: `exited` reports the end.
-			.catch(() => {});
+	#request(op: string, payload?: Uint8Array) {
+		return this.#connection.request(
+			op,
+			{ target: this.#id },
+			{ session: this.#session, ...(payload ? { payload } : {}) },
+		);
 	}
 }
 
@@ -82,7 +80,8 @@ export class RemoteProcess {
  */
 export async function openProcess(connection: Connection, options: ProcessOptions): Promise<RemoteProcess> {
 	if (options.signal?.aborted) throw new RemoteError({ code: "aborted", message: "aborted" });
-	if (!(await connection.info(options.signal)).features?.includes("process")) {
+	const { features } = await connection.info(options.signal);
+	if (!features?.includes("process")) {
 		throw new RemoteError({ code: "not_supported", message: "The pi-env daemon cannot run processes; update it" });
 	}
 	if (options.signal?.aborted) throw new RemoteError({ code: "aborted", message: "aborted" });
@@ -100,6 +99,7 @@ export async function openProcess(connection: Connection, options: ProcessOption
 			{
 				cwd: options.cwd,
 				argv: options.argv,
+				...(features.includes("inputAck") ? { inputAck: true } : {}),
 				...(options.env === undefined ? {} : { env: options.env }),
 				...(options.inheritEnv === undefined ? {} : { inheritEnv: options.inheritEnv }),
 			},

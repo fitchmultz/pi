@@ -21,12 +21,14 @@ import {
 	createAgentSessionServices,
 } from "../../src/core/agent-session-runtime.ts";
 import { clearExtensionCache } from "../../src/core/extensions/loader.ts";
+import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { RUNTIME_RECORD_ENTRY, type RuntimeRecordData } from "../../src/core/runtime-record.ts";
 import { createAgentSession } from "../../src/core/sdk.ts";
 import { type CustomEntry, type SessionEntry, SessionManager } from "../../src/core/session-manager.ts";
+import { SettingsManager } from "../../src/core/settings-manager.ts";
 import { resolveWorkingSession } from "../../src/core/working-session.ts";
 import type { ExtensionAPI } from "../../src/index.ts";
-import { createHarness } from "./harness.ts";
+import { createHarness, getMessageText } from "./harness.ts";
 
 /** Custom entry type the test extension appends in its `session_start` handler. */
 const PROBE_ENTRY = "probe";
@@ -168,11 +170,11 @@ describe("pi.runtime session record", () => {
 				diagnostics: services.diagnostics,
 			};
 		};
-		const start = async () => {
+		const start = async (runtimeCwd = cwd) => {
 			const runtime = await createAgentSessionRuntime(createRuntime, {
-				cwd,
+				cwd: runtimeCwd,
 				agentDir,
-				sessionManager: SessionManager.create(cwd, sessionDir),
+				sessionManager: SessionManager.create(runtimeCwd, sessionDir),
 			});
 			cleanups.push(() => runtime.dispose());
 			return runtime;
@@ -595,6 +597,259 @@ describe("pi.runtime session record", () => {
 			extension: { path: looseExtension, source: "auto", scope: "user", ...current.extension },
 		});
 	});
+
+	it.each(["opening another cwd", "reloading a same-cwd session", "reloading a shared loader"] as const)(
+		"tracks the code each live session runs after %s",
+		async (change) => {
+			const { start, agentDir, cwd, root, sessionDir } = await createRuntimeForTest("off");
+			const dir = join(agentDir, "extensions");
+			const path = join(dir, "probe.ts");
+			mkdirSync(dir);
+			const writeVersion = (version: string) => {
+				const code = `
+export default function (pi) {
+	pi.registerTool({
+		name: "source_probe",
+		label: "Source probe",
+		description: "Return the current code version",
+		parameters: { type: "object", properties: {} },
+		async execute() {
+			return { content: [{ type: "text", text: ${JSON.stringify(version)} }], details: {} };
+		},
+	});
+}
+`;
+				writeFileSync(path, code);
+				return sha256(code);
+			};
+			const v1 = writeVersion("v1");
+			const { session: a, services } = await start();
+			const openPeer = async () => {
+				switch (change) {
+					case "opening another cwd": {
+						const otherCwd = join(root, "other-project");
+						mkdirSync(otherCwd);
+						return (await start(otherCwd)).session;
+					}
+					case "reloading a same-cwd session": {
+						const { session } = await start();
+						await session.reload();
+						return session;
+					}
+					case "reloading a shared loader": {
+						await services.resourceLoader.reload();
+						const { session } = await createAgentSession({
+							cwd,
+							agentDir,
+							modelRuntime: services.modelRuntime,
+							resourceLoader: services.resourceLoader,
+							sessionManager: SessionManager.create(cwd, sessionDir),
+						});
+						cleanups.push(() => session.dispose());
+						return session;
+					}
+				}
+			};
+			const v2 = writeVersion("v2");
+			const stale = (loaded: string, current: string) => [
+				{ path, loaded: { sha256: loaded }, current: { sha256: current } },
+			];
+			expect(await a.getStaleSources()).toMatchObject(stale(v1, v2));
+
+			const b = await openPeer();
+			await a.bindExtensions({});
+			await b.bindExtensions({});
+			const runProbe = async (session: typeof a, version: string, hash: string) => {
+				const tool = requireDefined(
+					session.agent.state.tools.find((candidate) => candidate.name === "source_probe"),
+					"active source probe",
+				);
+				expect(getMessageText(await tool.execute("source-probe", {}))).toBe(version);
+				const record = requireDefined(runtimeRecords(session.sessionManager.getEntries()).at(-1), "runtime record");
+				expect(record.data?.extensions).toContainEqual({ path, source: "auto", scope: "user", sha256: hash });
+			};
+			await runProbe(a, "v1", v1);
+			await runProbe(b, "v2", v2);
+			expect(await a.getStaleSources()).toMatchObject(stale(v1, v2));
+			expect(await b.getStaleSources()).toEqual([]);
+
+			const v3 = writeVersion("v3");
+			expect(await a.getStaleSources()).toMatchObject(stale(v1, v3));
+			expect(await b.getStaleSources()).toMatchObject(stale(v2, v3));
+			await b.dispose();
+			expect(await b.getStaleSources()).toEqual([]);
+			expect(await a.getStaleSources()).toMatchObject(stale(v1, v3));
+
+			// A caller can reuse a loader's existing results after its previous session retires.
+			const { session: successor } = await createAgentSession({
+				cwd: b.cwd,
+				agentDir,
+				modelRuntime: services.modelRuntime,
+				resourceLoader: b.resourceLoader,
+				sessionManager: SessionManager.create(b.cwd, sessionDir),
+			});
+			cleanups.push(() => successor.dispose());
+			await successor.bindExtensions({});
+			await runProbe(successor, "v2", v2);
+			expect(await successor.getStaleSources()).toMatchObject(stale(v2, v3));
+			await a.reload();
+			await runProbe(a, "v3", v3);
+			expect(await a.getStaleSources()).toEqual([]);
+		},
+	);
+
+	async function createImportOwnershipFixture({ userEntry = false, noExtensions = false } = {}) {
+		const { cwd, agentDir, sessionDir, faux } = await createRuntimeForTest("off");
+		const projectDir = join(cwd, ".pi");
+		const packageDir = join(cwd, "fixture-package");
+		const entry = join(packageDir, "extension.ts");
+		const helper = join(packageDir, "version.ts");
+		const loadLog = join(cwd, "load-log");
+		mkdirSync(projectDir);
+		mkdirSync(packageDir);
+		writeFileSync(join(projectDir, "settings.json"), JSON.stringify({ packages: [packageDir] }));
+		if (userEntry) {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: [entry] }));
+		}
+		const writeVersion = (version: string, changeEntry: boolean) => {
+			writeFileSync(helper, `export const version = ${JSON.stringify(version)};`);
+			writeFileSync(
+				join(packageDir, "package.json"),
+				JSON.stringify({
+					name: "fixture-package",
+					version,
+					dependencies: { "@earendil-works/pi-coding-agent": "*" },
+					pi: { extensions: ["extension.ts"] },
+				}),
+			);
+			const code = `
+import { appendFileSync } from "node:fs";
+import { version } from "./version.ts";
+const log = ${JSON.stringify(loadLog)};
+appendFileSync(log, "module:" + version + "\\n");
+export default function (pi) {
+	appendFileSync(log, "factory:" + version + "\\n");
+	pi.registerTool({
+		name: "source_probe",
+		label: "Source probe",
+		description: "Return the current code version",
+		parameters: { type: "object", properties: {} },
+		async execute() {
+			return { content: [{ type: "text", text: version }], details: {} };
+		},
+	});
+}
+// ${changeEntry ? version : "1.0.0"}
+`;
+			writeFileSync(entry, code);
+			return sha256(code);
+		};
+		const v1Hash = writeVersion("1.0.0", false);
+		const open = async (trusted: boolean, explicit: boolean, trust?: () => boolean) => {
+			const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: trusted });
+			const resourceLoader = new DefaultResourceLoader({
+				cwd,
+				agentDir,
+				settingsManager,
+				additionalExtensionPaths: explicit ? [entry] : [],
+				noExtensions,
+			});
+			await resourceLoader.reload(trust ? { resolveProjectTrust: async () => trust() } : undefined);
+			expect(resourceLoader.getExtensions().errors).toEqual([]);
+			const { session } = await createAgentSession({
+				cwd,
+				agentDir,
+				settingsManager,
+				resourceLoader,
+				sessionManager: SessionManager.create(cwd, sessionDir),
+				model: faux.getModel(),
+			});
+			cleanups.push(() => session.dispose());
+			await session.bindExtensions({});
+			return session;
+		};
+		const inspect = async (session: Awaited<ReturnType<typeof open>>, version: string) => {
+			const tool = requireDefined(
+				session.agent.state.tools.find(({ name }) => name === "source_probe"),
+				"probe",
+			);
+			expect(getMessageText(await tool.execute("source-probe", {}))).toBe(version);
+			return requireDefined(runtimeRecords(session.sessionManager.getEntries()).at(-1)?.data, "runtime record");
+		};
+		const loose = (source: string, scope: string, hash: string) => [{ path: entry, source, scope, sha256: hash }];
+		const packageRecord = (version: string) => [{ path: packageDir, source: packageDir, scope: "project", version }];
+
+		return { entry, packageDir, loadLog, v1Hash, open, inspect, loose, packageRecord, writeVersion };
+	}
+
+	it("keeps the preloaded loose extension when trust admits the same path as a package", async () => {
+		const { entry, loadLog, v1Hash, open, inspect, loose, writeVersion } = await createImportOwnershipFixture({
+			userEntry: true,
+		});
+		let v2Hash = "";
+		const session = await open(false, false, () => {
+			v2Hash = writeVersion("2.0.0", true);
+			return true;
+		});
+		expect(await inspect(session, "1.0.0")).toMatchObject({
+			extensions: loose("local", "user", v1Hash),
+			packages: [],
+		});
+		expect(await session.getStaleSources()).toMatchObject([
+			{ kind: "extension", path: entry, loaded: { sha256: v1Hash }, current: { sha256: v2Hash } },
+		]);
+		expect(readFileSync(loadLog, "utf8")).toBe("module:1.0.0\nfactory:1.0.0\n");
+	});
+
+	it("treats an explicitly selected file as loose with no extensions enabled from settings", async () => {
+		const { packageDir, loadLog, v1Hash, open, inspect, loose, writeVersion } = await createImportOwnershipFixture({
+			noExtensions: true,
+		});
+		const session = await open(true, true);
+		expect(session.resourceLoader.getExtensions().warnings).toMatchObject([
+			{ path: join(packageDir, "package.json") },
+		]);
+		writeVersion("2.0.0", false);
+		expect(await inspect(session, "1.0.0")).toMatchObject({
+			extensions: loose("cli", "temporary", v1Hash),
+			packages: [],
+		});
+		expect(await session.getStaleSources()).toEqual([]);
+		expect(readFileSync(loadLog, "utf8")).toBe("module:1.0.0\nfactory:1.0.0\n");
+	});
+
+	it.each(["package to explicit", "explicit to package"] as const)(
+		"tracks import ownership from %s",
+		async (scenario) => {
+			const { loadLog, v1Hash, open, inspect, loose, packageRecord, writeVersion } =
+				await createImportOwnershipFixture();
+			const fromPackage = scenario === "package to explicit";
+			const a = await open(fromPackage, !fromPackage);
+			expect(await inspect(a, "1.0.0")).toMatchObject(
+				fromPackage ? { packages: packageRecord("1.0.0") } : { extensions: loose("cli", "temporary", v1Hash) },
+			);
+			const v2Hash = writeVersion("2.0.0", fromPackage);
+			const b = await open(true, fromPackage);
+			const record = fromPackage
+				? { extensions: loose("cli", "temporary", v2Hash), packages: [] }
+				: { extensions: [], packages: packageRecord("2.0.0") };
+			expect(await inspect(b, "2.0.0")).toMatchObject(record);
+			expect(await b.getStaleSources()).toEqual([]);
+			expect(await a.getStaleSources()).toHaveLength(fromPackage ? 1 : 0);
+
+			const v3Hash = writeVersion("3.0.0", true);
+			const sameOwner = await open(true, fromPackage);
+			expect(await inspect(sameOwner, "2.0.0")).toMatchObject(record);
+			expect(await sameOwner.getStaleSources()).toMatchObject([
+				fromPackage
+					? { kind: "extension", loaded: { sha256: v2Hash }, current: { sha256: v3Hash } }
+					: { kind: "package", loaded: { version: "2.0.0" }, current: { version: "3.0.0" } },
+			]);
+			expect(readFileSync(loadLog, "utf8")).toBe(
+				"module:1.0.0\nfactory:1.0.0\nmodule:2.0.0\nfactory:2.0.0\nfactory:2.0.0\n",
+			);
+		},
+	);
 
 	it("compares a repaired extension with the code that was imported, not with the import that failed", async () => {
 		const { start, agentDir } = await createRuntimeForTest();

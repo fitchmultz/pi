@@ -1,7 +1,5 @@
 import { type Connection, type Json, RemoteError } from "./connection.ts";
-
-/** Input larger than this goes to the daemon in several writes; frames are at most 16 MiB. */
-const WRITE_CHUNK = 1024 * 1024;
+import { RemoteInput } from "./input.ts";
 
 /** Keeps a terminal's program running on the machine when the connection ends, for a later `attachTerminal`. */
 export interface TerminalKeep {
@@ -109,21 +107,29 @@ export class RemoteTerminal {
 	 */
 	readonly exited: Promise<number>;
 	readonly #request: TerminalRequest;
+	readonly #input: RemoteInput;
 
 	constructor(request: TerminalRequest, pid: number, exited: Promise<number>, attached?: TerminalAttached) {
 		this.#request = request;
+		this.#input = new RemoteInput((payload) =>
+			request.connection.request("ptyWrite", { target: request.id }, { session: request.session, payload }),
+		);
 		this.pid = pid;
 		this.exited = exited;
+		const stopReplies = () => this.#input.stopReplies();
+		void exited.then(stopReplies, stopReplies);
 		if (request.kept) this.kept = request.kept.id;
 		if (attached) this.attached = attached;
 	}
 
-	/** Send input; once the terminal has ended, input is dropped. */
-	write(data: Uint8Array | string): void {
-		const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-		for (let offset = 0; offset < bytes.length; offset += WRITE_CHUNK) {
-			this.#send("ptyWrite", {}, bytes.subarray(offset, offset + WRITE_CHUNK));
-		}
+	/** Send input in order. Await before producing more input to let a slow terminal pace the producer. */
+	write(data: Uint8Array | string): Promise<void> {
+		return this.#input.write(data);
+	}
+
+	/** Queue an emulator's automatic reply in input order. Adjacent replies share a write; no completion is exposed. */
+	reply(data: Uint8Array): void {
+		this.#input.reply(data);
 	}
 
 	/** Change the size; the program receives `SIGWINCH` (on Windows, a console buffer size event). */
@@ -137,6 +143,7 @@ export class RemoteTerminal {
 	 * confirmation. For teardown, `await closeTerminal(connection, scope, id)` before closing the connection.
 	 */
 	close(): void {
+		this.#input.stopReplies();
 		const { connection, kept, abort } = this.#request;
 		if (kept === undefined) abort.abort();
 		else void closeTerminal(connection, kept.scope, kept.id).catch(() => {});
@@ -144,6 +151,7 @@ export class RemoteTerminal {
 
 	/** End this attachment; a kept terminal's program keeps running. An unkept terminal is killed, as by `close()`. */
 	detach(): void {
+		this.#input.stopReplies();
 		this.#request.abort.abort();
 	}
 
@@ -160,10 +168,10 @@ export class RemoteTerminal {
 		return { kind: "job", pid: front.pid, ...(front.name ? { name: front.name } : {}) };
 	}
 
-	#send(op: string, json: Json, payload?: Uint8Array): void {
+	#send(op: string, json: Json): void {
 		const { connection, id, session } = this.#request;
 		connection
-			.request(op, { ...json, target: id }, { session, ...(payload ? { payload } : {}) })
+			.request(op, { ...json, target: id }, { session })
 			// A terminal that ended or a lost connection: `exited` reports it.
 			.catch(() => {});
 	}
@@ -248,6 +256,10 @@ function follow(
 	return started.promise;
 }
 
+async function inputCapability(connection: Connection): Promise<Json> {
+	return (await connection.info()).features?.includes("inputAck") ? { inputAck: true } : {};
+}
+
 /**
  * Start a program in a new pseudo-terminal of the daemon behind `connection`. Fails with `not_supported` when the
  * daemon cannot run terminals (a Windows daemon released before them) or, with `keep`, cannot keep them.
@@ -256,6 +268,7 @@ export async function openTerminal(connection: Connection, options: TerminalOpti
 	if (options.keep) await requireKept(connection);
 	else await requireTerminals(connection);
 	const json: Json = {
+		...(await inputCapability(connection)),
 		cwd: options.cwd,
 		...(options.argv === undefined ? {} : { argv: options.argv }),
 		...(options.env === undefined ? {} : { env: options.env }),
@@ -275,7 +288,12 @@ export async function openTerminal(connection: Connection, options: TerminalOpti
  */
 export async function attachTerminal(connection: Connection, options: AttachTerminalOptions): Promise<RemoteTerminal> {
 	await requireKept(connection);
-	const json: Json = { scope: options.scope, id: options.id, from: options.from ?? 0 };
+	const json: Json = {
+		...(await inputCapability(connection)),
+		scope: options.scope,
+		id: options.id,
+		from: options.from ?? 0,
+	};
 	return follow(connection, "ptyAttach", json, options.onData, options.scope);
 }
 

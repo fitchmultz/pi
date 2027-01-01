@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import fs, { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -24,9 +24,13 @@ import {
 	readBackgroundCommand,
 	startBackgroundCommand,
 } from "../../src/extensions/background-command/jobs.ts";
-import { BackgroundCommandReceipts } from "../../src/extensions/background-command/receipts.ts";
+import {
+	BACKGROUND_COMMAND_RECEIPT,
+	BackgroundCommandReceipts,
+} from "../../src/extensions/background-command/receipts.ts";
 import { isRecord } from "../../src/extensions/change-working-dir/native-paths.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
+import { CHECK_SLEEP_WAKE_EVENT } from "../../src/extensions/persistent/index.ts";
 import { getShellEnv } from "../../src/utils/shell.ts";
 import { createTestResourceLoader } from "../utilities.ts";
 import {
@@ -503,6 +507,421 @@ describe("background command extension tools and integrations", { timeout: 180_0
 		const { jobReads, runningStatus } = await runAcknowledgedMonitorCase("unknown");
 		expect(jobReads.length).toBeGreaterThan(0);
 		expect(runningStatus).toBe("BG: 1");
+	});
+
+	function seedTerminalHistoryJob(
+		root: string,
+		cwd: string,
+		id: string,
+		options: {
+			status?: "succeeded" | "failed" | "cancelled" | "timed_out" | "unknown";
+			createdAt: string;
+			finishedAt?: string;
+			logMtime: Date;
+		},
+	): { id: string; logFile: string; record: string; state: string } {
+		const directory = join(root, id);
+		const control = join(directory, "control");
+		mkdirSync(control, { recursive: true });
+		const logFile = join(directory, "output.log");
+		const record = join(directory, "job.json");
+		const state = join(control, "state.json");
+		const status = options.status ?? "succeeded";
+		writeFileSync(
+			record,
+			JSON.stringify({
+				job: {
+					id,
+					command: `echo ${id}`,
+					cwd,
+					createdAt: options.createdAt,
+					logFile,
+					status: "starting",
+				},
+				command: `echo ${id}`,
+				launcherPid: process.pid,
+			}),
+		);
+		writeFileSync(
+			state,
+			JSON.stringify({
+				status,
+				...(status === "succeeded" ? { exitCode: 0 } : {}),
+				...(options.finishedAt === undefined ? {} : { finishedAt: options.finishedAt }),
+			}),
+		);
+		writeFileSync(logFile, `log ${id}\n`);
+		utimesSync(logFile, options.logMtime, options.logMtime);
+		return { id, logFile, record, state };
+	}
+
+	it("PIF-490: skips historical job/state reads on rebind and sleep save after pruning while preserving history and discovery", async () => {
+		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-bg-history-rebind-")));
+		roots.push(directory);
+		const owner = SessionManager.create(directory, join(directory, "sessions"));
+		owner.appendMessage({ role: "user", content: "Saved session", timestamp: Date.now() });
+		const root = backgroundCommandDirectory(owner);
+		const old = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
+		const oldIso = old.toISOString();
+		const statuses = ["succeeded", "failed", "cancelled", "timed_out"] as const;
+		const noticeIds: string[] = [];
+		const noticeJobs: { id: string; status: (typeof statuses)[number] }[] = [];
+		const codemodeIds: string[] = [];
+		const toolResultJobs: { id: string; status: "succeeded"; finishedAt: string }[] = [];
+		const allIds: string[] = [];
+		for (let i = 0; i < 200; i++) {
+			const id = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+			const status = statuses[i % statuses.length];
+			const createdAt = new Date(old.getTime() + i * 1000).toISOString();
+			seedTerminalHistoryJob(root, directory, id, { status, createdAt, finishedAt: oldIso, logMtime: old });
+			allIds.push(id);
+			if (i < 160) {
+				noticeIds.push(id);
+				noticeJobs.push({ id, status });
+			} else if (i < 180) {
+				codemodeIds.push(id);
+			} else {
+				toolResultJobs.push({ id, status: "succeeded", finishedAt: oldIso });
+			}
+		}
+		owner.appendCustomMessageEntry(BACKGROUND_COMMAND_NOTICE, "Historical batch", true, {
+			jobIds: noticeIds,
+			jobs: noticeJobs,
+		});
+		owner.appendCustomEntry(BACKGROUND_COMMAND_RECEIPT, codemodeIds);
+		owner.appendMessage({
+			role: "toolResult",
+			toolCallId: "hist-status",
+			toolName: "background_command",
+			content: [{ type: "text", text: "{}" }],
+			details: { jobs: toolResultJobs, total: toolResultJobs.length, nextOffset: null },
+			isError: false,
+			timestamp: Date.now(),
+		});
+		const sessionFile = requireSessionFile(owner);
+		const savedJournal = readFileSync(sessionFile, "utf8");
+
+		// First bind prunes all 200 expired logs without adding any background-command journal entries.
+		const first = await harness(SessionManager.open(sessionFile));
+		await until(() => allIds.every((id) => !existsSync(join(root, id, "output.log"))));
+		const afterBindJournal = readFileSync(sessionFile, "utf8");
+		expect(afterBindJournal.startsWith(savedJournal)).toBe(true);
+		const appendedLines = afterBindJournal.slice(savedJournal.length).trim().split("\n").filter(Boolean);
+		expect(appendedLines.every((line) => line.includes('"customType":"pi.runtime"'))).toBe(true);
+		await first.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+
+		// Second bind must read zero historical job.json/state.json files.
+		const scans = vi.spyOn(fs, "readdirSync");
+		const reads = vi.spyOn(fs, "readFileSync");
+		syncBuiltinESMExports();
+		try {
+			const second = await harness(SessionManager.open(sessionFile));
+			await expect.poll(() => scans.mock.calls.some(([path]) => path === root)).toBe(true);
+			const historicalReadPaths = () =>
+				reads.mock.calls
+					.map(([path]) => path)
+					.filter(
+						(path): path is string =>
+							typeof path === "string" &&
+							path.startsWith(root) &&
+							(path.endsWith("job.json") || path.endsWith("state.json")),
+					);
+			expect(historicalReadPaths()).toEqual([]);
+
+			// working_session_save must also skip acknowledged terminal history.
+			const hold = await second.session.acquireWorkingSession();
+			expect(hold.sleepReady).toBe(true);
+			expect(hold.blockers).toEqual([]);
+			expect(historicalReadPaths()).toEqual([]);
+			await hold.release();
+
+			// A new job is still discovered and delivered, reading only the new job's files.
+			second.setResponses([fauxAssistantMessage("New job consumed")]);
+			const fresh = seedRunningJob(second);
+			fresh.finish();
+			await expect.poll(() => notices(second)).toHaveLength(2);
+			await second.session.waitForIdle();
+			expect(historicalReadPaths().every((path) => path.includes(fresh.id))).toBe(true);
+
+			// Explicit status history remains complete and readable.
+			reads.mockClear();
+			let listSnapshot: ReturnType<typeof parseJobListSnapshot> | undefined;
+			let singleSnapshot: Record<string, unknown> | undefined;
+			second.setResponses([
+				fauxAssistantMessage(fauxToolCall("background_command", { action: "status" }), {
+					stopReason: "toolUse",
+				}),
+				() => {
+					listSnapshot = parseJobListSnapshot(getMessageText(getToolResult(second, "background_command")));
+					return fauxAssistantMessage(fauxToolCall("background_command", { action: "status", id: allIds[0] }), {
+						stopReason: "toolUse",
+					});
+				},
+				() => {
+					singleSnapshot = parseJsonObject(getMessageText(getToolResult(second, "background_command")));
+					return fauxAssistantMessage("Checked");
+				},
+			]);
+			await second.session.prompt("Inspect history");
+			expect(listSnapshot).toMatchObject({ total: 201, nextOffset: 20 });
+			expect(singleSnapshot).toMatchObject({ id: allIds[0], status: "succeeded", exitCode: 0 });
+		} finally {
+			reads.mockRestore();
+			scans.mockRestore();
+			syncBuiltinESMExports();
+		}
+	});
+
+	it("PIF-490: skips reads on recent acknowledged jobs and verifies finishedAt before deferred pruning", async () => {
+		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-bg-history-recent-")));
+		roots.push(directory);
+		const owner = SessionManager.create(directory, join(directory, "sessions"));
+		owner.appendMessage({ role: "user", content: "Saved session", timestamp: Date.now() });
+		const root = backgroundCommandDirectory(owner);
+		const baseNow = Date.now();
+		const dayMs = 24 * 60 * 60 * 1000;
+		const thirteenDaysAgo = new Date(baseNow - 13 * dayMs);
+		const twoDaysAgo = new Date(baseNow - 2 * dayMs);
+
+		const expiringBoth = seedTerminalHistoryJob(root, directory, randomUUID(), {
+			createdAt: thirteenDaysAgo.toISOString(),
+			finishedAt: thirteenDaysAgo.toISOString(),
+			logMtime: thirteenDaysAgo,
+		});
+		const oldLogRecentFinish = seedTerminalHistoryJob(root, directory, randomUUID(), {
+			createdAt: thirteenDaysAgo.toISOString(),
+			finishedAt: new Date(baseNow).toISOString(),
+			logMtime: thirteenDaysAgo,
+		});
+		const toolRecent = seedTerminalHistoryJob(root, directory, randomUUID(), {
+			createdAt: twoDaysAgo.toISOString(),
+			finishedAt: twoDaysAgo.toISOString(),
+			logMtime: twoDaysAgo,
+		});
+		const noticeRecent = seedTerminalHistoryJob(root, directory, randomUUID(), {
+			createdAt: twoDaysAgo.toISOString(),
+			finishedAt: twoDaysAgo.toISOString(),
+			logMtime: twoDaysAgo,
+		});
+		owner.appendCustomMessageEntry(BACKGROUND_COMMAND_NOTICE, "Notice jobs", true, {
+			jobIds: [expiringBoth.id, oldLogRecentFinish.id, noticeRecent.id],
+			jobs: [
+				{ id: expiringBoth.id, status: "succeeded" },
+				{ id: oldLogRecentFinish.id, status: "succeeded" },
+				{ id: noticeRecent.id, status: "succeeded", finishedAt: twoDaysAgo.toISOString() },
+			],
+		});
+		owner.appendMessage({
+			role: "toolResult",
+			toolCallId: "recent-status",
+			toolName: "background_command",
+			content: [{ type: "text", text: "{}" }],
+			details: { id: toolRecent.id, status: "succeeded", finishedAt: twoDaysAgo.toISOString() },
+			isError: false,
+			timestamp: baseNow,
+		});
+		const sessionFile = requireSessionFile(owner);
+
+		let fakeNow = baseNow;
+		const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+		const scans = vi.spyOn(fs, "readdirSync");
+		const reads = vi.spyOn(fs, "readFileSync");
+		const lstats = vi.spyOn(fs, "lstatSync");
+		syncBuiltinESMExports();
+		try {
+			const h = await harness(SessionManager.open(sessionFile));
+			await expect.poll(() => scans.mock.calls.some(([path]) => path === root)).toBe(true);
+			const jobReads = reads.mock.calls.filter(
+				([path]) =>
+					typeof path === "string" &&
+					path.startsWith(root) &&
+					(path.endsWith("job.json") || path.endsWith("state.json")),
+			);
+			expect(jobReads).toEqual([]);
+			// Jobs carrying a recent finishedAt in the journal skip even output.log lstatSync on bind.
+			expect(lstats.mock.calls.some(([path]) => path === toolRecent.logFile || path === noticeRecent.logFile)).toBe(
+				false,
+			);
+			expect(existsSync(expiringBoth.logFile)).toBe(true);
+			expect(existsSync(oldLogRecentFinish.logFile)).toBe(true);
+			expect(existsSync(toolRecent.logFile)).toBe(true);
+			expect(existsSync(noticeRecent.logFile)).toBe(true);
+
+			const bus = h.session.resourceLoader.getEventBus?.();
+			if (!bus) {
+				throw new Error("Expected resourceLoader event bus");
+			}
+			// +2 days: expiringBoth is >= 14d on both log and finish -> pruned; oldLogRecentFinish finished 2d ago -> kept.
+			fakeNow = baseNow + 2 * dayMs;
+			bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: h.sessionManager.getSessionId() });
+			expect(existsSync(expiringBoth.logFile)).toBe(false);
+			expect(existsSync(oldLogRecentFinish.logFile)).toBe(true);
+			expect(existsSync(toolRecent.logFile)).toBe(true);
+			expect(existsSync(noticeRecent.logFile)).toBe(true);
+
+			// +15 days: all remaining jobs now exceed 14d on both log mtime and finishedAt -> pruned.
+			fakeNow = baseNow + 15 * dayMs;
+			bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: h.sessionManager.getSessionId() });
+			expect(existsSync(oldLogRecentFinish.logFile)).toBe(false);
+			expect(existsSync(toolRecent.logFile)).toBe(false);
+			expect(existsSync(noticeRecent.logFile)).toBe(false);
+		} finally {
+			nowSpy.mockRestore();
+			reads.mockRestore();
+			scans.mockRestore();
+			lstats.mockRestore();
+			syncBuiltinESMExports();
+		}
+	});
+
+	it("PIF-490: preserves unknown rediscovery, legacy notices, unacknowledged delivery, and stopped-monitor sleep blockers", async () => {
+		const directory = realpathSync(mkdtempSync(join(tmpdir(), "pi-bg-history-safety-")));
+		roots.push(directory);
+		const owner = SessionManager.create(directory, join(directory, "sessions"));
+		owner.appendMessage({ role: "user", content: "Saved session", timestamp: Date.now() });
+		const root = backgroundCommandDirectory(owner);
+		const old = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
+		const oldIso = old.toISOString();
+
+		const terminalPruned = seedTerminalHistoryJob(root, directory, randomUUID(), {
+			createdAt: oldIso,
+			finishedAt: oldIso,
+			logMtime: old,
+		});
+		const unknownNoticed = seedTerminalHistoryJob(root, directory, randomUUID(), {
+			status: "unknown",
+			createdAt: oldIso,
+			finishedAt: oldIso,
+			logMtime: old,
+		});
+		const legacyNoticed = seedTerminalHistoryJob(root, directory, randomUUID(), {
+			createdAt: oldIso,
+			finishedAt: oldIso,
+			logMtime: old,
+		});
+		const damagedOldTerminal = seedTerminalHistoryJob(root, directory, randomUUID(), {
+			createdAt: oldIso,
+			finishedAt: oldIso,
+			logMtime: old,
+		});
+		writeFileSync(damagedOldTerminal.record, "{broken");
+		const stalePidOldTerminal = seedTerminalHistoryJob(root, directory, randomUUID(), {
+			createdAt: oldIso,
+			finishedAt: oldIso,
+			logMtime: old,
+		});
+		fs.unlinkSync(stalePidOldTerminal.state);
+		writeFileSync(
+			stalePidOldTerminal.record,
+			JSON.stringify({
+				job: {
+					id: stalePidOldTerminal.id,
+					command: "echo old",
+					cwd: directory,
+					createdAt: oldIso,
+					logFile: stalePidOldTerminal.logFile,
+					status: "running",
+					pid: process.pid,
+				},
+				command: "echo old",
+				launcherPid: process.pid,
+			}),
+		);
+		const unacknowledged = seedTerminalHistoryJob(root, directory, randomUUID(), {
+			createdAt: new Date().toISOString(),
+			finishedAt: new Date().toISOString(),
+			logMtime: new Date(),
+		});
+
+		// Pre-prune terminalPruned's log to mimic a prior bind.
+		fs.unlinkSync(terminalPruned.logFile);
+		owner.appendCustomMessageEntry(BACKGROUND_COMMAND_NOTICE, "Modern notice", true, {
+			jobIds: [terminalPruned.id, unknownNoticed.id, damagedOldTerminal.id, stalePidOldTerminal.id],
+			jobs: [
+				{ id: terminalPruned.id, status: "succeeded" },
+				{ id: unknownNoticed.id, status: "unknown" },
+				{ id: damagedOldTerminal.id, status: "succeeded" },
+				{ id: stalePidOldTerminal.id, status: "succeeded" },
+			],
+		});
+		// Malformed cross-notice job entry referencing unknownNoticed.id outside its own jobIds must not promote it.
+		owner.appendCustomMessageEntry(BACKGROUND_COMMAND_NOTICE, "Unrelated notice", true, {
+			jobIds: [terminalPruned.id],
+			jobs: [
+				{ id: terminalPruned.id, status: "succeeded" },
+				{ id: unknownNoticed.id, status: "succeeded" },
+			],
+		});
+		// Legacy notice (pre-compact rows): no details.jobs array.
+		owner.appendCustomMessageEntry(BACKGROUND_COMMAND_NOTICE, "Legacy notice", true, {
+			jobIds: [legacyNoticed.id],
+		});
+		const sessionFile = requireSessionFile(owner);
+
+		const reads = vi.spyOn(fs, "readFileSync");
+		syncBuiltinESMExports();
+		try {
+			const h = await harness(SessionManager.open(sessionFile));
+			const statuses: (string | undefined)[] = [];
+			h.session.extensionRunner.setUIContext(
+				createTestUiContext({
+					setStatus(key, value) {
+						if (key === "background-command") {
+							statuses.push(value);
+						}
+					},
+				}),
+				"rpc",
+			);
+			h.setResponses([fauxAssistantMessage("Delivered unacknowledged")]);
+			await until(() => notices(h).length === 4 && h.session.isIdle);
+			expect(notices(h).at(-1)).toMatchObject({ details: { jobIds: [unacknowledged.id] } });
+			// Legacy notice pruned its old log; unknown/damaged/stale-pid preserved logs; terminalPruned was never read.
+			expect(existsSync(legacyNoticed.logFile)).toBe(false);
+			expect(existsSync(unknownNoticed.logFile)).toBe(true);
+			expect(existsSync(damagedOldTerminal.logFile)).toBe(true);
+			expect(existsSync(stalePidOldTerminal.logFile)).toBe(true);
+			expect(statuses).toEqual([]);
+			expect(
+				reads.mock.calls.some(([path]) => path === terminalPruned.record || path === terminalPruned.state),
+			).toBe(false);
+
+			// Subsequent reconciles must not re-read damaged or stale-pid old terminal records.
+			reads.mockClear();
+			const bus = h.session.resourceLoader.getEventBus?.();
+			if (!bus) {
+				throw new Error("Expected resourceLoader event bus");
+			}
+			bus.emit(CHECK_SLEEP_WAKE_EVENT, { sessionId: h.sessionManager.getSessionId() });
+			expect(
+				reads.mock.calls.some(
+					([path]) =>
+						path === damagedOldTerminal.record ||
+						path === damagedOldTerminal.state ||
+						path === stalePidOldTerminal.record ||
+						path === stalePidOldTerminal.state,
+				),
+			).toBe(false);
+
+			// Unknown job resolves to running -> rediscovered and blocks sleep even after monitor stops.
+			writeFileSync(unknownNoticed.state, JSON.stringify({ status: "running", pid: process.pid }));
+			await h.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			reads.mockClear();
+			const hold = await h.session.acquireWorkingSession();
+			try {
+				expect(hold.sleepReady).toBe(false);
+				expect(hold.blockers).toContain(`Background command ${unknownNoticed.id} is running`);
+				expect(
+					reads.mock.calls.some(([path]) => path === terminalPruned.record || path === terminalPruned.state),
+				).toBe(false);
+			} finally {
+				writeFileSync(unknownNoticed.state, JSON.stringify({ status: "succeeded", exitCode: 0 }));
+				await hold.release();
+			}
+		} finally {
+			reads.mockRestore();
+			syncBuiltinESMExports();
+		}
 	});
 	it("reports a job from its start until its notice is in the session", async () => {
 		const h = await harness();

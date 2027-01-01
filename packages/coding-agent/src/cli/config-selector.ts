@@ -33,10 +33,11 @@ export async function selectConfig(options: ConfigSelectorOptions): Promise<void
 		ui.setClearOnShrink(options.settingsManager.getClearOnShrink());
 		let resolved = false;
 		// The caller exits right after; flush the TUI's terminal mode resets first (#12133).
-		const stopUi = (): Promise<void> => {
+		const stopUi = async (): Promise<void> => {
 			ui.stop();
 			stopThemeWatcher();
-			return flushStdout();
+			await flushStdout();
+			await options.settingsManager.flush();
 		};
 
 		const selector = new ConfigSelectorComponent(

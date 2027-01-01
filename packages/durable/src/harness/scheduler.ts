@@ -454,7 +454,7 @@ export class TaskScheduler {
 	/** Aborted at the seal: cancels the cleanups an abort must not cancel (`closeSignal()`). */
 	readonly #closed = new AbortController();
 	#dirty = false;
-	#draining = false;
+	#draining: Promise<void> | undefined;
 
 	constructor(options: TaskSchedulerOptions) {
 		this.#telemetry = options.telemetry ?? NOOP_TELEMETRY_CONTEXT;
@@ -630,25 +630,26 @@ export class TaskScheduler {
 	}
 
 	/**
-	 * Signal every invocation and wait for them, then write the tasks they ran back as `pending` (`writeAtClose`), as a
-	 * close is not a crash. Close calls this after every close listener has run, so waits, watches, and streams a task
-	 * holds end with the Session's reason, not as cancelled by its signal.
+	 * Signal every invocation, join the reservation drain and invocations, then write any remaining `running` records
+	 * back as `pending`. Close calls this after every close listener has run, so waits, watches, and streams a task holds
+	 * end with the Session's reason, not as cancelled by its signal.
 	 */
 	async join(): Promise<void> {
+		if (this.#readOnly) return;
 		const stopped = [...this.#invocations.values()];
 		for (const invocation of stopped) invocation.controller.abort();
-		await Promise.allSettled(stopped.map((invocation) => invocation.done));
-		if (stopped.length === 0) return;
-		// A close is not a crash: a task it stopped is `pending` again, so the next open counts no restart for it. Read
-		// on the line after commits admitted before the seal, such as an abort mark, so the write keeps them. A failure
-		// leaves them `running`, counted as if cut off; the Storage guard fails the Session and reports it.
-		await this.#writeAtClose(() =>
-			stopped.flatMap((invocation) => {
-				const record = this.#live.get(invocation.taskId);
-				if (record?.state.status !== "running") return [];
-				return [{ type: "task", value: pendingAgain(record, record.state) } as const];
-			}),
-		).catch(() => {});
+		await Promise.allSettled([this.#draining, ...stopped.map((invocation) => invocation.done)]);
+		// Use the committed records after all admitted writes settle, not the invocation snapshot: a reservation can
+		// publish while closing, and an invocation may have already ended while its task still needs an abort or cascade.
+		// A failed requeue leaves them `running`; the Storage guard fails the Session and reports it.
+		await this.#writeAtClose(() => {
+			const writes: StorageWrite[] = [];
+			for (const record of this.#live.values()) {
+				if (record.state.status !== "running") continue;
+				writes.push({ type: "task", value: pendingAgain(record, record.state) });
+			}
+			return writes;
+		}).catch(() => {});
 	}
 
 	/**
@@ -1975,10 +1976,9 @@ export class TaskScheduler {
 	#kick(): void {
 		this.#scheduleWake();
 		this.#dirty = true;
-		if (this.#draining || !this.#enabled || this.#closing) return;
-		this.#draining = true;
+		if (this.#draining !== undefined || !this.#enabled || this.#closing) return;
 		// Never commit synchronously from a commit or registry listener.
-		queueMicrotask(() => void this.#drain());
+		this.#draining = Promise.resolve().then(() => this.#drain());
 	}
 
 	async #drain(): Promise<void> {
@@ -1988,10 +1988,10 @@ export class TaskScheduler {
 				for (const reservation of await this.#reserve()) this.#start(reservation);
 			}
 		} catch (error) {
-			// As in `#reconcile()`: the reservation commit runs no extension code.
+			// Failed migrations are handled by `#resolve()`; other reservation failures end the Session.
 			this.#failSession(error);
 		} finally {
-			this.#draining = false;
+			this.#draining = undefined;
 			// A wakeup that arrived after the loop's last check still needs its pass.
 			if (this.#dirty) this.#kick();
 		}
@@ -2019,11 +2019,13 @@ export class TaskScheduler {
 								return owner === undefined || !this.#keepsAbandoned(owner);
 							}),
 					);
+					if (this.#closing) return;
 					for (const record of unmarked) tx.setTask(withAbortMark(record!, "restart"));
 					abandoned = ids;
 					return;
 				}
 				await this.#loadScopes(false);
+				if (this.#closing) return;
 				// Every pass picks up sleeps whose time has come: a pass started by any change may be the first to run after
 				// a deadline, and the wake it schedules no longer keeps a timer for a due sleep.
 				this.#wakeDue();
@@ -2038,6 +2040,8 @@ export class TaskScheduler {
 				let snapshot: RegistrySnapshot | undefined;
 				let publication = 0;
 				for (const { record, woke } of plan.ready) {
+					// Planning (or cleanup for the previous candidate) may have waited on the line while close sealed it.
+					if (this.#closing) break;
 					const id = record.id;
 					const mode = record.abortRequested ? "abort" : "run";
 					// Work cut off `restartLimit` times in a row would run forever: an abort handler, or a phase of a kind that
@@ -2327,6 +2331,7 @@ export class TaskScheduler {
 		const invocation = reservation.invocation;
 		void (async () => {
 			try {
+				if (this.#closing) return;
 				if (invocation.mode === "run") await this.#run(reservation);
 				else await this.#runAbort(reservation);
 			} catch (error) {
@@ -2386,7 +2391,7 @@ export class TaskScheduler {
 	}
 
 	/** A phase owns its decision commit, not the next handler, a durable wait, or recovery. */
-	#phase<T>(invocation: Invocation, task: ErasedRunningTask, run: () => Promise<T>): Promise<T> {
+	#phase<T>(invocation: Invocation, task: ErasedRunningTask, run: () => Promise<T>): Promise<T | undefined> {
 		const parent =
 			task.trace === undefined
 				? this.#telemetry
@@ -2412,7 +2417,8 @@ export class TaskScheduler {
 				invocation.context = withTelemetry(span, previous);
 				const started = performance.now();
 				try {
-					return await run();
+					// A telemetry adapter can defer entering the phase span until after the close seal.
+					return this.#closing ? undefined : await run();
 				} finally {
 					invocation.context = previous;
 					const state = invocation.record!.state;

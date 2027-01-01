@@ -6,9 +6,11 @@ use serde_json::{Map, Value};
 use std::ffi::{CString, OsStr};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
+use std::os::fd::FromRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 pub use std::process::Child;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::RwLock;
@@ -187,16 +189,36 @@ pub fn open_reader(path: &str, no_follow: bool) -> Result<File, Failure> {
         })
 }
 
-/// Open a file in one of Node's write modes.
-pub fn open(path: &str, mode: OpenMode) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    match mode {
-        OpenMode::Read => options.read(true),
-        OpenMode::Write => options.write(true).create(true).truncate(true),
-        OpenMode::Append => options.append(true).create(true),
-        OpenMode::ReadWrite => options.read(true).write(true),
+/// Open with Node's blocking semantics, including the reader/writer rendezvous of a FIFO.
+pub fn open(path: &str, mode: OpenMode, stop: &AtomicBool) -> io::Result<File> {
+    let flags = match mode {
+        OpenMode::Read => libc::O_RDONLY,
+        OpenMode::Write => libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
+        OpenMode::Append => libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
+        OpenMode::ReadWrite => libc::O_RDWR,
     };
-    options.open(path)
+    open_interruptible(Path::new(path), flags, stop)
+}
+
+pub fn open_existing_for_write(path: &Path, stop: &AtomicBool) -> io::Result<File> {
+    open_interruptible(path, libc::O_WRONLY, stop)
+}
+
+fn open_interruptible(path: &Path, flags: libc::c_int, stop: &AtomicBool) -> io::Result<File> {
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "file name contains a NUL byte")
+    })?;
+    // OpenOptions would silently retry EINTR, even when the request was cancelled.
+    crate::file_wait::retry(stop, || {
+        // SAFETY: `path` is null-terminated and `open` returns a fresh descriptor on success.
+        let fd = unsafe { libc::open(path.as_ptr(), flags | libc::O_CLOEXEC, 0o666) };
+        if fd < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            // SAFETY: `fd` is the newly opened descriptor, owned by this File.
+            Ok(unsafe { File::from_raw_fd(fd) })
+        }
+    })
 }
 
 /// A directory opened to flush its names: read-only, as POSIX opens one. `O_DIRECTORY` refuses anything else at the

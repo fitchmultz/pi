@@ -22,9 +22,10 @@ import { createEventBus, type EventBus, stageEventBus } from "./event-bus.ts";
 import {
 	clearExtensionCache,
 	createExtensionRuntime,
-	type ImportWrapper,
+	type ExtensionCache,
 	loadExtensionFromFactory,
 	loadExtensionsCached,
+	selectExtensionCache,
 } from "./extensions/loader.ts";
 import type {
 	Extension,
@@ -34,7 +35,6 @@ import type {
 	LoadExtensionsResult,
 } from "./extensions/types.ts";
 import { findGitPaths } from "./footer-data-provider.ts";
-import { getCodeSource, importRemembered, primeLoadedSources } from "./loaded-sources.ts";
 import {
 	type PackageCommandOutput,
 	type PackageInstallFailure,
@@ -55,6 +55,7 @@ import {
 	createSourceInfo,
 	getResourcePathKey,
 	getSyntheticPathSource,
+	hasPackageRoot,
 	isSyntheticPath,
 	ResourcePathCache,
 	type SourceInfo,
@@ -92,12 +93,14 @@ const HOST_PROVIDED_EXTENSION_PACKAGES = new Set([
 
 function collectExtensionPackageWarnings(
 	extensionPaths: string[],
-	metadataByPath: Map<string, PathMetadata>,
+	resources: ResolvedResource[],
 ): Array<{ path: string; warning: string }> {
 	const warnings: Array<{ path: string; warning: string }> = [];
+	const selected = new Set(extensionPaths);
 	const packageRoots = new Set(
-		extensionPaths
-			.map((extensionPath) => metadataByPath.get(extensionPath)?.packageRoot)
+		resources
+			.filter(({ path }) => selected.has(path))
+			.map(({ metadata }) => metadata.packageRoot)
 			.filter((packageRoot): packageRoot is string => packageRoot !== undefined),
 	);
 	for (const packageRoot of packageRoots) {
@@ -121,6 +124,19 @@ function collectExtensionPackageWarnings(
 		});
 	}
 	return warnings;
+}
+
+function setExplicitExtensionMetadata(metadataByPath: Map<string, PathMetadata>, resources: ResolvedResource[]): void {
+	for (const { path, metadata, enabled } of resources) {
+		if (!enabled) continue;
+		const packageSource = metadata.packageSource ?? (metadata.packageRoot ? metadata.source : undefined);
+		metadataByPath.set(path, {
+			source: "cli",
+			scope: "temporary",
+			origin: "top-level",
+			...(packageSource ? { packageSource } : {}),
+		});
+	}
 }
 
 /** Describe a package that was skipped because it could not be installed, including how to drop it. */
@@ -790,12 +806,14 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 	}
 
-	async loadProjectTrustExtensions(paths = new ResourcePathCache()): Promise<LoadExtensionsResult> {
-		// Force untrusted project settings for the bootstrap pass. This keeps project-local
-		// extensions/packages out while still loading user/global and temporary CLI extensions.
+	async loadProjectTrustExtensions(
+		paths = new ResourcePathCache(),
+		cache?: ExtensionCache,
+	): Promise<LoadExtensionsResult> {
+		// Bootstrap with user/global and temporary CLI extensions, excluding project-local discovery.
 		this.settingsManager.setProjectTrusted(false);
 		await this.settingsManager.reload();
-		return this.loadCurrentExtensionSet(paths);
+		return this.loadPreTrustExtensionSet(paths, cache);
 	}
 
 	/** Only the unmodified default loader can prepare an isolated replacement. */
@@ -890,8 +908,12 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		const paths = new ResourcePathCache();
 		let preTrustExtensions: LoadExtensionsResult | undefined;
+		let cache: ExtensionCache | undefined;
 		if (options?.resolveProjectTrust && !saved) {
-			preTrustExtensions = await this.loadProjectTrustExtensions(paths);
+			// The trust callback can start another session. The final pass must still share
+			// the package snapshots and module generation of the code already preloaded.
+			cache = selectExtensionCache(this.cwd, this.options.trackLoadedSources !== false);
+			preTrustExtensions = await this.loadProjectTrustExtensions(paths, cache);
 			const projectTrusted = await options.resolveProjectTrust({ extensionsResult: preTrustExtensions });
 			this.settingsManager.setProjectTrusted(projectTrusted);
 		}
@@ -931,18 +953,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		const enabledSkills = enabledSkillResources.map((resource) => this.mapSkillPath(resource, metadataByPath, paths));
 
-		// Add CLI paths metadata
-		for (const r of cliExtensionPaths.extensions) {
-			if (!metadataByPath.has(r.path)) {
-				const packageSource = r.metadata.packageSource ?? (r.metadata.packageRoot ? r.metadata.source : undefined);
-				metadataByPath.set(r.path, {
-					source: "cli",
-					scope: "temporary",
-					origin: "top-level",
-					...(packageSource ? { packageSource } : {}),
-				});
-			}
-		}
+		setExplicitExtensionMetadata(metadataByPath, cliExtensionPaths.extensions);
 		for (const r of cliExtensionPaths.skills) {
 			if (!metadataByPath.has(r.path)) {
 				metadataByPath.set(r.path, { source: "cli", scope: "temporary", origin: "top-level" });
@@ -973,8 +984,11 @@ export class DefaultResourceLoader implements ResourceLoader {
 				)
 			: rawExtensionPaths;
 
-		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath);
-		const extensionsResult = await this.loadFinalExtensionSet(extensionPaths, preTrustExtensions, paths);
+		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, [
+			...resolvedPaths.extensions,
+			...cliExtensionPaths.extensions,
+		]);
+		const extensionsResult = await this.loadFinalExtensionSet(extensionPaths, preTrustExtensions, paths, cache);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
 		for (const p of this.additionalExtensionPaths) {
 			if (isLocalPath(p)) {
@@ -986,7 +1000,11 @@ export class DefaultResourceLoader implements ResourceLoader {
 		}
 		this.extensionsResult = extensionsResult;
 		if (this.extensionsOverride) this.extensionsResult = this.extensionsOverride(extensionsResult);
-		this.applyExtensionSourceInfo(this.extensionsResult.extensions, metadataByPath);
+		this.applyExtensionSourceInfo(
+			this.extensionsResult.extensions,
+			metadataByPath,
+			new Set(preTrustExtensions?.extensions),
+		);
 
 		const skillPaths = this.noSkills
 			? this.mergePaths(cliEnabledSkills, this.additionalSkillPaths, paths)
@@ -1081,7 +1099,10 @@ export class DefaultResourceLoader implements ResourceLoader {
 		return { resolvedPaths, cliExtensionPaths };
 	}
 
-	private async loadCurrentExtensionSet(paths: ResourcePathCache): Promise<LoadExtensionsResult> {
+	private async loadPreTrustExtensionSet(
+		paths: ResourcePathCache,
+		cache?: ExtensionCache,
+	): Promise<LoadExtensionsResult> {
 		const { resolvedPaths, cliExtensionPaths } = await this.resolveResources(paths);
 		const enabledExtensions = resolvedPaths.extensions.filter((r) => r.enabled).map((r) => r.path);
 		const cliEnabledExtensions = cliExtensionPaths.extensions.filter((r) => r.enabled).map((r) => r.path);
@@ -1099,16 +1120,20 @@ export class DefaultResourceLoader implements ResourceLoader {
 		const extensionPaths = deferExternalChangeWorkingDir
 			? omitStandaloneChangeWorkingDir(enabled, resources, paths)
 			: enabled;
-		const metadataByPath = new Map(resources.map(({ path, metadata }) => [path, metadata]));
-		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, metadataByPath);
+		const metadataByPath = new Map(resolvedPaths.extensions.map(({ path, metadata }) => [path, metadata]));
+		setExplicitExtensionMetadata(metadataByPath, cliExtensionPaths.extensions);
+		const packageWarnings = collectExtensionPackageWarnings(extensionPaths, resources);
 		const installWarnings = collectPackageInstallWarnings(
 			resolvedPaths.installFailures,
 			cliExtensionPaths.installFailures,
 		);
-		// The final pass reports `-e` sources as extensions of their own, so only settings packages are packages here.
-		const settingsMetadata = new Map(resolvedPaths.extensions.map((resource) => [resource.path, resource.metadata]));
-		const extensionsResult = await loadExtensionsCached(extensionPaths, this.cwd, this.eventBus, undefined, (paths) =>
-			this.rememberImports(paths, settingsMetadata),
+		const extensionsResult = await loadExtensionsCached(
+			extensionPaths,
+			this.cwd,
+			this.eventBus,
+			undefined,
+			(path) => this.findSourceInfoForPath(path, undefined, metadataByPath),
+			cache ?? selectExtensionCache(this.cwd, this.options.trackLoadedSources !== false),
 		);
 		mergeExtensionWarnings(extensionsResult, [...installWarnings, ...packageWarnings]);
 		const inlineExtensions = await this.loadExtensionFactories(extensionsResult.runtime);
@@ -1116,6 +1141,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		extensionsResult.errors.push(...inlineExtensions.errors);
 		const replacementWarnings: Array<{ path: string; warning: string }> = [];
 		extensionsResult.extensions = omitReplacedExtensions(extensionsResult.extensions, replacementWarnings);
+		this.applyExtensionSourceInfo(extensionsResult.extensions, metadataByPath);
 		mergeExtensionWarnings(extensionsResult, replacementWarnings);
 		return extensionsResult;
 	}
@@ -1124,25 +1150,21 @@ export class DefaultResourceLoader implements ResourceLoader {
 		return isSyntheticPath(path) ? path : resolvePath(path, this.cwd);
 	}
 
-	/** An import wrapper that remembers each imported extension's package or entry file as it is on disk right before the import. */
-	private rememberImports(paths: string[], metadataByPath: Map<string, PathMetadata>): ImportWrapper {
-		if (this.options.trackLoadedSources === false) return (_path, importFactory) => importFactory();
-		const sources = new Map(
-			paths.map((path) => {
-				const resolved = this.resolveExtensionLoadPath(path);
-				return [resolved, getCodeSource(this.findSourceInfoForPath(resolved, undefined, metadataByPath), resolved)];
-			}),
-		);
-		primeLoadedSources(sources.values());
-		return (extensionPath, importFactory) => importRemembered(sources.get(extensionPath)!, importFactory);
-	}
-
 	/** Load extension paths: files from disk and `builtin:<name>` paths from the built-in extensions. */
-	private async loadExtensionPaths(paths: string[], runtime?: ExtensionRuntime): Promise<LoadExtensionsResult> {
+	private async loadExtensionPaths(
+		paths: string[],
+		runtime: ExtensionRuntime | undefined,
+		cache: ExtensionCache | undefined,
+	): Promise<LoadExtensionsResult> {
 		const isBuiltinPath = (path: string) => path.startsWith(BUILTIN_PATH_PREFIX);
 		const diskPaths = paths.filter((path) => !isBuiltinPath(path));
-		const result = await loadExtensionsCached(diskPaths, this.cwd, this.eventBus, runtime, (paths) =>
-			this.rememberImports(paths, this.resourceMetadataByPath),
+		const result = await loadExtensionsCached(
+			diskPaths,
+			this.cwd,
+			this.eventBus,
+			runtime,
+			(path) => this.findSourceInfoForPath(path, undefined, this.resourceMetadataByPath),
+			cache ?? selectExtensionCache(this.cwd, this.options.trackLoadedSources !== false),
 		);
 		for (const path of paths.filter(isBuiltinPath)) {
 			const builtin = this.builtinExtensions.get(path.slice(BUILTIN_PATH_PREFIX.length));
@@ -1172,6 +1194,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		extensionPaths: string[],
 		preTrustExtensions: LoadExtensionsResult | undefined,
 		paths: ResourcePathCache,
+		cache: ExtensionCache | undefined,
 	): Promise<LoadExtensionsResult> {
 		const key = (path: string) => paths.key(this.resolveExtensionLoadPath(path));
 		// Without a pre-trust pass nothing is preloaded, and inline extensions load here.
@@ -1186,7 +1209,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 			const pathKey = key(path);
 			return !preloadedByPath.has(pathKey) && !failedPreloadPaths.has(pathKey);
 		});
-		const remainingExtensions = await this.loadExtensionPaths(remainingPaths, preTrustExtensions?.runtime);
+		const remainingExtensions = await this.loadExtensionPaths(remainingPaths, preTrustExtensions?.runtime, cache);
 		const loadedByPath = new Map(preloadedByPath);
 		for (const extension of remainingExtensions.extensions) {
 			loadedByPath.set(paths.key(extension.resolvedPath), extension);
@@ -1339,11 +1362,19 @@ export class DefaultResourceLoader implements ResourceLoader {
 		this.themeDiagnostics = resolvedThemes.diagnostics;
 	}
 
-	private applyExtensionSourceInfo(extensions: Extension[], metadataByPath: Map<string, PathMetadata>): void {
+	private applyExtensionSourceInfo(
+		extensions: Extension[],
+		metadataByPath: Map<string, PathMetadata>,
+		preloaded?: ReadonlySet<Extension>,
+	): void {
 		for (const extension of extensions) {
-			extension.sourceInfo =
+			const info =
 				this.findSourceInfoForPath(extension.path, undefined, metadataByPath) ??
 				this.getDefaultSourceInfoForPath(extension.path);
+			const initialRoot = hasPackageRoot(extension.sourceInfo) ? extension.sourceInfo.baseDir : undefined;
+			const root = hasPackageRoot(info) ? info.baseDir : undefined;
+			// Trust can change discovery without re-running a preloaded factory.
+			if (!preloaded?.has(extension) || initialRoot === root) extension.sourceInfo = info;
 			for (const command of extension.commands.values()) {
 				command.sourceInfo = extension.sourceInfo;
 			}

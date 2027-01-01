@@ -6,8 +6,8 @@ const DEFAULT_CLOSE_TIMEOUT_MS = 2_000;
 
 /** A running program's stdio, as `@earendil-works/pi-env`'s `RemoteProcess` provides it. */
 export interface McpPipe {
-	write(data: Uint8Array | string): void;
-	closeStdin(): void;
+	write(data: Uint8Array | string): void | Promise<void>;
+	closeStdin(): void | Promise<void>;
 	/** Kill the program (and what it started). The pipe owns cleaning up what the program started. */
 	close(): void;
 	/** Settles when the program has ended, whatever the reason; it must also settle after `close()`. */
@@ -85,7 +85,7 @@ export class PipeTransport extends TransportEvents implements McpTransport {
 
 	async send(message: JsonRpcMessage): Promise<void> {
 		if (!this.pipe || this.closed || this.ended) throw new McpConnectionClosedError();
-		this.pipe.write(`${JSON.stringify(message)}\n`);
+		await this.pipe.write(`${JSON.stringify(message)}\n`);
 	}
 
 	close(): Promise<void> {
@@ -105,7 +105,12 @@ export class PipeTransport extends TransportEvents implements McpTransport {
 		}
 		if (this.ended) return;
 		// Shutdown per the spec: close stdin and let the program exit, then kill it.
-		pipe.closeStdin();
+		// Closing stdin waits for prior writes, which may be blocked. The exit timeout must still start now.
+		try {
+			void Promise.resolve(pipe.closeStdin()).catch(() => {});
+		} catch {
+			// A program with a broken stdin still needs to be reaped.
+		}
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const exitedInTime = await Promise.race([
 			pipe.exited.then(

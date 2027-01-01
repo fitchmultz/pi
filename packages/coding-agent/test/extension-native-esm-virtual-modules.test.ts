@@ -198,6 +198,125 @@ describe("extension native ESM and CJS host module fallback", () => {
 		).not.toThrow();
 	});
 
+	it("keeps native import generations and loaded provenance distinct across the two public SDK entries", () => {
+		const root = createTempDir("pi-sdk-native-import-");
+		const publicRoot = new URL("../dist/index.js", import.meta.url).href;
+		const sdk = new URL("../dist/bundle/index.js", import.meta.url).href;
+		expect(() =>
+			runBundledSdk(
+				root,
+				`import * as root from ${JSON.stringify(publicRoot)};
+			import * as sdk from ${JSON.stringify(sdk)};
+			import { mkdirSync } from "node:fs";
+			import { createHash } from "node:crypto";
+			import { join } from "node:path";
+			assert.notEqual(root.DefaultResourceLoader, sdk.DefaultResourceLoader);
+			const cwd = process.cwd();
+			const agentDir = join(cwd, "agent");
+			const file = join(cwd, "extension.mjs");
+			mkdirSync(agentDir);
+			globalThis.probeLoads = [];
+			globalThis.probeFactories = [];
+			function write(version) {
+				writeFileSync("helper.mjs", "export default " + version);
+				const code = \`import version from "./helper.mjs";
+					globalThis.probeLoads.push(version);
+					export default pi => {
+						globalThis.probeFactories.push(version);
+						pi.registerTool({
+							name: "source_probe", label: "Probe", description: "Read code version",
+							parameters: { type: "object", properties: {} },
+							async execute() { return { content: [{ type: "text", text: String(version) }], details: {} }; },
+						});
+					};
+					// \${version}\`;
+				writeFileSync(file, code);
+				return createHash("sha256").update(code).digest("hex");
+			}
+			const sessions = [];
+			async function open(loaderHost, sessionHost) {
+				const resourceLoader = new loaderHost.DefaultResourceLoader({ cwd, agentDir, additionalExtensionPaths: [file] });
+				await resourceLoader.reload();
+				assert.deepEqual(resourceLoader.getExtensions().errors, []);
+				const { session } = await sessionHost.createAgentSession({
+					cwd, agentDir, resourceLoader, sessionManager: sessionHost.SessionManager.create(cwd, join(cwd, "sessions")),
+				});
+				sessions.push(session);
+				return session;
+			}
+			async function inspect(session, version, loaded, current = loaded) {
+				await session.bindExtensions({});
+				const tool = session.agent.state.tools.find(tool => tool.name === "source_probe");
+				assert.equal((await tool.execute("probe", {})).content[0].text, String(version));
+				const record = session.sessionManager.getEntries().findLast(entry => entry.customType === "pi.runtime");
+				assert.equal(record.data.extensions[0].sha256, loaded);
+				const stale = await session.getStaleSources();
+				assert.deepEqual(stale.map(source => [source.loaded.sha256, source.current.sha256]),
+					loaded === current ? [] : [[loaded, current]]);
+			}
+			try {
+				const v1 = write(1);
+				const a = await open(root, sdk);
+				const v2 = write(2);
+				await inspect(a, 1, v1, v2);
+				const b = await open(sdk, root);
+				const v3 = write(3);
+				await inspect(b, 2, v2, v3);
+				await a.reload();
+				await inspect(a, 3, v3);
+				await inspect(b, 2, v2, v3);
+				assert.deepEqual(globalThis.probeLoads, [1, 2, 3]);
+				assert.deepEqual(globalThis.probeFactories, [1, 2, 3]);
+			} finally {
+				for (const session of sessions) await session.dispose();
+			}`,
+			),
+		).not.toThrow();
+	});
+
+	it("switches cached package entries to a fresh native generation with shared helpers when selected explicitly", () => {
+		const root = createTempDir("pi-sdk-native-ownership-");
+		const sdk = new URL("../dist/bundle/index.js", import.meta.url).href;
+		expect(() =>
+			runBundledSdk(
+				root,
+				`import { DefaultResourceLoader } from ${JSON.stringify(sdk)};
+			import { mkdirSync } from "node:fs";
+			import { join } from "node:path";
+			const cwd = process.cwd(), agentDir = join(cwd, "agent"), pkg = join(cwd, "fixture-package");
+			mkdirSync(agentDir);
+			mkdirSync(pkg);
+			const entries = ["a", "b"].map(name => join(pkg, name + ".mjs"));
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [pkg] }));
+			writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "probe", pi: { extensions: ["a.mjs", "b.mjs"] } }));
+			globalThis.helperLoads = [];
+			for (const [index, path] of entries.entries()) {
+				writeFileSync(path, \`import { version, next } from "./helper.mjs";
+					export default pi => pi.registerFlag("probe\${index}", { type: "string", default: version + ":" + next() });\`);
+			}
+			function write(revision) {
+				writeFileSync(join(pkg, "helper.mjs"), \`globalThis.helperLoads.push(\${revision});
+					export const version = \${revision}; let count = 0; export const next = () => ++count;\`);
+			}
+			async function loadOwner(explicit) {
+				const loader = new DefaultResourceLoader({ cwd, agentDir, additionalExtensionPaths: explicit ? entries : [] });
+				await loader.reload();
+				const { runtime, errors } = loader.getExtensions();
+				assert.deepEqual(errors, []);
+				return [...runtime.flagValues.values()];
+			}
+			write(1);
+			assert.deepEqual(await loadOwner(false), ["1:1", "1:2"]);
+			write(2);
+			assert.deepEqual(await loadOwner(true), ["2:1", "2:2"]);
+			write(3);
+			assert.deepEqual(await loadOwner(true), ["2:3", "2:4"]);
+			assert.deepEqual(await loadOwner(false), ["1:3", "1:4"]);
+			assert.deepEqual(globalThis.helperLoads, [1, 2]);`,
+			),
+		).not.toThrow();
+	});
+
 	it("reloads edited CommonJS factories and transitive local require dependencies", () => {
 		const root = createTempDir("pi-ext-cjs-reload-");
 		const workspace = join(root, "workspace");

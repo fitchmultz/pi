@@ -54,3 +54,4 @@
 - Codemode preserves known recording durations when showing or returning audio, including when large attachments are stored separately (PIF-470).
 - Compaction and meters account for edits and the selected API's tool layout, including inline changes. They reuse measurements only when the accounting model matches and the measured prefix still applies. Recorded usage and replay rules are unchanged.
 - With all-message steering, Durable includes eligible queued corrections and peer messages in the first request after a blocking summary.
+- Durable closes without charging a task restart when shutdown overlaps its reservation. Pending work stays available on reopen, even after repeated graceful shutdowns (PIF-490).

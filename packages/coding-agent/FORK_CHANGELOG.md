@@ -84,6 +84,7 @@
 - Added `imageModelOverrides` and `classifierModelOverrides` to `models.json` providers ([#11223](https://github.com/earendil-works/pi/issues/11223)). Fitch Pi still accepts `classifierOverrides` for classifier headers. If both maps set the same header, `classifierModelOverrides` wins.
 - `/session` and live HTML exports show main and external costs separately, including subagents reported through [`session_usage`](docs/extensions.md#session_usage). [SDK](docs/sdk.md#session-usage) and [RPC](docs/rpc-commands.md#get_session_usage) callers can request the same breakdown and see when it is incomplete. Roam's cost popover now includes children outside the agent registry.
 - Extensions can read model-facing tools with [`pi.getModelToolDeclarations?.()`](docs/extensions.md#pigetmodeltooldeclarations) and the accounting model with [`ctx.getContextModel?.()`](docs/extensions.md#ctxgetcontextusage). Custom meters can use `getContextToolSupport()` from pi-ai with `projectToolBudget()` from `@earendil-works/pi-ai/utils/estimate` when the host exports both. An `undefined` support result means the route's layout is unknown.
+- `createBackgroundCommandExtension()` now accepts `sessionOwnership: "exclusive"` for SDK hosts that exclusively own a session and start background jobs only through that extension. It still discovers existing jobs on bind and tracks unfinished or unacknowledged work, then closes its filesystem watch once none remain. Leave `sessionOwnership` unset when another process can start jobs in the same session.
 
 ### Changed
 
@@ -152,6 +153,7 @@
 - CLI help, documentation, and examples now use current models.
 - Typing in long chats is more responsive and uses less memory after a large paste. Streamed code blocks no longer pause the interface while the language name is still arriving.
 - With `toolExposure` configured, Pi checks for unreachable tools once per batch instead of rescanning the full tool list after each registration. This speeds up connections to MCP servers with many tools.
+- Rebinding a session or checking `getBackgroundWork()` now skips reading job and state files for `background_command` jobs already recorded with a definitive terminal status in the session journal. Provisional `unknown` jobs are still rechecked, and 14-day log retention pruning still verifies completion timestamps before removing expired logs.
 
 ### Fixed
 
@@ -395,6 +397,8 @@
 - Fixed unnecessary retries when Pi's stream parser reported an unterminated JSON string in an otherwise complete event. Dropped connections still follow your retry settings (PIF-488).
 - On Apple Silicon with Node.js, `background_command` monitors only its own session's job directory entries and active status and lock files with vnode watches instead of broad directory watches; Bun and other platforms keep standard `fs.watch`.
 - On Apple Silicon with Node.js, the CLI Git branch footer watches only `HEAD` (and `reftable/tables.list` when present, including linked worktrees) instead of whole `.git` directories; Bun, other platforms, and WSL `/mnt` mounts keep their existing watch and polling behavior.
+- Concurrent processes writing settings now retry lock contention asynchronously without blocking the event loop, and `SettingsManager.getOrCreateDeviceId()` coordinates through the settings lock so processes starting without an ID persist and share one value. Session replacement and disposal, `pi config` exit, and package installs or removals now flush pending settings writes before finishing.
+- `AgentSession.getStaleSources()`, session runtime records, and managed restart watches now track the extension code each session actually loaded instead of a single process-wide baseline. Opening or reloading another session in the same process no longer changes stale-source detection or runtime records for existing sessions.
 
 ### Removed
 
