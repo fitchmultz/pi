@@ -436,7 +436,7 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 
 	async installAndPersist(source: string, options?: { local?: boolean }): Promise<void> {
 		await this.install(source, options);
-		this.addSourceToSettings(source, options);
+		if (this.addSourceToSettings(source, options)) await this.settingsManager.flush();
 	}
 
 	async remove(source: string, options?: { local?: boolean }): Promise<void> {
@@ -470,6 +470,7 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 		}
 		await this.remove(source, options);
 		const removedFromSettings = this.removeSourceFromSettings(source, options);
+		if (removedFromSettings) await this.settingsManager.flush();
 		return removedFromSettings || installedOnDisk;
 	}
 

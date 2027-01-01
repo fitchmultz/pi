@@ -7,6 +7,7 @@ use crate::exec::{
     Control, Ending, Groups, Message, register, running, spawn_reader, start_waiter,
 };
 use crate::frame::{EVENT, Frame};
+use crate::input::{self, Ack, Flow};
 use crate::output::{Gate, Output};
 use crate::sys::{self, Child, Launch};
 use serde_json::{Map, Value, json};
@@ -24,13 +25,14 @@ const EXIT_STDIO_GRACE: Duration = Duration::from_millis(100);
 
 /// Input for a program's stdin, in arrival order.
 enum Input {
-    Data(Vec<u8>),
-    Close,
+    Data(input::Write),
+    Close(Option<Ack>),
 }
 
 /// What `processWrite` and `processCloseStdin` reach: the stdin of one running `process` request.
 pub struct Process {
     input: Sender<Input>,
+    flow: Flow,
 }
 
 /// Running programs by the id of their `process` request.
@@ -41,6 +43,7 @@ pub struct ProcessRequest {
     cwd: String,
     env: Map<String, Value>,
     inherit_env: bool,
+    input_ack: bool,
 }
 
 impl ProcessRequest {
@@ -54,26 +57,43 @@ impl ProcessRequest {
                 .to_string(),
             env: json["env"].as_object().cloned().unwrap_or_default(),
             inherit_env: json["inheritEnv"].as_bool().unwrap_or(true),
+            input_ack: json["inputAck"].as_bool().unwrap_or(false),
         })
     }
 }
 
 /// Queue input for the program's stdin; it is written in the order it arrives, without holding up other requests.
-pub fn write(processes: &Processes, json: &Value, payload: Vec<u8>) -> Result<Value, Failure> {
-    running(processes, json, "process")?
-        .input
-        .send(Input::Data(payload))
-        .map_err(|_| Failure::new("EBADF", "the program's stdin is closed"))?;
-    Ok(json!({}))
+pub fn write(
+    processes: &Processes,
+    json: &Value,
+    payload: Vec<u8>,
+    id: u32,
+    output: &Arc<Output>,
+) -> Result<Option<Value>, Failure> {
+    let process = running(processes, json, "process")?;
+    let ack = input::confirmed(&process.flow, payload.len(), id, output)?;
+    let confirmed = ack.is_some();
+    input::send(
+        &process.input,
+        Input::Data(input::Write {
+            bytes: payload,
+            ack,
+        }),
+        confirmed,
+    )
 }
 
 /// Close the program's stdin once the input queued before has been written.
-pub fn close_stdin(processes: &Processes, json: &Value) -> Result<Value, Failure> {
-    running(processes, json, "process")?
-        .input
-        .send(Input::Close)
-        .map_err(|_| Failure::new("EBADF", "the program's stdin is closed"))?;
-    Ok(json!({}))
+pub fn close_stdin(
+    processes: &Processes,
+    json: &Value,
+    id: u32,
+    output: &Arc<Output>,
+) -> Result<Option<Value>, Failure> {
+    let process = running(processes, json, "process")?;
+    let ack = input::confirmed(&process.flow, 0, id, output)?;
+    let confirmed = ack.is_some();
+    input::send(&process.input, Input::Close(ack), confirmed)
 }
 
 /// Run the program, sending a `started` event and then its output, until it exits.
@@ -140,13 +160,19 @@ pub fn run(
         thread::Builder::new().spawn(move || {
             for input in inputs {
                 match input {
-                    Input::Data(bytes) => {
-                        if !stdin.write_all(&bytes, &stop) {
+                    Input::Data(write) => {
+                        if !stdin.write_all(&write.bytes, &stop) {
                             return;
                         }
+                        write.succeeded();
                     }
-                    // Returning drops stdin, which closes it; later input fails with `EBADF`.
-                    Input::Close => return,
+                    Input::Close(ack) => {
+                        drop(stdin);
+                        if let Some(ack) = ack {
+                            ack.finish(Ok(json!({})));
+                        }
+                        return;
+                    }
                 }
             }
         })
@@ -166,10 +192,13 @@ pub fn run(
     }
     drop(sender);
     // Registered before `started` goes out, so input sent after it always finds the program.
-    processes
-        .lock()
-        .unwrap()
-        .insert(id, Arc::new(Process { input }));
+    processes.lock().unwrap().insert(
+        id,
+        Arc::new(Process {
+            input,
+            flow: Flow::new(request.input_ack),
+        }),
+    );
     output.control(Frame::new(
         EVENT,
         id,

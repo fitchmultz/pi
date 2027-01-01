@@ -26,7 +26,7 @@ Requests require a saved session. Ephemeral sessions, stale session IDs, invalid
 
 ## Extension code that changed on disk
 
-A Pi process imports each extension once. `/new`, `/resume` and `/fork` in the same directory keep that code. So an update does not reach a running session: not `pi update`, not a `git pull` in a package checkout, not an edited extension file.
+`/new`, `/resume` and `/fork` in the same directory reuse imported extensions when their source selection stays the same. An SDK session that selects the same file under a different source (for example, as an explicit extension instead of a settings package) can import it again without changing the code any existing session runs. `pi update`, a `git pull`, and edits on disk do not update the code in a running session.
 
 A managed interactive session checks its loaded extension code and, unless pinned via `--runtime`, its Pi runtime at startup and after agent runs. It watches for changes on disk between runs. If a watch fails, Pi also checks every minute until the watch recovers. While the loaded code and disk differ, the footer shows:
 

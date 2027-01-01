@@ -26,7 +26,7 @@ export class InstructionReader {
 	readonly #publish: (snapshot: InstructionSnapshot) => void;
 	readonly #folders = new Map<string, CandidateFolder>();
 	readonly #paths = new Map<string, CandidateFolder>();
-	readonly #hints = new Set<string>();
+	#hints = new Set<string>();
 	#opening: Promise<void> | undefined;
 	#watch: Watcher | undefined;
 	#snapshot = READING;
@@ -160,21 +160,31 @@ export class InstructionReader {
 	async #scan(): Promise<void> {
 		do {
 			const all = this.#all || this.#invalid;
-			const hints = [...this.#hints];
+			const hints = this.#hints;
 			this.#all = false;
-			this.#hints.clear();
-			const scopes =
-				all || hints.some((path) => !this.#paths.has(path))
-					? [...this.#folders.values()]
-					: await this.#affected(hints);
+			this.#hints = new Set();
+			const scopes = all ? [...this.#folders.values()] : await this.#affected(hints);
+			const covered = new Set<string>();
 			// An error in one folder must not overtake a still-running sibling or leave half a new snapshot.
 			const results = await Promise.allSettled(
-				scopes.map(async (scope) => ({ scope, file: await readFolder(this.#env, scope, this.#own.context) })),
+				scopes.map(async (scope) => {
+					// This read also covers reports that arrived during candidate probes. Later reports still restart it.
+					for (const path of scope.paths) {
+						if (this.#hints.delete(path)) {
+							covered.add(path);
+						}
+					}
+					return { scope, file: await readFolder(this.#env, scope, this.#own.context) };
+				}),
 			);
 			if (!this.#active()) {
 				return;
 			}
 			if (!results.every((result) => result.status === "fulfilled")) {
+				// The failed read did not cover the reports; retain their retry.
+				for (const path of covered) {
+					this.#hints.add(path);
+				}
 				this.#invalid = true;
 				this.#set(UNAVAILABLE);
 				return;
@@ -190,17 +200,22 @@ export class InstructionReader {
 		}
 	}
 
-	/** Verify a missing candidate hint without rereading the known file. Deletion of the selected file always reads. */
-	async #affected(paths: readonly string[]): Promise<readonly CandidateFolder[]> {
+	/** Probe candidates only where the selected file did not already require rereading the folder. */
+	async #affected(paths: ReadonlySet<string>): Promise<readonly CandidateFolder[]> {
+		const hints = [...paths];
+		if (hints.some((path) => !this.#paths.has(path))) {
+			return [...this.#folders.values()];
+		}
 		const scopes = await Promise.all(
-			paths.map(async (path) => {
+			hints.map(async (path) => {
 				const scope = this.#paths.get(path);
 				if (scope === undefined) {
 					return;
 				}
-				if (scope.file?.path === path) {
+				if (scope.file !== undefined && paths.has(scope.file.path)) {
 					return scope;
 				}
+				// Even a shadowed name may be another link to the selected file.
 				return present(await this.#env.canonicalPath(path, this.#own.context)) === undefined ? undefined : scope;
 			}),
 		);

@@ -11,6 +11,7 @@
 ### Changed
 
 - Every `McpClient.close()` call, including one from an `onClose` listener, now settles when the transport has finished closing, and rejects if closing it failed. Before, only the first call waited for the transport.
+- `McpPipe.write()` and `McpPipe.closeStdin()` now accept `void | Promise<void>`. `PipeTransport.send()` awaits `pipe.write()` so pipe backpressure and write failures propagate to callers, while `PipeTransport.close()` still enforces the exit kill timeout even if closing stdin blocks or fails.
 
 ### Fixed
 

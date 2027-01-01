@@ -7,6 +7,10 @@
 - Support quote-reply for highlighted transcript text via floating **Reply** button or `Option+R` / `Alt+R`, attaching selected passages under a dismissible **Replying to:** bar above the composer while preserving mention copy text, indented code blocks, and existing whole-answer quotes.
 - Support resumable chunked composer uploads up to 2 GiB (with single-PUT kept for files up to 16 MiB) and activity-based idle deadlines for large streaming media mentions.
 
+### Changed
+
+- `MachineProcess.write()` and `MachineProcess.closeStdin()` now accept `void | Promise<void>`, with local Node processes resolving when stdin writes or `stdin.end()` complete. Terminal WebSockets now negotiate opt-in `inputAck` flow control for interactive viewers, sending one bounded input chunk at a time (coalescing queued keystroke bursts between acknowledgements) and awaiting terminal input writes while remaining compatible with older viewers.
+
 ### Fixed
 
 - Keep the composer aligned with transcript rows on screens with classic or overlay scrollbars.
@@ -29,3 +33,4 @@
 - Running sessions update model availability when provider request code is removed or restored. If a reload briefly interrupts a conversation's selected provider, sending or continuing can wait for it within the existing readiness limit without delaying other conversations.
 - On Apple Silicon with Node.js, the login-shell environment watcher monitors only traced startup files and direct snippet directory entries with Chord vnode watches instead of broadly watching parent folders such as the home directory.
 - Share server-global, machine-global, and working-folder prompt instruction reads and watches on the server across workers at equivalent locations, while admitting each worker individually against its live session and current location.
+- Prompt instruction refresh now skips redundant candidate path checks when a watch batch already includes the folder's active instruction file and folds hints arriving during candidate probes into the pending read, while keeping standalone lower-priority checks for alias and link safety.

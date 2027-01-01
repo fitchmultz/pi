@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,12 +13,16 @@ import {
 	Harness,
 	MemoryStorage,
 	type Registry,
+	type Storage,
 	type Task,
 	type TaskId,
 	type TaskRuntime,
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { NOOP_TELEMETRY_CONTEXT, type TelemetryContext } from "@earendil-works/pi-telemetry";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { taskKey } from "../src/session/keys.ts";
+import type { SessionImpl } from "../src/session/session.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { addTask, addTool } from "./harness-support.ts";
 import { ControlledStorage, context, flush } from "./session-support.ts";
@@ -110,7 +115,249 @@ function versioned(
 	});
 }
 
+/** Hold the next real Storage commit before it writes, optionally failing the one after it. */
+function holdNextCommit(storage: Storage, failFollowing?: Error) {
+	const entered = deferred();
+	const release = deferred();
+	const commit = storage.commit.bind(storage);
+	storage.commit = async (...args) => {
+		storage.commit =
+			failFollowing === undefined
+				? commit
+				: async () => {
+						throw failFollowing;
+					};
+		entered.resolve();
+		await release.promise;
+		return commit(...args);
+	};
+	return { entered: entered.promise, release: () => release.resolve() };
+}
+
 describe("task recovery", () => {
+	// PIF-490
+	it.each(["with", "without"] as const)(
+		"does not spend the restart budget when close seals a reservation %s a preceding SQLite commit",
+		async (preceding) => {
+			const path = await sqlitePath();
+			let runs = 0;
+			const Task = defineTask<null, Step, null>({
+				name: "test.close-at-reservation",
+				version: 1,
+				initial: () => ({ phase: "run" }),
+				phases: {
+					run: async (_task, runtime, ctx) => {
+						runs++;
+						await runtime.commit(() => completed(null), ctx);
+					},
+				},
+				abort: async () => {
+					runs++;
+				},
+			});
+			const first = await openTasks(await openNodeSqliteStorage(path), [Task]);
+			const id = await createIn(first.harness, Task);
+			await first.harness.close(context);
+
+			const persisted: { status: string | undefined; restarts: number | undefined }[] = [];
+			for (let cycle = 0; cycle < 6; cycle++) {
+				const storage = await openNodeSqliteStorage(path);
+				const { harness } = await openTasks(storage, [Task]);
+				const session = harness as unknown as SessionImpl;
+				const held = preceding === "with" ? holdNextCommit(storage) : undefined;
+				let committing: Promise<void> | undefined;
+				let closing: Promise<void> | undefined;
+				try {
+					if (held !== undefined) {
+						// Use the ordinary commit path to publish a newer image of the same task.
+						committing = session.commitWith(async (tx) => {
+							const record = await tx.task(id);
+							assert(record?.state.status === "pending", "Expected a pending task before resuming");
+							tx.setTask({ ...record, state: record.state, memos: { ...record.memos, cycle } });
+						}, context);
+						await Promise.race([held.entered, committing]);
+					}
+					const planning = deferred<boolean>();
+					const touch = session.touch.bind(session);
+					const probe = vi.spyOn(session, "touch").mockImplementation((key) => {
+						const gate = touch(key);
+						if (key === taskKey(id)) {
+							probe.mockRestore();
+							// With no writer to wait for, seal before the reservation's async planning resumes.
+							if (gate === undefined) closing = harness.close(context);
+							planning.resolve(gate !== undefined);
+						}
+						return gate;
+					});
+					harness.resume();
+					expect(await planning.promise).toBe(preceding === "with");
+					closing ??= harness.close(context);
+				} finally {
+					held?.release();
+					await Promise.all([committing, closing ?? harness.close(context)]);
+				}
+
+				// Inspect the actual disk state before Harness.open can reconcile it.
+				const disk = await openNodeSqliteStorage(path);
+				try {
+					const record = await disk.task(id, context);
+					persisted.push({ status: record?.state.status, restarts: record?.restarts });
+				} finally {
+					await disk.close(context);
+				}
+			}
+			expect(runs).toBe(0);
+			const { harness } = await openTasks(await openNodeSqliteStorage(path), [Task]);
+			try {
+				harness.resume();
+				expect((await harness.waitForTask(id, context)).state.outcome).toEqual({
+					status: "completed",
+					result: null,
+				});
+				expect(runs).toBe(1);
+				expect(persisted).toEqual(Array.from({ length: 6 }, () => ({ status: "pending", restarts: undefined })));
+			} finally {
+				await harness.close(context);
+			}
+		},
+	);
+
+	// PIF-490
+	it.each(["successful", "failed"] as const)(
+		"settles a migrated reservation before a %s shutdown requeue",
+		async (requeue) => {
+			const path = await sqlitePath();
+			const old = versioned(1, "old");
+			const first = await openTasks(await openNodeSqliteStorage(path), [old]);
+			const id = await createIn(first.harness, old);
+			await first.harness.close(context);
+
+			let migrations = 0;
+			const next = versioned(2, "new", () => {
+				migrations++;
+				return { input: null, checkpoint: { phase: "run" } };
+			});
+			const storage = await openNodeSqliteStorage(path);
+			const { harness, reports } = await openTasks(storage, [next]);
+			const failure = new Error("shutdown requeue failed");
+			const held = holdNextCommit(storage, requeue === "failed" ? failure : undefined);
+
+			harness.resume();
+			await held.entered;
+			const closing = harness.close(context);
+			held.release();
+			await closing;
+			expect(await harness.closed).toEqual(
+				requeue === "failed" ? { kind: "failed", error: failure } : { kind: "closed" },
+			);
+			expect(reports).toEqual(requeue === "failed" ? [failure] : []);
+
+			const disk = await openNodeSqliteStorage(path);
+			const stored = await disk.task(id, context);
+			expect(stored).toMatchObject({
+				version: 2,
+				state: { status: requeue === "failed" ? "running" : "pending", checkpoint: { phase: "run" } },
+			});
+			expect(stored?.restarts).toBeUndefined();
+			const reopened = await openTasks(disk, [next]);
+			try {
+				expect((await reopened.harness.getTask(id, context))?.restarts).toBe(requeue === "failed" ? 1 : undefined);
+				reopened.harness.resume();
+				expect((await reopened.harness.waitForTask(id, context)).state.outcome).toEqual({
+					status: "completed",
+					result: "new",
+				});
+				expect(migrations).toBe(1);
+			} finally {
+				await reopened.harness.close(context);
+			}
+		},
+	);
+
+	// PIF-490
+	it("requeues a marked task when close starts as its run invocation retires", async () => {
+		const path = await sqlitePath();
+		const reached = deferred();
+		const Task = defineTask<null, Step, null>({
+			name: "test.close-on-retirement",
+			version: 1,
+			initial: () => ({ phase: "run" }),
+			phases: {
+				run: async (_task, runtime) => {
+					runtime.setTimer(() => {}, 60_000);
+					reached.resolve();
+					await aborted(runtime.signal);
+				},
+			},
+			abort: async (_task, runtime, ctx) => runtime.commit(() => abortedWith("marked"), ctx),
+		});
+		let closing: Promise<void> | undefined;
+		const { harness } = await openTasks(await openNodeSqliteStorage(path), [Task], {
+			setTimer: (callback, ms, { background }) => {
+				if (background) return undefined;
+				const timer = setTimeout(callback, ms);
+				return () => {
+					clearTimeout(timer);
+					// Runtime timer cleanup runs after the invocation leaves the scheduler's index.
+					closing = harness.close(context);
+				};
+			},
+		});
+		const id = await createIn(harness, Task);
+		harness.resume();
+		await reached.promise;
+		await harness.abortTask(id, context);
+		expect(closing).toBeDefined();
+		await closing;
+
+		const reopened = await openTasks(await openNodeSqliteStorage(path), [Task]);
+		try {
+			const record = await reopened.harness.getTask(id, context);
+			expect(record?.restarts).toBeUndefined();
+			expect(record).toMatchObject({ abortRequested: true, state: { status: "pending" } });
+			reopened.harness.resume();
+			expect((await reopened.harness.waitForTask(id, context)).state.outcome).toEqual(abortedWith("marked").outcome);
+		} finally {
+			await reopened.harness.close(context);
+		}
+	});
+
+	// PIF-490
+	it("does not enter a reserved phase if close seals while its telemetry callback is pending", async () => {
+		const entered = deferred();
+		const release = deferred();
+		let runs = 0;
+		const Task = defineTask<null, Step, null>({
+			name: "test.close-before-phase",
+			version: 1,
+			initial: () => ({ phase: "run" }),
+			phases: {
+				run: async () => {
+					runs++;
+				},
+			},
+			abort: async () => {},
+		});
+		const telemetry: TelemetryContext = {
+			...NOOP_TELEMETRY_CONTEXT,
+			async startSpan(options, callback) {
+				if (options.name === "pi.durable.phase") {
+					entered.resolve();
+					await release.promise;
+				}
+				return NOOP_TELEMETRY_CONTEXT.startSpan(options, callback);
+			},
+		};
+		const { harness } = await openTasks(await openNodeSqliteStorage(await sqlitePath()), [Task], { telemetry });
+		await createIn(harness, Task);
+		harness.resume();
+		await entered.promise;
+		const closing = harness.close(context);
+		release.resolve();
+		await closing;
+		expect(runs).toBe(0);
+	});
+
 	it("resumes an intent/effect/outcome task interrupted after its intent across close and reopen", async () => {
 		const path = await sqlitePath();
 		const service = new TransferService();

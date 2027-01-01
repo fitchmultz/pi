@@ -34,8 +34,12 @@ async function startFake(options: Omit<PipeTransportOptions, "open"> = {}): Prom
 	const written: string[] = [];
 	let handlers: McpPipeHandlers | undefined;
 	const pipe: McpPipe = {
-		write: (data) => written.push(String(data)),
-		closeStdin: () => calls.push("closeStdin"),
+		write: (data) => {
+			written.push(String(data));
+		},
+		closeStdin: () => {
+			calls.push("closeStdin");
+		},
 		close: () => {
 			calls.push("close");
 			exited.reject(new Error("aborted"));
@@ -136,6 +140,34 @@ describe("PipeTransport lifecycle", () => {
 		expect(program.written).toEqual([`${JSON.stringify(ping(1))}\n`]);
 	});
 
+	it("waits for a backpressured write but can still kill the program on close", async () => {
+		vi.useFakeTimers();
+		const draining = Promise.withResolvers<void>();
+		const exited = Promise.withResolvers<void>();
+		const closeStdin = vi.fn(() => draining.promise);
+		const close = vi.fn(() => {
+			draining.reject(new Error("closed"));
+			exited.resolve();
+		});
+		const transport = new PipeTransport({
+			closeTimeoutMs: 100,
+			open: async () => ({ write: () => draining.promise, closeStdin, close, exited: exited.promise }),
+		});
+		await transport.start();
+		const sent = vi.fn();
+		const sending = transport.send(ping(1)).then(sent);
+		void sending.catch(() => {});
+		const closing = transport.close();
+		await vi.advanceTimersByTimeAsync(99);
+		expect(closeStdin).toHaveBeenCalledOnce();
+		expect(sent).not.toHaveBeenCalled();
+		expect(close).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(sending).rejects.toThrow("closed");
+		await closing;
+		expect(close).toHaveBeenCalledOnce();
+	});
+
 	it("reports an incomplete message when the program exits, then closes", async () => {
 		const program = await startFake();
 		program.stdout('{"jsonrpc":"2.0"');
@@ -211,6 +243,27 @@ describe("PipeTransport lifecycle", () => {
 		expect(program.errors).toEqual([]);
 	});
 
+	it("kills the program even when closing stdin throws", async () => {
+		vi.useFakeTimers();
+		const exited = Promise.withResolvers<number>();
+		const transport = new PipeTransport({
+			closeTimeoutMs: 1000,
+			open: async () => ({
+				write: () => {},
+				closeStdin: () => {
+					throw new Error("stdin was already closed");
+				},
+				close: () => exited.resolve(0),
+				exited: exited.promise,
+			}),
+		});
+		await transport.start();
+		const closing = transport.close();
+		void closing.catch(() => {});
+		await vi.advanceTimersByTimeAsync(1000);
+		await expect(closing).resolves.toBeUndefined();
+	});
+
 	it("rejects start when open rejects", async () => {
 		const transport = new PipeTransport({ open: () => Promise.reject(new Error("not_supported")) });
 		await expect(transport.start()).rejects.toThrow("not_supported");
@@ -244,8 +297,12 @@ function spawnPipe(argv: readonly string[], handlers: McpPipeHandlers): Promise<
 		child.once("error", reject);
 		child.once("spawn", () =>
 			resolve({
-				write: (data) => child.stdin.write(data),
-				closeStdin: () => child.stdin.end(),
+				write: (data) => {
+					child.stdin.write(data);
+				},
+				closeStdin: () => {
+					child.stdin.end();
+				},
 				close: () => child.kill("SIGKILL"),
 				exited,
 			}),

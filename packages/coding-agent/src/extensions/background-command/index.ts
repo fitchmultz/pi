@@ -21,6 +21,7 @@ import {
 	findBackgroundCommandDirectory,
 	listBackgroundCommands,
 	NO_BACKGROUND_JOB,
+	readBackgroundCommand,
 	releaseEphemeralBackgroundCommandDirectory,
 	summarizeBackgroundCommand,
 } from "./jobs.ts";
@@ -30,13 +31,13 @@ import {
 	BACKGROUND_COMMAND_RECEIPT,
 	BACKGROUND_COMMAND_RUN_STATE,
 	BackgroundCommandReceipts,
+	LOG_RETENTION_MS,
 } from "./receipts.ts";
 import { createBackgroundCommandTool } from "./tool.ts";
 import { BackgroundCommandWatch } from "./watch.ts";
 
 export { BACKGROUND_COMMAND_NOTICE } from "./receipts.ts";
 
-const LOG_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 /** First line of every notice. The card's summary row says the same, so the preview leaves it out. */
 const NOTICE_HEADING = "Background commands finished:\n";
 /** Rows of a notice before it is expanded: the row count of collapsed bash output. */
@@ -45,7 +46,7 @@ const NOTICE_PREVIEW_LINES = 5;
 interface BackgroundCommandNoticeDetails {
 	jobIds: string[];
 	/** Absent from notices recorded before compact rows. */
-	jobs?: Pick<BackgroundCommandJob, "id" | "status">[];
+	jobs?: Pick<BackgroundCommandJob, "id" | "status" | "finishedAt">[];
 }
 
 interface DeliveryLease {
@@ -55,13 +56,18 @@ interface DeliveryLease {
 	clearRecovery: () => void;
 }
 
+interface LogExpiry {
+	expires: number;
+	finishedVerified: boolean;
+}
+
 class Monitor {
 	readonly root: string;
 	readonly watch: BackgroundCommandWatch;
 	readonly receipts: BackgroundCommandReceipts;
 	readonly acknowledged = new Set<string>();
 	readonly idlePending = new Set<string>();
-	readonly logExpiry = new Map<string, number>();
+	readonly logExpiry = new Map<string, LogExpiry>();
 	context: ExtensionContext;
 	lease?: DeliveryLease;
 	queued?: NodeJS.Immediate;
@@ -89,27 +95,69 @@ class Monitor {
 			return;
 		}
 		this.nextPruneAt = Number.POSITIVE_INFINITY;
-		for (const [id, expires] of this.logExpiry) {
-			if (expires > now) {
-				this.nextPruneAt = Math.min(this.nextPruneAt, expires);
+		for (const [id, entry] of this.logExpiry) {
+			if (entry.expires > now) {
+				this.nextPruneAt = Math.min(this.nextPruneAt, entry.expires);
 				continue;
 			}
 			this.logExpiry.delete(id);
+			let finishedVerified = entry.finishedVerified;
+			if (!finishedVerified) {
+				const finishedExpires = readFinishedLogExpiry(this.root, id);
+				if (finishedExpires === undefined) {
+					continue;
+				}
+				finishedVerified = true;
+				if (finishedExpires > now) {
+					this.scheduleLogExpiry(id, finishedExpires, true);
+					continue;
+				}
+			}
 			const retryAt = pruneSingleLog(this.root, id, now);
 			if (retryAt !== undefined) {
-				this.logExpiry.set(id, retryAt);
-				this.nextPruneAt = Math.min(this.nextPruneAt, retryAt);
+				this.scheduleLogExpiry(id, retryAt, finishedVerified);
 			}
 		}
+	}
+
+	scheduleLogExpiry(id: string, expires: number, finishedVerified: boolean): void {
+		this.logExpiry.set(id, { expires, finishedVerified });
+		this.nextPruneAt = Math.min(this.nextPruneAt, expires);
 	}
 
 	recordLogExpiry(job: BackgroundCommandJob): void {
 		this.acknowledged.add(job.id);
 		const expires = Date.parse(job.finishedAt ?? "") + LOG_RETENTION_MS;
 		if (Number.isFinite(expires)) {
-			this.logExpiry.set(job.id, expires);
-			this.nextPruneAt = Math.min(this.nextPruneAt, expires);
+			this.scheduleLogExpiry(job.id, expires, true);
 		}
+	}
+
+	skipAcknowledgedJob(id: string, now: number): boolean {
+		if (this.acknowledged.has(id)) {
+			return true;
+		}
+		if (!this.receipts.terminal.has(id) || this.receipts.pending.has(id)) {
+			return false;
+		}
+		this.acknowledged.add(id);
+		const finishedExpires = this.receipts.terminal.get(id);
+		if (finishedExpires !== undefined && finishedExpires > now) {
+			this.scheduleLogExpiry(id, finishedExpires, false);
+			return true;
+		}
+		// Already acknowledged with a final non-unknown status in the session journal.
+		// Only read job/state metadata if output.log still exists and is old enough to prune.
+		const log = join(this.root, id, "output.log");
+		try {
+			const info = lstatSync(log, { throwIfNoEntry: false });
+			if (info?.isFile() === true) {
+				this.scheduleLogExpiry(id, info.mtimeMs + LOG_RETENTION_MS, false);
+			}
+		} catch {
+			// Best effort: an inaccessible log must not trigger historical reads or stop delivery.
+		}
+		return true;
 	}
 
 	clearIdlePending(receipts: BackgroundCommandReceipts): boolean {
@@ -138,6 +186,19 @@ class Monitor {
 				this.idlePending.delete(id);
 			}
 		}
+	}
+}
+
+function readFinishedLogExpiry(root: string, id: string): number | undefined {
+	try {
+		const job = readBackgroundCommand(root, id);
+		if (!backgroundCommandFinished(job) || job.status === "unknown") {
+			return undefined;
+		}
+		const expires = Date.parse(job.finishedAt ?? "") + LOG_RETENTION_MS;
+		return Number.isFinite(expires) ? expires : undefined;
+	} catch {
+		return undefined;
 	}
 }
 
@@ -268,9 +329,15 @@ export interface BackgroundCommandExtensionOptions {
 	 * run does not end before a job's completion. The tool then omits its one-shot guidance.
 	 */
 	hostWaits?: boolean;
+	/**
+	 * Set to `"exclusive"` only when this extension is the sole job starter for the session.
+	 * Resume still discovers jobs left by the previous owner. Shared sessions watch for new jobs from other owners.
+	 */
+	sessionOwnership?: "shared" | "exclusive";
 }
 
 export function createBackgroundCommandExtension(options: BackgroundCommandExtensionOptions = {}): ExtensionFactory {
+	const exclusive = options.sessionOwnership === "exclusive";
 	const factory: ExtensionFactory = (pi) => {
 		let monitor: Monitor | undefined;
 		// After an abort, only the jobs started since that abort can wake the session.
@@ -353,8 +420,9 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			const { root, receipts, watch } = current;
 			receipts.update(ctx.sessionManager);
 			clearUnpersistedPending(receipts, ctx);
-			const paths = watch.watchStorage();
-			const jobs = listBackgroundCommands(root, current.acknowledged);
+			const paths = exclusive ? undefined : watch.watchStorage();
+			const now = Date.now();
+			const jobs = listBackgroundCommands(root, (id) => current.skipAcknowledgedJob(id, now));
 			const remaining = jobs.filter((job) => {
 				// Unknown outcomes can resolve later; only acknowledged final records are immutable.
 				if (
@@ -368,11 +436,15 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				current.recordLogExpiry(job);
 				return false;
 			});
-			current.pruneExpiredLogs(Date.now());
+			current.pruneExpiredLogs(now);
 			const running = remaining.filter((job) => !backgroundCommandFinished(job)).length;
 			const outstanding =
 				running > 0 || receipts.pending.size > 0 || remaining.some((job) => !receipts.seen.has(job.id));
-			watch.watchJobs(paths, remaining, outstanding);
+			if (paths !== undefined || remaining.length > 0 || outstanding) {
+				watch.watchJobs(paths ?? watch.watchStorage(), remaining, outstanding);
+			} else {
+				watch.close();
+			}
 			const status = running > 0 ? `BG: ${running}` : undefined;
 			if (status !== current.status) {
 				ctx.ui.setStatus("background-command", status);
@@ -460,7 +532,11 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				display: true,
 				details: {
 					jobIds: completed.map((job) => job.id),
-					jobs: completed.map(({ id, status }) => ({ id, status })),
+					jobs: completed.map(({ id, status, finishedAt }) => ({
+						id,
+						status,
+						...(finishedAt === undefined ? {} : { finishedAt }),
+					})),
 				},
 				content: `${NOTICE_HEADING}${completed.map(formatNoticeJob).join("\n\n")}`,
 			};
@@ -692,10 +768,18 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 		}
 
 		pi.registerTool(
-			createBackgroundCommandTool(pi, (ctx) => start(ctx, backgroundCommandDirectory(ctx.sessionManager)).root, {
-				...options,
-				onJobStarted: allowJobWake,
-			}),
+			createBackgroundCommandTool(
+				pi,
+				(ctx) => {
+					const current = start(ctx, backgroundCommandDirectory(ctx.sessionManager));
+					// Publication is synchronous after this callback. Reconcile even if the worker fails to start.
+					if (exclusive) {
+						schedule(current);
+					}
+					return current.root;
+				},
+				{ hostWaits: options.hostWaits ?? false, onJobStarted: allowJobWake },
+			),
 		);
 		pi.registerMessageRenderer<BackgroundCommandNoticeDetails>(
 			BACKGROUND_COMMAND_NOTICE,
@@ -789,7 +873,7 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 				return;
 			}
 			receipts.update(ctx.sessionManager);
-			const jobs = listBackgroundCommands(directory, receipts.seen);
+			const jobs = listBackgroundCommands(directory, (id) => receipts.seen.has(id));
 			if (jobs.length === 0) {
 				return;
 			}
@@ -823,7 +907,18 @@ export function createBackgroundCommandExtension(options: BackgroundCommandExten
 			);
 			// Detached jobs still block sleep after completion monitoring stops.
 			const sessionRoot = findBackgroundCommandDirectory(ctx.sessionManager);
-			const jobs = sessionRoot !== undefined ? listBackgroundCommands(sessionRoot) : [];
+			let excludeId: ((id: string) => boolean) | undefined;
+			if (sessionRoot !== undefined) {
+				if (monitor?.root === sessionRoot) {
+					monitor.receipts.update(ctx.sessionManager);
+					const { acknowledged, receipts } = monitor;
+					excludeId = (id) => acknowledged.has(id) || receipts.terminal.has(id);
+				} else {
+					const { terminal } = new BackgroundCommandReceipts(ctx.sessionManager);
+					excludeId = (id) => terminal.has(id);
+				}
+			}
+			const jobs = sessionRoot !== undefined ? listBackgroundCommands(sessionRoot, excludeId) : [];
 			return {
 				blockers: jobs
 					.filter((job) => !backgroundCommandFinished(job))

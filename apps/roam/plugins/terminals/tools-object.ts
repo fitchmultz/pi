@@ -108,7 +108,7 @@ export function serveTerminalTools(host: FacetHost<PiRoamPrincipal>): void {
 						const opened = await host.open(opening);
 						if (command !== undefined) {
 							await shellReady(opened);
-							opened.write(new TextEncoder().encode(`${command}\r`));
+							await opened.write(new TextEncoder().encode(`${command}\r`));
 						}
 						return { kind: "opened", terminal: opened.row.terminal };
 					});
@@ -240,12 +240,12 @@ async function typeKeys(running: RunningTerminal, keys: readonly string[]): Prom
 		if (bytes === undefined) throw unknownKey(key);
 		pending.push(bytes);
 		if (bytes.length === 1 && bytes[0] === ESC && at < keys.length - 1) {
-			running.write(Buffer.concat(pending));
+			await running.write(Buffer.concat(pending));
 			pending = [];
 			await new Promise((resolve) => setTimeout(resolve, ESCAPE_PAUSE_MS));
 		}
 	}
-	if (pending.length > 0) running.write(Buffer.concat(pending));
+	if (pending.length > 0) await running.write(Buffer.concat(pending));
 }
 
 /** The denial of anyone but the session's own worker, or of it once the session is archived or removed. */

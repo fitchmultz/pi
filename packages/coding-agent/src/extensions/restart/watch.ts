@@ -13,9 +13,9 @@ import { basename, dirname, join, parse, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
 	type CodeSource,
-	getPackageLinks,
 	ignorePackageDirectory,
 	isPackageCodeInput,
+	type SourceFiles,
 } from "../../core/loaded-sources.ts";
 import { fileErrorCode } from "../../utils/atomic-file.ts";
 import { closeWatcher, watchWithErrorHandler } from "../../utils/fs-watch.ts";
@@ -60,20 +60,22 @@ function followLink(path: string, files: Set<string>): void {
 
 interface DirectoryWatch {
 	root: string;
+	sources: Array<SourceFiles | undefined>;
 	target: string;
 	alias: string;
-	unresolved: ReadonlySet<string> | undefined;
+	unresolved: Set<string>;
 }
 
-function ignored({ root, alias, target, unresolved }: DirectoryWatch, name: string): boolean {
+function ignored({ sources, alias, target, unresolved }: DirectoryWatch, name: string): boolean {
 	// Node's recursive walker follows file links and can throw ENOTDIR for the whole tree.
 	// Leave unresolved links and their targets to the filtered parent watches instead.
-	if (unresolved?.has(join(target, name)) === true) {
+	if (unresolved.has(join(target, name))) {
 		return true;
 	}
 	// Apply exclusions relative to the logical import path. An alias can itself point into node_modules.
 	for (let part = name; part !== dirname(part); part = dirname(part)) {
-		if (ignorePackageDirectory(root, join(alias, part))) {
+		const logicalPath = join(alias, part);
+		if (sources.every((files) => ignorePackageDirectory(files, logicalPath))) {
 			return true;
 		}
 	}
@@ -123,13 +125,23 @@ function watchIdentity(path: string): string | undefined {
 	}
 }
 
-function planWatches(sources: CodeSource[], runtimeFiles: string[]): WatchPlan {
-	const links = getPackageLinks(sources);
+type WatchedSource = CodeSource & { files?: SourceFiles };
+
+function planWatches(sources: WatchedSource[], runtimeFiles: string[]): WatchPlan {
 	const files = new Set(runtimeFiles);
-	const directories = new Set<DirectoryWatch>();
+	const directories = new Map<string, DirectoryWatch>();
 	const roots = new Set<string>();
 	const linkOrigins = new Map<string, string>();
-	for (const { kind, path } of sources) {
+	const addDirectory = (root: string, alias: string, target: string, source: SourceFiles | undefined) => {
+		const key = `${root}\0${alias}\0${target}`;
+		const watch = directories.get(key) ?? { root, sources: [], target, alias, unresolved: new Set<string>() };
+		watch.sources.push(source);
+		for (const unresolved of source?.links?.unresolved ?? []) {
+			watch.unresolved.add(unresolved);
+		}
+		directories.set(key, watch);
+	};
+	for (const { kind, path, files: sourceFiles } of sources) {
 		files.add(path);
 		if (kind !== "package") {
 			continue;
@@ -140,26 +152,24 @@ function planWatches(sources: CodeSource[], runtimeFiles: string[]): WatchPlan {
 			continue;
 		}
 		const target = realpathSync.native(path);
-		const packageLinks = links.get(path);
+		const packageLinks = sourceFiles?.links;
 		for (const file of packageLinks?.paths ?? []) {
 			files.add(file);
 			linkOrigins.set(file, target);
 		}
 		roots.add(target);
-		const unresolved = packageLinks?.unresolved;
-		directories.add({ root: path, target, alias: "", unresolved });
-		for (const [alias, directory] of packageLinks?.directories ?? []) {
-			directories.add({ root: path, target: directory, alias, unresolved });
+		for (const [alias, directory] of [["", target] as const, ...(packageLinks?.directories ?? [])]) {
+			addDirectory(path, alias, directory, sourceFiles);
 		}
 	}
-	const { parents, required } = watchPaths(files, [...directories], roots, linkOrigins);
+	const { parents, required } = watchPaths(files, [...directories.values()], roots, linkOrigins);
 	const targets = new Map<string, WatchTarget>();
 	for (const [path, names] of parents) {
 		targets.set(path, { kind: "parent", path, names, required: required.has(path), identity: watchIdentity(path) });
 	}
-	for (const directory of directories) {
+	for (const [key, directory] of directories) {
 		const path = directory.target;
-		targets.set(`${directory.root}\0${directory.alias}`, {
+		targets.set(key, {
 			kind: "directory",
 			path,
 			directory,
@@ -255,7 +265,8 @@ function relevant(directory: DirectoryWatch, files: Set<string>, event: string, 
 		return false;
 	}
 	const path = join(directory.target, name);
-	if (files.has(path) || isPackageCodeInput(directory.root, join(directory.alias, name))) {
+	const logicalPath = join(directory.alias, name);
+	if (files.has(path) || directory.sources.some((source) => isPackageCodeInput(source, logicalPath))) {
 		return true;
 	}
 	if (event !== "rename") {
@@ -287,7 +298,7 @@ export interface StaleWatch {
 
 /** Own one session's watches, serializing filesystem changes, turn boundaries and quiet-period retries. */
 export function watchStaleSources(
-	sources: CodeSource[],
+	sources: WatchedSource[],
 	runtimeFiles: string[],
 	check: (isCurrent: () => boolean) => Promise<number | undefined>,
 	reportError: (error: unknown) => void,

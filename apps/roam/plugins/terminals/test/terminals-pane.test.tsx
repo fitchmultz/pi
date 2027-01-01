@@ -22,7 +22,7 @@ import { absent, present } from "../../../test/world-page.tsx";
 import type { TerminalId } from "../contract.ts";
 import { type TerminalScreen, Terminals } from "../own.ts";
 import { TerminalsPane } from "../terminals-pane.tsx";
-import { dropMachine, typeAsAgents } from "./terminals-case.node.ts";
+import { closeTerminal, dropMachine, typeAsAgents } from "./terminals-case.node.ts";
 import { terminalsPage } from "./terminals-page.tsx";
 
 /** No part rendered, no commit. */
@@ -113,6 +113,66 @@ function withoutGhostty(t: TestContext): void {
 		String(args[0]).includes(".wasm") ? Promise.reject(new TypeError("Failed to fetch")) : fetch(...args),
 	);
 }
+
+it("batches typing and paste behind a held input acknowledgement without blocking resize or replaying after close", async (t) => {
+	const native = window.WebSocket;
+	const held: (() => void)[] = [];
+	const input: string[] = [];
+	let sizes = 0;
+	window.WebSocket = class extends native {
+		constructor(url: string | URL, protocols?: string | string[]) {
+			super(url, protocols);
+			this.addEventListener("message", (event: MessageEvent<unknown>) => {
+				if (typeof event.data !== "string") return;
+				if (event.data.startsWith('{"type":"size",')) sizes++;
+				if (event.data !== '{"type":"inputAck"}') return;
+				event.stopImmediatePropagation();
+				held.push(() => this.onmessage?.call(this, event));
+			});
+		}
+
+		override send(data: Parameters<WebSocket["send"]>[0]): void {
+			if (this.url.includes("/pi.terminals/attach/") && ArrayBuffer.isView(data)) {
+				input.push(new TextDecoder().decode(data));
+			}
+			super.send(data);
+		}
+	};
+	t.after(() => {
+		window.WebSocket = native;
+	});
+	const { page, session, t1, draw } = await openedPane("use", DESKTOP);
+	draw();
+	await present('[data-terminal][data-terminal-state="connected"]');
+	const field = await present("[data-terminal-input]");
+	field.focus();
+	await page.user.keyboard("p");
+	await waitFor(() => assert.equal(held.length, 1));
+	assert.deepEqual(input, ["p"]);
+
+	await page.user.keyboard("rintf ");
+	const clipboardData = new DataTransfer();
+	clipboardData.setData("text/plain", "'%s%s\\n' 'PI-' 'INPUT-DRAIN'");
+	field.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+	await page.user.keyboard("{Enter}");
+	const sizeBefore = sizes;
+	await page.setViewport({ ...DESKTOP, width: DESKTOP.width - 160 });
+	await waitFor(() => assert.ok(sizes > sizeBefore));
+	assert.deepEqual(input, ["p"]);
+
+	held.shift()?.();
+	await waitFor(() =>
+		assert.ok(document.querySelector("[data-terminal-screen]")?.textContent?.includes("PI-INPUT-DRAIN")),
+	);
+	assert.deepEqual(input, ["p", "rintf '%s%s\\n' 'PI-' 'INPUT-DRAIN'\r"]);
+	await waitFor(() => assert.equal(held.length, 1));
+
+	await page.user.keyboard("never");
+	await closeTerminal(session, t1);
+	await present('[data-terminal][data-terminal-state="ended"]');
+	held.shift()?.();
+	assert.equal(input.length, 2);
+});
 
 describe("the Terminals pane's renders", () => {
 	it("renders, at a screen update, only the part it changes, never the pane or the view", async (t) => {

@@ -1,7 +1,5 @@
 /**
- * What the extension code this process imported looked like on disk right before its import. A process
- * imports an extension once and keeps that code when its package or file changes afterwards, so this is
- * the baseline for the runtime record and for telling which loaded sources are stale.
+ * The on-disk baseline that travels with an imported extension, for runtime records and stale checks.
  */
 
 import { createHash } from "node:crypto";
@@ -10,7 +8,7 @@ import { readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { limitFunction } from "p-limit";
 import { isPathWithin, StatFileCache } from "../utils/paths.ts";
-import type { Extension } from "./extensions/types.ts";
+import type { Extension, ExtensionFactory } from "./extensions/types.ts";
 import { createGitHeadReader } from "./git-head.ts";
 import { hasPackageRoot, isSyntheticPath, type SourceInfo, type SourceScope } from "./source-info.ts";
 
@@ -41,135 +39,183 @@ export interface StaleSource extends CodeSource {
 	current: SourceIdentity;
 }
 
-/** Identity of each source right before its code was first imported, for as long as the extension cache keeps that code. */
-const loadedSources = new Map<string, SourceIdentity>();
-const packageEntryDirectories = new Map<string, Set<string>>();
 interface PackageLinks {
 	paths: Set<string>;
 	directories: Map<string, string>;
 	scannedDirectories: Set<string>;
 	unresolved?: Set<string>;
 }
-const packageLinks = new Map<string, PackageLinks>();
-const extensionSha256Cache = new StatFileCache<string>();
-const packageVersionCache = new StatFileCache<string | undefined>();
-let readGitHead = createGitHeadReader();
-const primedHeads = new Map<string, ReturnType<typeof readGitHead>>();
 
-/** The code source of an extension entry file with `sourceInfo`; without source info no package supplied it. */
-export function getCodeSource(sourceInfo: SourceInfo | undefined, entryPath: string): CodeSource {
-	if (!hasPackageRoot(sourceInfo)) {
-		return { kind: "extension", path: entryPath };
-	}
-	// Discovery visits all entry points before the first import takes the package-wide snapshot.
-	const path = sourceInfo.baseDir;
-	const dirs = packageEntryDirectories.get(path) ?? new Set<string>();
-	for (let dir = dirname(relative(path, entryPath)); dir !== dirname(dir); dir = dirname(dir)) {
-		dirs.add(dir);
-	}
-	packageEntryDirectories.set(path, dirs);
-	return { kind: "package", path };
+interface ImportedSource {
+	files: SourceFiles;
+	identity: SourceIdentity;
 }
 
-/**
- * Start reading Git HEADs for package `sources` in parallel before sequential imports so
- * `git rev-parse HEAD` queries overlap with each other and with extension evaluation.
- */
-export function primeLoadedSources(sources: Iterable<CodeSource>): void {
-	// Only reuse primed metadata until the first yield. An earlier extension's
-	// factory can change a later package's checkout before its import.
-	if (primedHeads.size === 0) {
-		queueMicrotask(() => primedHeads.clear());
-	}
-	for (const source of sources) {
-		if (source.kind !== "package" || loadedSources.has(source.path) || primedHeads.has(source.path)) {
-			continue;
+export interface ImportedExtension {
+	factory: ExtensionFactory;
+	source?: ImportedSource;
+}
+
+export type LoadedCodeSource = Omit<StaleSource, "current"> & { files: SourceFiles };
+
+// A loader and session can come from different public SDK entry points in the same process.
+const importedSourceKey = Symbol.for("@earendil-works/pi-coding-agent.importedSource");
+type ExtensionWithImportedSource = Extension & { [importedSourceKey]?: ImportedSource };
+
+/** Inherit the baseline on both first import and factory cache hits. */
+export function rememberExtensionSource(extension: Extension, source: ImportedSource): void {
+	(extension as ExtensionWithImportedSource)[importedSourceKey] = source;
+}
+
+/** One import generation's source snapshots, reused across discovery passes and cached factories. */
+export class LoadedSources {
+	private readonly sources = new Map<string, SourceFiles>();
+	private readonly imported = new Map<SourceFiles, ImportedSource>();
+
+	forEntry(sourceInfo: SourceInfo | undefined, entryPath: string): SourceFiles {
+		const source = hasPackageRoot(sourceInfo)
+			? this.files({ kind: "package", path: sourceInfo.baseDir })
+			: this.files({ kind: "extension", path: entryPath });
+		// Discovery visits entry points before the first import takes the package-wide snapshot.
+		if (source.kind === "package") {
+			for (let dir = dirname(relative(source.path, entryPath)); dir !== dirname(dir); dir = dirname(dir)) {
+				source.entryDirectories.add(dir);
+			}
 		}
-		primedHeads.set(source.path, readGitHead(source.path));
+		return source;
+	}
+
+	files(source: CodeSource): SourceFiles {
+		let files = this.sources.get(source.path);
+		if (!files) {
+			files = new SourceFiles(source);
+			this.sources.set(source.path, files);
+		}
+		return files;
+	}
+
+	/** Overlap package Git queries with one another and with extension evaluation. */
+	prime(sources: Iterable<SourceFiles>): void {
+		for (const source of sources) {
+			if (source.kind === "package" && !this.imported.has(source)) {
+				source.primeHead();
+			}
+		}
+	}
+
+	/** Read before importing; a failed import must not become the baseline for a repair. */
+	async import(
+		files: SourceFiles,
+		importFactory: () => Promise<ExtensionFactory | undefined>,
+	): Promise<ImportedExtension | undefined> {
+		const existing = this.imported.get(files);
+		const identity = existing?.identity ?? (await files.readIdentity());
+		const factory = await importFactory();
+		if (!factory) {
+			return undefined;
+		}
+		// Later entries in a package load next to the code already imported.
+		const source = this.imported.get(files) ?? { files, identity };
+		this.imported.set(files, source);
+		return { factory, source };
 	}
 }
 
-/**
- * Run `importCode`, which imports code of `source`, and remember what the source looked like on disk right
- * before. Reading first means that a change which lands in between is reported as stale instead of being
- * missed. An import that fails or yields no code remembers nothing, so the repaired source is not compared
- * with the broken one later. The first import per source wins: a package's later entry files load next to
- * the code already imported.
- */
-export async function importRemembered<T>(
-	source: CodeSource,
-	importCode: () => Promise<T | undefined>,
-): Promise<T | undefined> {
-	if (loadedSources.has(source.path)) {
-		return importCode();
-	}
-	const identity = await readSourceIdentity(source);
-	const code = await importCode();
-	if (code !== undefined && !loadedSources.has(source.path)) {
-		loadedSources.set(source.path, identity);
-	}
-	return code;
-}
+export class SourceFiles implements CodeSource {
+	readonly kind: CodeSource["kind"];
+	readonly path: string;
+	readonly entryDirectories = new Set<string>();
+	links?: PackageLinks;
+	private readonly hashes = new StatFileCache<string>();
+	private readonly version = new StatFileCache<string | undefined>();
+	private readonly readGitHead = createGitHeadReader();
+	private primedHead?: Promise<string | undefined>;
 
-/** Forget every remembered source. The extension cache was cleared, so the next load imports the code again. */
-export function forgetLoadedSources(): void {
-	loadedSources.clear();
-	primedHeads.clear();
-	packageEntryDirectories.clear();
-	packageLinks.clear();
-	extensionSha256Cache.clear();
-	packageVersionCache.clear();
-	readGitHead = createGitHeadReader();
-}
+	constructor({ kind, path }: CodeSource) {
+		this.kind = kind;
+		this.path = path;
+	}
 
-/** The identity of `source` as this process loaded it, or as it is on disk now when it imported no code of it. */
-export async function describeLoadedSource(source: CodeSource): Promise<SourceIdentity> {
-	const loaded = loadedSources.get(source.path);
-	if (source.kind === "extension") {
-		return loaded ?? readSourceIdentity(source);
+	primeHead(): void {
+		if (this.primedHead) {
+			return;
+		}
+		this.primedHead = this.readGitHead(this.path);
+		// A preceding extension's factory can change the checkout before its import.
+		queueMicrotask(() => {
+			this.primedHead = undefined;
+		});
 	}
-	// The runtime record describes package provenance, including packages that supplied only skills.
-	if (!loaded) {
-		return readPackageProvenance(source.path);
+
+	async readIdentity(): Promise<SourceIdentity> {
+		if (this.kind === "package") {
+			const [provenance, sha256] = await Promise.all([this.readPackageProvenance(), packageCodeHash(this)]);
+			return { ...provenance, sha256 };
+		}
+		if (isSyntheticPath(this.path)) {
+			return {};
+		}
+		const sha256 = await this.fileHash(this.path);
+		return sha256 !== undefined ? { sha256 } : {};
 	}
-	const { sha256: _code, ...provenance } = loaded;
-	return provenance;
+
+	fileHash(path: string): Promise<string | undefined> {
+		// A broken link or disappearing file must not mask changes to the rest of a package.
+		return this.hashes.readAsync(path, () => hashFile(path)).catch(() => undefined);
+	}
+
+	async readPackageProvenance(): Promise<SourceIdentity> {
+		// A package inside another checkout, such as an npm install, does not own its parent's commit.
+		const [version, commit] = await Promise.all([
+			this.readPackageVersion(),
+			this.primedHead ?? this.readGitHead(this.path),
+		]);
+		return { ...(version === undefined ? {} : { version }), ...(commit === undefined ? {} : { commit }) };
+	}
+
+	private async readPackageVersion(): Promise<string | undefined> {
+		const manifestPath = join(this.path, "package.json");
+		try {
+			return await this.version.readAsync(manifestPath, async () => {
+				const manifest: unknown = JSON.parse(await readFile(manifestPath, "utf8"));
+				if (
+					typeof manifest === "object" &&
+					manifest !== null &&
+					"version" in manifest &&
+					typeof manifest.version === "string"
+				) {
+					return manifest.version;
+				}
+			});
+		} catch {
+			// No manifest, or one that does not parse: the package has no version.
+			return undefined;
+		}
+	}
 }
 
 /** The disk inputs shared by the stale check and its filesystem watches, once per loaded source. */
-export function getLoadedCodeSources(extensions: Extension[]): Omit<StaleSource, "current">[] {
-	const sources = new Map<string, Omit<StaleSource, "current">>();
-	for (const { resolvedPath, sourceInfo } of extensions) {
-		const source = getCodeSource(sourceInfo, resolvedPath);
-		const loaded = loadedSources.get(source.path);
-		// Extensions built from a factory were never imported from disk.
-		if (!loaded || isSyntheticPath(source.path) || sources.has(source.path)) {
+export function getLoadedCodeSources(extensions: readonly Extension[]): LoadedCodeSource[] {
+	const sources = new Map<SourceFiles, LoadedCodeSource>();
+	for (const extension of extensions) {
+		const imported = (extension as ExtensionWithImportedSource)[importedSourceKey];
+		if (!imported || sources.has(imported.files)) {
 			continue;
 		}
-		sources.set(source.path, { ...source, source: sourceInfo.source, scope: sourceInfo.scope, loaded });
+		const { files, identity } = imported;
+		const { source, scope } = extension.sourceInfo;
+		sources.set(files, { kind: files.kind, path: files.path, source, scope, loaded: identity, files });
 	}
 	return [...sources.values()];
 }
 
-/** The sources of `extensions` whose code on disk differs from what this process imported, each listed once. */
-export async function findStaleSources(extensions: Extension[]): Promise<StaleSource[]> {
-	const compared = getLoadedCodeSources(extensions).map(async (source) => {
-		const current = await readSourceIdentity(source);
-		return source.loaded.sha256 === current.sha256 ? [] : [{ ...source, current }];
+/** The sources of `extensions` whose code on disk differs from what they imported. */
+export async function findStaleSources(extensions: readonly Extension[]): Promise<StaleSource[]> {
+	const compared = getLoadedCodeSources(extensions).map(async ({ files, ...source }) => {
+		const current = await files.readIdentity();
+		return source.loaded.sha256 === current.sha256 ? [] : [{ ...source, loaded: { ...source.loaded }, current }];
 	});
 	return (await Promise.all(compared)).flat();
-}
-
-async function readSourceIdentity({ kind, path }: CodeSource): Promise<SourceIdentity> {
-	if (kind === "package") {
-		const [provenance, sha256] = await Promise.all([readPackageProvenance(path), packageCodeHash(path)]);
-		return { ...provenance, sha256 };
-	}
-	if (isSyntheticPath(path)) {
-		return {};
-	}
-	const sha256 = await fileHash(path);
-	return sha256 !== undefined ? { sha256 } : {};
 }
 
 // A cold check spans every loaded package. Bound simultaneous open files, not cache hits.
@@ -182,11 +228,6 @@ const hashFile = limitFunction(
 		concurrency: 32,
 	},
 );
-
-function fileHash(path: string): Promise<string | undefined> {
-	// A virtual entry, broken link or disappearing file must not mask changes to the rest of a package.
-	return extensionSha256Cache.readAsync(path, () => hashFile(path)).catch(() => undefined);
-}
 
 const nonCodeDirectories = new Set([".git", "node_modules", "skills", "test", "tests", "__tests__"]);
 const developmentConfig = /^(?:renovate|\.oxlintrc|\.oxfmtrc|tsconfig.*|biome)\.json$/;
@@ -201,35 +242,27 @@ function isPackageCodeFile(logicalPath: string, name = basename(logicalPath)): b
 }
 
 /** A rename away can remove a whole previously scanned subtree, even when it no longer exists to stat. */
-export function isPackageCodeInput(root: string, logicalPath: string): boolean {
-	return isPackageCodeFile(logicalPath) || packageLinks.get(root)?.scannedDirectories.has(logicalPath) === true;
+export function isPackageCodeInput(files: SourceFiles | undefined, logicalPath: string): boolean {
+	return isPackageCodeFile(logicalPath) || files?.links?.scannedDirectories.has(logicalPath) === true;
 }
 
 /** Skip the same subtrees when walking a package and when installing recursive watches. */
-export function ignorePackageDirectory(root: string, logicalPath: string, name = basename(logicalPath)): boolean {
-	return nonCodeDirectories.has(name) && packageEntryDirectories.get(root)?.has(logicalPath) !== true;
-}
-
-/** Links followed by the last hash, including directories reachable only through a package alias. */
-export function getPackageLinks(sources: CodeSource[]): Map<string, PackageLinks> {
-	const result = new Map<string, PackageLinks>();
-	for (const source of sources) {
-		const links = packageLinks.get(source.path);
-		if (links) {
-			result.set(source.path, links);
-		}
-	}
-	return result;
+export function ignorePackageDirectory(
+	files: SourceFiles | undefined,
+	logicalPath: string,
+	name = basename(logicalPath),
+): boolean {
+	return nonCodeDirectories.has(name) && files?.entryDirectories.has(logicalPath) !== true;
 }
 
 // Helpers may live outside extensions/ or load lazily. Compare package-relative names and contents,
 // not timestamps or generation paths: a skill-only update also swaps the entire Git checkout.
-async function packageCodeHash(root: string): Promise<string | undefined> {
+async function packageCodeHash(files: SourceFiles): Promise<string | undefined> {
 	let realRoot: string;
 	try {
-		realRoot = realpathSync.native(root);
+		realRoot = realpathSync.native(files.path);
 	} catch {
-		packageLinks.delete(root);
+		files.links = undefined;
 		return undefined; // The package was removed.
 	}
 	const links: PackageLinks = { paths: new Set(), directories: new Map(), scannedDirectories: new Set() };
@@ -260,7 +293,7 @@ async function packageCodeHash(root: string): Promise<string | undefined> {
 				links.paths.add(target);
 			}
 		}
-		const digest = await fileHash(path);
+		const digest = await files.fileHash(path);
 		if (digest !== undefined) {
 			parts.push(`${logicalPath}\0${digest}\0`);
 		}
@@ -278,7 +311,7 @@ async function packageCodeHash(root: string): Promise<string | undefined> {
 			entries.map(async (entry) => {
 				const { name } = entry;
 				const logicalPath = join(logicalDir, name);
-				if (ignorePackageDirectory(root, logicalPath, name)) {
+				if (ignorePackageDirectory(files, logicalPath, name)) {
 					return;
 				}
 				const path = join(realDir, name);
@@ -305,32 +338,6 @@ async function packageCodeHash(root: string): Promise<string | undefined> {
 		);
 	}
 	await visit("", realRoot, new Set());
-	packageLinks.set(root, links);
+	files.links = links;
 	return createHash("sha256").update(parts.sort().join("")).digest("hex");
-}
-
-async function readPackageProvenance(path: string): Promise<SourceIdentity> {
-	// A package inside another checkout, such as an npm install, does not own its parent's commit.
-	const [version, commit] = await Promise.all([readPackageVersion(path), primedHeads.get(path) ?? readGitHead(path)]);
-	return { ...(version === undefined ? {} : { version }), ...(commit === undefined ? {} : { commit }) };
-}
-
-async function readPackageVersion(packageDir: string): Promise<string | undefined> {
-	const manifestPath = join(packageDir, "package.json");
-	try {
-		return await packageVersionCache.readAsync(manifestPath, async () => {
-			const manifest: unknown = JSON.parse(await readFile(manifestPath, "utf8"));
-			if (
-				typeof manifest === "object" &&
-				manifest !== null &&
-				"version" in manifest &&
-				typeof manifest.version === "string"
-			) {
-				return manifest.version;
-			}
-		});
-	} catch {
-		// No manifest, or one that does not parse: the package has no version.
-		return undefined;
-	}
 }

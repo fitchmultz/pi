@@ -87,7 +87,7 @@ pub fn start(
     attachment::follow(
         id,
         stream,
-        json!({ "protocol": PROTOCOL, "scope": scope, "op": "attach", "from": 0 }),
+        json!({ "protocol": PROTOCOL, "scope": scope, "op": "attach", "from": 0, "inputAck": json["inputAck"] == true }),
         Some(terminal),
         output,
         control,
@@ -268,7 +268,7 @@ pub fn attach(
     attachment::follow(
         id,
         stream,
-        json!({ "protocol": PROTOCOL, "scope": scope, "op": "attach", "from": from }),
+        json!({ "protocol": PROTOCOL, "scope": scope, "op": "attach", "from": from, "inputAck": json["inputAck"] == true }),
         None,
         output,
         control,

@@ -28,10 +28,10 @@ export type MachineProcessOptions = {
  * in its process group is killed with it, so a wrapper such as `npx` that exits leaves nothing running.
  */
 export type MachineProcess = {
-	/** Writes to its stdin, in order; dropped once stdin is closed or the program ended. */
-	write(data: Uint8Array | string): void;
+	/** Writes to stdin in order. Await the write before producing more data. */
+	write(data: Uint8Array | string): void | Promise<void>;
 	/** Closes its stdin after what was written before. */
-	closeStdin(): void;
+	closeStdin(): void | Promise<void>;
 	/** Kills it and its process group. */
 	close(): void;
 	/** Its exit code; rejects when it was lost (its machine's connection closed) and after `close()`. */

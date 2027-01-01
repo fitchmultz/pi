@@ -61,6 +61,8 @@ Print/JSON invocations can exit before completion. Use `bash` when the same invo
 
 A host that keeps each run open until `getBackgroundWork()` is empty creates the extension with `createBackgroundCommandExtension({ hostWaits: true })`. The tool then has neither that guideline nor that `start` guidance, since the run does not end before the job's completion. The option changes no behavior: the host does the waiting.
 
+An SDK host that exclusively owns a session and starts its jobs only through this extension can also pass `sessionOwnership: "exclusive"`. The monitor still discovers existing jobs on bind and tracks unfinished or unacknowledged work, but it does not keep an idle filesystem watch for jobs started by another owner. Leave ownership unset when another process can start jobs in the same session.
+
 ## Storage and execution policy
 
 Each job stores its record, atomic state and unchanged raw log beside the session journal (or in the OS temp directory for an in-memory session):

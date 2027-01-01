@@ -178,7 +178,7 @@ After `abort()`, and in a session without a model, a job's notice is recorded wi
 
 ### Stale extension code
 
-A process imports each extension once and keeps that code across new, resumed and forked sessions. `getStaleSources()` lists the loaded packages and extensions whose code on disk has changed since:
+`getStaleSources()` lists the packages and extensions whose code on disk differs from the code this session is running. Opening or reloading another session in the same process does not change that comparison. New, resumed and forked sessions in the same directory can reuse already imported code:
 
 ```typescript
 const stale = await session.getStaleSources();

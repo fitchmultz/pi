@@ -18,6 +18,7 @@ import { type ChildProcess, type ChildProcessByStdio, spawn } from "node:child_p
 import type { Socket } from "node:net";
 import { constants } from "node:os";
 import type { Readable, Writable } from "node:stream";
+import { finished } from "node:stream/promises";
 import type { MachineProcess, MachineProcessOptions } from "./contract.worker.ts";
 
 /** How long the output is read after the program exited, from its last bytes. */
@@ -59,7 +60,7 @@ export class NodeProcesses {
 		});
 		// Told at once, before the program runs any code of its own: a worker dying from here on takes it along.
 		if (child.pid !== undefined) this.#watchdog.watch(child.pid);
-		// Writes after the program ended fail on the pipe: dropped, as the type says.
+		// Writes after the program ended fail on the pipe: completion callbacks report the error.
 		child.stdin.on("error", () => {});
 		await new Promise<void>((resolve, reject) => {
 			child.once("spawn", resolve);
@@ -84,7 +85,7 @@ export class NodeProcesses {
 
 	/** Program `child` as a `MachineProcess`: its output, its group's kill until its exit, its end told once. */
 	#track(child: ChildProcessByStdio<Writable, Readable, Readable>, options: MachineProcessOptions): MachineProcess {
-		const { stdout, stderr } = child;
+		const { stdin, stdout, stderr } = child;
 		/** Its process group while it may still be signalled: none once it exited or was killed. */
 		let group = child.pid;
 		let ending: Ending | undefined;
@@ -109,7 +110,7 @@ export class NodeProcesses {
 			ending ??= why;
 			killLast();
 			this.#running.delete(child);
-			child.stdin.destroy();
+			stdin.destroy();
 			letGo();
 		};
 		stdout.on("data", (bytes: Buffer) => {
@@ -139,11 +140,31 @@ export class NodeProcesses {
 		});
 		// An end nobody waits for (a program killed with its programs' close) is no unhandled rejection, as pi-env's.
 		ended.catch(() => {});
+		let stdinClosed: Promise<void> | undefined;
 		return {
-			write: (data: Uint8Array | string) => {
-				if (child.stdin.writable) child.stdin.write(data);
+			write: (data) => {
+				const writing = new Promise<void>((resolve, reject) => {
+					if (stdinClosed !== undefined) {
+						reject(new Error("The input is closed"));
+						return;
+					}
+					stdin.write(typeof data === "string" ? data : Buffer.from(data), (error) =>
+						error ? reject(error) : resolve(),
+					);
+				});
+				// As with RemoteProcess, older callers may ignore the promise.
+				void writing.catch(() => {});
+				return writing;
 			},
-			closeStdin: () => child.stdin.end(),
+			closeStdin: () => {
+				if (stdinClosed === undefined) {
+					// `end` itself doesn't call back if the pipe was destroyed before this request.
+					stdinClosed = finished(stdin, { readable: false, cleanup: true });
+					void stdinClosed.catch(() => {});
+					stdin.end();
+				}
+				return stdinClosed;
+			},
 			close: () => end("closed"),
 			exited: ended,
 		};

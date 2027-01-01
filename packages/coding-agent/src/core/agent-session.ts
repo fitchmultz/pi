@@ -129,6 +129,7 @@ import {
 	type BoundaryContextPreview,
 	type ContextUsage,
 	type ExecuteToolOptions,
+	type Extension,
 	type ExtensionCommandContextActions,
 	type ExtensionCompactionResult,
 	type ExtensionErrorListener,
@@ -165,7 +166,7 @@ import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extens
 import { type GoogleApiRoute, usesGoogleApiSelection } from "./google-api.ts";
 import { preconnectSessionHttp } from "./http-dispatcher.ts";
 import { resolveJournalBlobStore } from "./journal-images.ts";
-import { findStaleSources, type StaleSource } from "./loaded-sources.ts";
+import { findStaleSources, getLoadedCodeSources, type StaleSource } from "./loaded-sources.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import { type BashExecutionMessage, type CustomMessage, convertToLlm, visibleAssistantText } from "./messages.ts";
 import { ModelRegistry } from "./model-registry.ts";
@@ -745,6 +746,7 @@ export class AgentSession {
 
 	// Extension system
 	private _extensionRunner!: ExtensionRunner;
+	private _loadedExtensions: readonly Extension[] = [];
 	private _reloadingRunner?: ExtensionRunner;
 	private _turnIndex = 0;
 	private readonly _entryIdsByMessage = new WeakMap<object, string>();
@@ -3004,6 +3006,7 @@ export class AgentSession {
 		if (this._retryAttempt > 0) lifecycle?.emit({ kind: "recovery", reason: "retry", outcome: "cancelled" });
 		this._observeRunSettled(true);
 		this._extensionRunner.invalidate();
+		this._loadedExtensions = [];
 		this._disconnectFromAgent();
 		this._eventListeners = [];
 		this._promptProgressListeners = [];
@@ -5114,12 +5117,17 @@ export class AgentSession {
 	}
 
 	/**
-	 * The loaded packages and extensions whose code on disk is no longer the code this process imported.
+	 * The loaded packages and extensions whose code on disk differs from the code this session runs.
 	 * The process keeps the imported code across `/new`, `/resume` and `/fork`; `reload()` imports again.
 	 * Asking reads the disk and changes nothing.
 	 */
 	getStaleSources(): Promise<StaleSource[]> {
-		return findStaleSources(this._resourceLoader.getExtensions().extensions);
+		return findStaleSources(this._loadedExtensions);
+	}
+
+	/** @internal The same active sources drive the managed restart watches. */
+	getLoadedCodeSources() {
+		return getLoadedCodeSources(this._loadedExtensions);
 	}
 
 	// =========================================================================
@@ -6177,6 +6185,7 @@ export class AgentSession {
 				},
 			},
 			this._resourceLoader,
+			this._loadedExtensions,
 		);
 		if (this.workingSessionGate.lifecycle.exiting) return;
 		// A restored working session's journal must still equal its saved state if this start is rolled
@@ -6728,6 +6737,7 @@ export class AgentSession {
 			this._modelRegistry,
 			this._agentDir,
 		);
+		this._loadedExtensions = extensionsResult.extensions;
 		if (this._extensionRunnerRef) {
 			this._extensionRunnerRef.current = this._extensionRunner;
 		}

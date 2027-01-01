@@ -382,14 +382,12 @@ export function readBackgroundCommand(root: string, id: string): BackgroundComma
 	return checkWorkerLiveness(job, record.launcherPid, statePath);
 }
 
-export function listBackgroundCommands(root: string, excludeIds?: ReadonlySet<string>): BackgroundCommandJob[] {
+export function listBackgroundCommands(root: string, excludeId?: (id: string) => boolean): BackgroundCommandJob[] {
 	if (!existsSync(root)) {
 		return [];
 	}
 	return readdirSync(root, { withFileTypes: true })
-		.filter(
-			(entry) => entry.isDirectory() && /^[a-f0-9-]{36}$/.test(entry.name) && excludeIds?.has(entry.name) !== true,
-		)
+		.filter((entry) => entry.isDirectory() && /^[a-f0-9-]{36}$/.test(entry.name) && excludeId?.(entry.name) !== true)
 		.map((entry): BackgroundCommandJob => {
 			try {
 				return readBackgroundCommand(root, entry.name);

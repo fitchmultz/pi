@@ -13,7 +13,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -111,6 +111,10 @@ fn spool(path: &Path) -> io::Result<File> {
 }
 
 impl StagedWrite {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     /// A staged write of `size` bytes with `first` at its start; the target is not opened yet.
     pub fn new(path: &str, parents: bool, size: u64, first: &[u8]) -> Outcome<StagedWrite> {
         Self::with_budget(path, parents, size, first, &AVAILABLE)
@@ -177,24 +181,26 @@ impl StagedWrite {
     }
 
     /// Publish a complete transfer, regardless of where the chunks were buffered.
-    pub fn commit(&self) -> Outcome<()> {
+    pub fn commit(&self, stop: &AtomicBool) -> Outcome<()> {
         let mut content = self.content.lock().unwrap();
         if content.received != self.size {
             return Err(Failure::new("EINVAL", "staged write is incomplete").path(&self.path));
         }
         match &mut content.storage {
-            Storage::Memory { bytes, .. } => publish(bytes.as_slice(), &self.path, self.parents),
+            Storage::Memory { bytes, .. } => {
+                publish(bytes.as_slice(), &self.path, self.parents, stop)
+            }
             Storage::Spool(file) => {
                 file.rewind()
                     .map_err(|e| Failure::io(&e, "seek", &self.path))?;
-                publish(file, &self.path, self.parents)
+                publish(file, &self.path, self.parents, stop)
             }
         }
     }
 }
 
 // Copy across filesystems before the atomic replace. Never unlink a name we didn't create.
-fn publish(mut source: impl Read, path: &str, parents: bool) -> Outcome<()> {
+fn publish(mut source: impl Read, path: &str, parents: bool, stop: &AtomicBool) -> Outcome<()> {
     let target = Path::new(path);
     if let Some(parent) = target
         .parent()
@@ -203,7 +209,7 @@ fn publish(mut source: impl Read, path: &str, parents: bool) -> Outcome<()> {
         fs::mkdir_recursive(parent)
             .map_err(|e| Failure::io(&e, "mkdir", &parent.to_string_lossy()))?;
     }
-    replace(&mut source, target).map_err(|e| Failure::io(&e, "write", path))
+    replace(&mut source, target, stop).map_err(|e| Failure::io(&e, "write", path))
 }
 
 fn resolve_dangling(mut destination: PathBuf) -> io::Result<PathBuf> {
@@ -226,20 +232,24 @@ fn resolve_dangling(mut destination: PathBuf) -> io::Result<PathBuf> {
     }
 }
 
-fn replace(source: &mut impl Read, target: &Path) -> io::Result<()> {
+fn replace(source: &mut impl Read, target: &Path, stop: &AtomicBool) -> io::Result<()> {
     let (destination, permissions) = match std::fs::metadata(target) {
         Ok(metadata) => {
             let destination = std::fs::canonicalize(target)?;
-            let permissions = if metadata.is_file() {
-                // Preserve writeFile's permission check without truncating the original.
-                let file = OpenOptions::new().write(true).open(&destination)?;
-                Some(file.metadata()?.permissions())
-            } else if metadata.is_dir() {
+            let permissions = if metadata.is_dir() {
                 None // rename will reject the directory.
             } else {
-                // Never replace a device or pipe with a regular file.
-                let mut file = OpenOptions::new().write(true).open(&destination)?;
-                return io::copy(source, &mut file).map(drop);
+                // Preserve writeFile's permission check without truncating the original.
+                #[cfg(unix)]
+                let file = crate::sys::open_existing_for_write(&destination, stop)?;
+                #[cfg(not(unix))]
+                let file = OpenOptions::new().write(true).open(&destination)?;
+                let actual = file.metadata()?;
+                if fs::is_stream(&actual) {
+                    // Never replace a device or pipe with a regular file.
+                    return io::copy(source, &mut fs::StreamWriter(&file, stop)).map(drop);
+                }
+                Some(actual.permissions())
             };
             (destination, permissions)
         }
@@ -291,6 +301,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
 
+    static NEVER_STOP: AtomicBool = AtomicBool::new(false);
+
     /// A folder of its own, removed when dropped, and the path of a file in it.
     struct Dir(std::path::PathBuf);
 
@@ -320,7 +332,7 @@ mod tests {
         staged.put(6, b"ghi").unwrap();
         staged.put(3, b"def").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"before");
-        staged.commit().unwrap();
+        staged.commit(&NEVER_STOP).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"abcdefghi");
     }
 
@@ -377,10 +389,10 @@ mod tests {
         for offset in [0, 2, 4, 6, 8, u64::MAX] {
             assert_eq!(staged.put(offset, b"xyz").unwrap_err().code, "EINVAL");
         }
-        assert_eq!(staged.commit().unwrap_err().code, "EINVAL");
+        assert_eq!(staged.commit(&NEVER_STOP).unwrap_err().code, "EINVAL");
         assert_eq!(std::fs::read(&path).unwrap(), b"before");
         staged.put(3, b"def").unwrap();
-        staged.commit().unwrap();
+        staged.commit(&NEVER_STOP).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"abcdefghi");
     }
 
@@ -394,7 +406,7 @@ mod tests {
         for staged in [buffered, spooled] {
             std::fs::write(&path, b"old").unwrap();
             std::fs::hard_link(&path, &link).unwrap();
-            staged.commit().unwrap();
+            staged.commit(&NEVER_STOP).unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), b"new");
             assert_eq!(std::fs::read(&link).unwrap(), b"old");
             std::fs::remove_file(&link).unwrap();
@@ -412,7 +424,7 @@ mod tests {
         assert_eq!(mode(), 0o4755);
         StagedWrite::with_budget(&path, true, 3, b"new", &EMPTY)
             .unwrap()
-            .commit()
+            .commit(&NEVER_STOP)
             .unwrap();
         assert_eq!(mode(), 0o755);
     }
@@ -428,7 +440,7 @@ mod tests {
             staged.put(offset, b"b").unwrap();
         }
         assert_eq!(staged.content.lock().unwrap().filled.len(), 1);
-        staged.commit().unwrap();
+        staged.commit(&NEVER_STOP).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"abbbb");
         let mut previous = Vec::new();
         old.read_to_end(&mut previous).unwrap();
@@ -446,7 +458,7 @@ mod tests {
         for data in [b"new", b"old"] {
             StagedWrite::with_budget(&path, true, 3, data, &EMPTY)
                 .unwrap()
-                .commit()
+                .commit(&NEVER_STOP)
                 .unwrap();
             assert!(Path::new(&path).is_symlink());
             assert_eq!(std::fs::read(&destination).unwrap(), data);
@@ -464,7 +476,7 @@ mod tests {
         let error = resolve_dangling(a.clone()).unwrap_err();
         assert_eq!(error.to_string(), "too many symbolic links");
         assert_eq!(
-            replace(&mut b"new".as_slice(), &a)
+            replace(&mut b"new".as_slice(), &a, &NEVER_STOP)
                 .unwrap_err()
                 .raw_os_error(),
             Some(libc::ELOOP)
@@ -495,7 +507,7 @@ mod tests {
             panic!("expected spool")
         };
         file.rewind().unwrap();
-        assert!(replace(file, Path::new(&path)).is_err());
+        assert!(replace(file, Path::new(&path), &NEVER_STOP).is_err());
         // The copy succeeded before rename rejected the directory.
         assert_eq!(file.stream_position().unwrap(), 1);
         assert!(Path::new(&path).is_dir());
@@ -556,7 +568,7 @@ mod tests {
         assert_eq!(staged.put(3, b"def").unwrap_err().code, "EINVAL");
         assert_eq!(staged.put(5, b"xyz").unwrap_err().code, "EINVAL");
         assert_eq!(staged.put(0, b"ab").unwrap_err().code, "EINVAL");
-        assert_eq!(staged.commit().unwrap_err().code, "EINVAL");
+        assert_eq!(staged.commit(&NEVER_STOP).unwrap_err().code, "EINVAL");
         assert!(!std::path::Path::new(&path).exists());
     }
 
@@ -565,7 +577,7 @@ mod tests {
         let (_dir, path) = target();
         std::fs::write(&path, "before").unwrap();
         let staged = StagedWrite::new(&path, true, 6, b"abc").unwrap();
-        assert_eq!(staged.commit().unwrap_err().code, "EINVAL");
+        assert_eq!(staged.commit(&NEVER_STOP).unwrap_err().code, "EINVAL");
         assert_eq!(std::fs::read(&path).unwrap(), b"before");
     }
 }

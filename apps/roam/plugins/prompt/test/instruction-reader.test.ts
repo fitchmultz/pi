@@ -1,13 +1,20 @@
-// The shared reader over real files with explicitly delivered watch reports and gated I/O.
+// The shared reader over real files, with gated I/O for ordering and native watches for alias/permission changes.
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { FileError } from "@earendil-works/pi-durable/env";
 import { awaitWithContext, BACKGROUND_CONTEXT as context, withCancel } from "@earendil-works/pi-roam/v1";
-import { type ExecutionEnv, NodeExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
+import {
+	Connection,
+	type ExecutionEnv,
+	NodeExecutionEnv,
+	piEnvDaemons,
+	RemoteExecutionEnv,
+} from "@earendil-works/pi-roam/v1/worker";
+import { eventually } from "../../../test/until.ts";
 import { InstructionReader } from "../instruction-reader.ts";
 import type { InstructionSnapshot } from "../instruction-sources.ts";
 
@@ -52,6 +59,7 @@ function fixture(cwd: string, afterRead?: (path: string) => Promise<void>, befor
 		context,
 	);
 	return {
+		env,
 		reader,
 		reads,
 		snapshots,
@@ -157,6 +165,138 @@ await describe("shared instruction reader", async () => {
 			await f.reader.close();
 		}
 	});
+
+	await it("does not probe siblings when the same report already requires reading the selected file", async (t) => {
+		const override = join(folder, "AGENTS.override.md");
+		const shadow = join(folder, "AGENTS.md");
+		await writeFile(override, "rules");
+		await writeFile(shadow, "shadowed");
+		const f = fixture(folder);
+		try {
+			await f.reader.current();
+			const canonical = t.mock.method(f.env, "canonicalPath");
+			f.reads.length = 0;
+			await writeFile(override, "new rules");
+			f.hint(shadow, override, shadow);
+			assert.equal(text(await f.reader.current(), override), "new rules");
+			assert.deepEqual(f.reads, [override]);
+			assert.deepEqual(
+				canonical.mock.calls.map(({ arguments: [path] }) => path),
+				[folder],
+			);
+		} finally {
+			await f.reader.close();
+		}
+	});
+
+	for (const fails of [false, true]) {
+		await it(`covers reports received before a read ${fails ? "that must retry" : "of a shadowed alias"}`, async (t) => {
+			const override = join(folder, "AGENTS.override.md");
+			const shadow = join(folder, "AGENTS.md");
+			await writeFile(override, "rules");
+			await link(override, shadow);
+			let fail = false;
+			const f = fixture(folder, async (path) => {
+				if (fail && path === override) {
+					fail = false;
+					throw new FileError("unknown", "read lost");
+				}
+			});
+			const hit = Promise.withResolvers<undefined>();
+			const release = Promise.withResolvers<undefined>();
+			try {
+				await f.reader.current();
+				const canonical = f.env.canonicalPath.bind(f.env);
+				t.mock.method(f.env, "canonicalPath", async (...args: Parameters<ExecutionEnv["canonicalPath"]>) => {
+					if (args[0] === shadow) {
+						hit.resolve(undefined);
+						await release.promise;
+					}
+					return canonical(...args);
+				});
+				f.reads.length = 0;
+				f.hint(shadow);
+				await hit.promise;
+				await writeFile(shadow, "rules through alias");
+				f.hint(shadow);
+				fail = fails;
+				const holders = [f.reader.current(), f.reader.current()];
+				release.resolve(undefined);
+				for (const snapshot of await Promise.all(holders)) {
+					assert.equal(text(snapshot, override), "rules through alias");
+				}
+				if (fails) {
+					assert.equal(f.reads.filter((path) => path === override).length, 2);
+				} else {
+					assert.deepEqual(f.reads, [override]);
+				}
+			} finally {
+				release.resolve(undefined);
+				await f.reader.close();
+			}
+		});
+	}
+
+	for (const backend of ["Node", "pi-env"]) {
+		await it(`${backend} watches edits through aliases and changes to the readable winner`, async () => {
+			const override = join(folder, "AGENTS.override.md");
+			const shadow = join(folder, "AGENTS.md");
+			const fallback = join(folder, "CLAUDE.md");
+			await writeFile(override, "rules");
+			await link(override, shadow);
+			await writeFile(fallback, "fallback rules");
+
+			const daemon = backend === "pi-env" ? piEnvDaemons().local : undefined;
+			if (backend === "pi-env") {
+				assert.ok(daemon !== undefined && daemon !== "", "the Roam test runner places a local pi-env daemon");
+			}
+			const connection = daemon === undefined ? undefined : new Connection({ command: [daemon] });
+			try {
+				const env =
+					connection === undefined
+						? new NodeExecutionEnv({ cwd: folder })
+						: new RemoteExecutionEnv({
+								connection,
+								...RemoteExecutionEnv.target(await connection.info()),
+								cwd: folder,
+								id: "pi-env:instruction-reader",
+							});
+				const reader = new InstructionReader(env, folder, () => {}, context);
+				async function expectRules(path: string, rules: string): Promise<void> {
+					await eventually(
+						async () => text(await reader.current(), path),
+						(current) => current === rules,
+					);
+				}
+				try {
+					assert.equal(text(await reader.current(), override), "rules");
+					await writeFile(shadow, "changed through a hard link");
+					await expectRules(override, "changed through a hard link");
+					if (process.getuid?.() !== 0 && process.platform !== "win32") {
+						await chmod(shadow, 0);
+						await expectRules(fallback, "fallback rules");
+						await chmod(shadow, 0o600);
+						await expectRules(override, "changed through a hard link");
+					}
+					if (process.platform !== "win32") {
+						const target = join(folder, "target.txt");
+						await writeFile(target, "rules behind a symlink");
+						await rm(override);
+						await symlink(target, override);
+						await expectRules(override, "rules behind a symlink");
+						await writeFile(target, "changed behind a symlink");
+						await expectRules(override, "changed behind a symlink");
+					}
+					await rm(override);
+					await expectRules(shadow, "changed through a hard link");
+				} finally {
+					await reader.close();
+				}
+			} finally {
+				await connection?.close();
+			}
+		});
+	}
 
 	await it("refreshes the whole failed pass before publishing when a sibling read and invalidation overlap", async () => {
 		const cwd = join(folder, "work");

@@ -25,6 +25,7 @@ import {
 	CLOSE_ENDED,
 	CLOSE_FORBIDDEN,
 	CLOSE_GONE,
+	INPUT_CHUNK,
 	PING_MS,
 	type ServerMessage,
 	type ViewerMessage,
@@ -72,6 +73,10 @@ export class AttachSocket {
 	/** Delivered bytes of the current socket not acknowledged yet, and the timer that will. */
 	#unacked = 0;
 	#ackTimer: ReturnType<typeof setTimeout> | undefined;
+	#inputAck = false;
+	#writing = false;
+	#input: Uint8Array[] = [];
+	#inputOffset = 0;
 	/** The server ended the terminal's sockets for good (`FINAL_CLOSES`, or `ended`): none is opened again. */
 	#final = false;
 
@@ -110,8 +115,50 @@ export class AttachSocket {
 
 	/** Sends the person's input bytes to the program. */
 	send(bytes: Uint8Array): void {
+		if (!this.open || bytes.length === 0) return;
+		if (!this.#inputAck) {
+			this.#socket!.send(bytes as Uint8Array<ArrayBuffer>);
+			return;
+		}
+		this.#input.push(bytes);
+		this.#sendInput();
+	}
+
+	#sendInput(): void {
+		if (this.#writing || !this.open) return;
+		const first = this.#input[0];
+		if (first === undefined) return;
+		let remaining = first.length - this.#inputOffset;
+		let frame: Uint8Array;
+		if (this.#input.length === 1 || remaining >= INPUT_CHUNK) {
+			frame = this.#takeInput(first, Math.min(remaining, INPUT_CHUNK));
+		} else {
+			// A keystroke burst arriving during one round trip travels together in the next frame.
+			for (let index = 1; index < this.#input.length && remaining < INPUT_CHUNK; index++) {
+				remaining = Math.min(remaining + this.#input[index]!.length, INPUT_CHUNK);
+			}
+			frame = new Uint8Array(remaining);
+			for (let offset = 0; offset < frame.length; ) {
+				const bytes = this.#input[0]!;
+				const part = this.#takeInput(bytes, Math.min(bytes.length - this.#inputOffset, frame.length - offset));
+				frame.set(part, offset);
+				offset += part.length;
+			}
+		}
 		// The page's bytes are never in shared memory: libghostty's results are copies, the rest encoded text.
-		if (this.open) this.#socket!.send(bytes as Uint8Array<ArrayBuffer>);
+		this.#socket!.send(frame as Uint8Array<ArrayBuffer>);
+		this.#writing = true;
+	}
+
+	#takeInput(bytes: Uint8Array, length: number): Uint8Array {
+		const end = this.#inputOffset + length;
+		const part = bytes.subarray(this.#inputOffset, end);
+		this.#inputOffset = end;
+		if (end === bytes.length) {
+			this.#input.shift();
+			this.#inputOffset = 0;
+		}
+		return part;
 	}
 
 	/** `bytes` the socket delivered are drawn or dropped: acknowledged at `ACK_BATCH`, else after `ACK_DELAY_MS`. */
@@ -144,7 +191,13 @@ export class AttachSocket {
 			abort.abort();
 			clearTimeout(silence);
 			if (socket !== undefined && socket.readyState <= WebSocket.OPEN) socket.close();
-			if (this.#socket === socket) this.#socket = undefined;
+			if (this.#socket === socket) {
+				this.#socket = undefined;
+				this.#inputAck = false;
+				this.#writing = false;
+				this.#input = [];
+				this.#inputOffset = 0;
+			}
 			for (const listener of listeners) listener();
 		};
 		const heard = () => {
@@ -195,6 +248,15 @@ export class AttachSocket {
 				// The server's text frames are its JSON messages (`socket-protocol.ts`).
 				const parsed = JSON.parse(String(message.data)) as ServerMessage;
 				if (parsed.type === "ended") this.#final = true;
+				if (parsed.type === "snapshot" && parsed.inputAck && !this.#inputAck) {
+					this.#inputAck = true;
+					socket?.send(JSON.stringify({ type: "inputAck" } satisfies ViewerMessage));
+				}
+				if (parsed.type === "inputAck") {
+					this.#writing = false;
+					this.#sendInput();
+					return;
+				}
 				if (parsed.type !== "ping") this.#events.onMessage(parsed);
 			};
 			socket.onclose = (event) => {

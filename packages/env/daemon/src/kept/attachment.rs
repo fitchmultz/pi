@@ -6,23 +6,35 @@ use super::Stream;
 use crate::errors::Failure;
 use crate::exec::{Control, Message};
 use crate::frame::{self, ERROR, EVENT, Frame, REQUEST, RESULT};
+use crate::input::{self, Ack, Flow};
 use crate::output::{Gate, Output};
 use crate::pty::{Terminal, Terminals};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{BufReader, BufWriter};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+type Pending = HashMap<u32, Option<Ack>>;
+
 /// What `ptyWrite`, `ptyResize` and `ptyForeground` reach for an attachment.
 pub struct Attachment {
     /// Frames for the holder, written in order by the attachment's writer thread.
-    to_holder: Sender<Frame>,
+    to_holder: Sender<Outgoing>,
+    flow: Flow,
+    holder_confirms: bool,
     /// Set once the holder reported the program's end: input then fails with `EBADF`.
     ended: Arc<AtomicBool>,
-    /// `ptyForeground` requests the holder has not answered; `None` once the attachment finished.
-    asking: Arc<Mutex<Option<Vec<u32>>>>,
+    /// Requests the holder has not answered; `None` once the attachment finished.
+    asking: Arc<Mutex<Option<Pending>>>,
+}
+
+struct Outgoing {
+    frame: Frame,
+    /// Older holders do not acknowledge input. Confirm delivery to the holder socket instead.
+    sent: Option<Ack>,
 }
 
 fn has_ended() -> Failure {
@@ -34,18 +46,55 @@ impl Attachment {
         if self.ended.load(Ordering::SeqCst) {
             return Err(has_ended());
         }
-        self.to_holder.send(frame).map_err(|_| has_ended())?;
+        self.to_holder
+            .send(Outgoing { frame, sent: None })
+            .map_err(|_| has_ended())?;
         Ok(json!({}))
     }
 
     /// Queue input for the program.
-    pub fn write(&self, payload: Vec<u8>) -> Result<Value, Failure> {
-        self.send(Frame::with_payload(
-            REQUEST,
-            0,
-            json!({ "op": "write" }),
-            payload,
-        ))
+    pub fn write(
+        &self,
+        payload: Vec<u8>,
+        id: u32,
+        output: &Arc<Output>,
+    ) -> Result<Option<Value>, Failure> {
+        if self.ended.load(Ordering::SeqCst) {
+            return Err(has_ended());
+        }
+        let ack = input::confirmed(&self.flow, payload.len(), id, output)?;
+        let confirmed = ack.is_some();
+        let mut asking = self.asking.lock().unwrap();
+        let Some(asking) = asking.as_mut() else {
+            drop(asking);
+            return if confirmed {
+                Ok(None)
+            } else {
+                Err(has_ended())
+            };
+        };
+        let (inner_id, sent) = if self.holder_confirms && confirmed {
+            asking.insert(id, ack);
+            (id, None)
+        } else {
+            (0, ack)
+        };
+        let queued = input::send(
+            &self.to_holder,
+            Outgoing {
+                frame: Frame::with_payload(REQUEST, inner_id, json!({ "op": "write" }), payload),
+                sent,
+            },
+            confirmed && inner_id == 0,
+        );
+        if inner_id != 0 {
+            if queued.is_err() {
+                asking.remove(&id);
+            }
+            Ok(None)
+        } else {
+            queued
+        }
     }
 
     /// Queue a size change, in order with the input.
@@ -64,7 +113,7 @@ impl Attachment {
             return Err(has_ended());
         };
         self.send(Frame::new(REQUEST, id, json!({ "op": "foreground" })))?;
-        asking.push(id);
+        asking.insert(id, None);
         Ok(())
     }
 }
@@ -118,6 +167,7 @@ pub fn follow(
             .try_clone()
             .map_err(|error| aborted_or(broken(error)))?,
     );
+    let input_ack = request["inputAck"] == true;
     frame::write_frame(&mut writer, &Frame::new(REQUEST, 0, request))
         .map_err(|error| aborted_or(broken(error)))?;
     let mut reader = BufReader::new(
@@ -144,22 +194,29 @@ pub fn follow(
     }
     // Reachable by `ptyWrite` and the rest before the client learns of it (as `pty` does): input sent right after
     // `started` or `attached` would otherwise find no terminal and be dropped.
-    let (to_holder, frames) = mpsc::channel::<Frame>();
+    let (to_holder, frames) = mpsc::channel::<Outgoing>();
     thread::Builder::new()
         .spawn(move || {
-            for frame in frames {
-                if frame::write_frame(&mut writer, &frame).is_err() {
+            for outgoing in frames {
+                if frame::write_frame(&mut writer, &outgoing.frame).is_err() {
+                    // A broken request direction also ends the reader, which owns outstanding holder replies.
+                    writer.get_ref().shutdown();
                     return;
+                }
+                if let Some(ack) = outgoing.sent {
+                    ack.finish(Ok(json!({})));
                 }
             }
         })
         .map_err(failed)?;
     let ended = Arc::new(AtomicBool::new(false));
-    let asking = Arc::new(Mutex::new(Some(Vec::new())));
+    let asking = Arc::new(Mutex::new(Some(HashMap::new())));
     terminals.lock().unwrap().insert(
         id,
         Arc::new(Terminal::Kept(Attachment {
             to_holder,
+            flow: Flow::new(input_ack),
+            holder_confirms: input_ack && first.json["inputAck"] == true,
             ended: ended.clone(),
             asking: asking.clone(),
         })),
@@ -187,18 +244,35 @@ pub fn follow(
                 exit = frame.json["exitCode"].as_i64();
             }
             (RESULT | ERROR, _) => {
-                if let Some(asking) = asking.lock().unwrap().as_mut() {
-                    asking.retain(|asked| *asked != frame.id);
+                let answered = asking
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .and_then(|asking| asking.remove(&frame.id));
+                match answered {
+                    Some(Some(ack)) => ack.finish(if frame.kind == RESULT {
+                        Ok(frame.json)
+                    } else {
+                        Err(Failure::new(
+                            frame.json["code"].as_str().unwrap_or("unknown"),
+                            frame.json["message"].as_str().unwrap_or(""),
+                        ))
+                    }),
+                    Some(None) => output.control(frame),
+                    None => {}
                 }
-                output.control(frame);
             }
             _ => {}
         }
     }
     terminals.lock().unwrap().remove(&id);
     stream.shutdown();
-    for asked in asking.lock().unwrap().take().unwrap_or_default() {
-        output.control(Frame::new(ERROR, asked, has_ended().to_json()));
+    for (asked, ack) in asking.lock().unwrap().take().unwrap_or_default() {
+        if let Some(ack) = ack {
+            ack.finish(Err(has_ended()));
+        } else {
+            output.control(input::reply(asked, Err(has_ended())));
+        }
     }
     if stop.load(Ordering::SeqCst) {
         return Err(Failure::new("aborted", "aborted"));

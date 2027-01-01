@@ -20,6 +20,7 @@ import {
 	CLOSE_ENDED,
 	CLOSE_GONE,
 	CLOSE_RESTART,
+	INPUT_CHUNK,
 	OUTPUT_WINDOW,
 	PING_MS,
 	type ServerMessage,
@@ -39,6 +40,9 @@ export class Viewer implements ViewerSink {
 	/** `#sent` right after the latest snapshot. */
 	#snapshotEnd = 0;
 	#behind = false;
+	#inputAck = false;
+	#writing = false;
+	readonly #inputLife = new AbortController();
 	#ping: ReturnType<typeof setInterval> | undefined;
 
 	constructor(socket: WebSocketHandle, terminal: RunningTerminal, access: TerminalAccess) {
@@ -71,6 +75,7 @@ export class Viewer implements ViewerSink {
 	/** Detaches from the terminal: no more output. Once. */
 	stop(): void {
 		clearInterval(this.#ping);
+		this.#inputLife.abort();
 		this.#terminal.removeViewer(this);
 	}
 
@@ -84,7 +89,12 @@ export class Viewer implements ViewerSink {
 	resync(): void {
 		this.#behind = false;
 		const vt = this.#terminal.vt;
-		this.#send({ type: "snapshot", cols: vt.cols, rows: vt.rows });
+		this.#send({
+			type: "snapshot",
+			cols: vt.cols,
+			rows: vt.rows,
+			...(this.#access === "use" ? { inputAck: true } : {}),
+		});
 		const snapshot = vt.snapshot();
 		this.#sendBytes(snapshot);
 		this.#sent += snapshot.length;
@@ -125,7 +135,23 @@ export class Viewer implements ViewerSink {
 	#receive(data: Uint8Array, binary: boolean): void {
 		if (!this.#open()) return;
 		if (binary) {
-			if (this.#access === "use") this.#terminal.input(this, data);
+			if (this.#access !== "use") return;
+			if (!this.#inputAck) {
+				void this.#terminal.input(this, data).catch(() => {});
+				return;
+			}
+			if (this.#writing || data.length > INPUT_CHUNK) {
+				this.#socket.close(1002, "input exceeds credit");
+				return;
+			}
+			this.#writing = true;
+			void this.#terminal.input(this, data, this.#inputLife.signal).then(
+				() => {
+					this.#writing = false;
+					this.#send({ type: "inputAck" });
+				},
+				() => this.#socket.close(CLOSE_RESTART, "input interrupted"),
+			);
 			return;
 		}
 		let message: unknown;
@@ -136,7 +162,12 @@ export class Viewer implements ViewerSink {
 		}
 		// The page's text, checked against its schema: a viewer's message.
 		if (checkValue(ViewerMessage, message) !== undefined) return;
-		this.#acked = Math.min(this.#sent, this.#acked + (message as ViewerMessage).bytes);
+		const checked = message as ViewerMessage;
+		if (checked.type === "inputAck") {
+			this.#inputAck = true;
+			return;
+		}
+		this.#acked = Math.min(this.#sent, this.#acked + checked.bytes);
 		if (this.#behind && this.#lag() <= OUTPUT_WINDOW / 4) this.resync();
 	}
 

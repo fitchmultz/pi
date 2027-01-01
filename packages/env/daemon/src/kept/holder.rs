@@ -8,13 +8,14 @@ use super::{ENDED_LIFETIME, Listener, PROTOCOL, Stream, detach_stdio, place, pre
 use crate::errors::Failure;
 use crate::exec::{Ending, Groups, Message, Registered, register, start_waiter};
 use crate::frame::{self, ERROR, EVENT, Frame, RESULT};
+use crate::input::{self, Flow};
 use crate::pty::{EXIT_GRACE, Pty, PtyRequest, Started, foreground_json};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -70,17 +71,14 @@ impl Ring {
 
 /// Replay needs neither a PTY nor a thread waiting for input.
 enum Program {
-    Running {
-        pty: Arc<Pty>,
-        input: Sender<Vec<u8>>,
-    },
+    Running(Arc<Pty>),
     Ended(i64),
 }
 
 impl Program {
     fn exit(&self) -> Option<i64> {
         match self {
-            Self::Running { .. } => None,
+            Self::Running(_) => None,
             Self::Ended(code) => Some(*code),
         }
     }
@@ -110,6 +108,21 @@ struct Holder {
     state: Mutex<State>,
     /// Signalled when output arrives, the program ends, an attachment detaches or stops sending.
     changed: Condvar,
+    input: Mutex<InputState>,
+    input_ready: Condvar,
+}
+
+struct PendingWrite {
+    write: input::Write,
+    /// Kept inputs whose attachment is still alive. Legacy writes have no cancellation or confirmation.
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+#[derive(Default)]
+struct InputState {
+    pending: VecDeque<PendingWrite>,
+    writing: Option<Arc<AtomicBool>>,
+    closed: bool,
 }
 
 /// Run the holder; returns the process's exit status.
@@ -176,7 +189,6 @@ fn start(
     let groups: Groups = Arc::new(Mutex::new(Default::default()));
     // As for `pty`: once the program exits, the rest of its session is killed before it is reaped.
     let registered = register(&groups, group);
-    let (input, inputs) = mpsc::channel::<Vec<u8>>();
     // The holder always reads, so a slow attachment never slows the program; it skips ahead instead.
     let stop = Arc::new(AtomicBool::new(false));
     let holder = Arc::new(Holder {
@@ -196,17 +208,17 @@ fn start(
             ring: Ring::default(),
             cols: request.cols,
             rows: request.rows,
-            program: Program::Running {
-                pty: Arc::new(pty),
-                input,
-            },
+            program: Program::Running(Arc::new(pty)),
             sending: 0,
             closing: false,
         }),
         changed: Condvar::new(),
+        input: Mutex::new(InputState::default()),
+        input_ready: Condvar::new(),
     });
     // A thread that cannot start fails the start; the program is killed and reaped.
     let abandon = |mut child: crate::sys::Child, error: io::Error| {
+        holder.close_input();
         registered.end(&groups);
         if crate::sys::wait_for_exit(&mut child).is_ok() {
             crate::sys::kill_group_after_exit(pid);
@@ -227,10 +239,14 @@ fn start(
     if let Err(error) = started {
         return Err(abandon(child, error));
     }
-    let stop = holder.stop.clone();
+    let writing = holder.clone();
     let started = thread::Builder::new().spawn(move || {
-        for bytes in inputs {
-            if !writer.write_all(&bytes, &stop) {
+        while let Some(pending) = writing.next_input() {
+            let stop = pending.cancel.as_deref().unwrap_or(&writing.stop);
+            if writer.write_all(&pending.write.bytes, stop) {
+                pending.write.succeeded();
+            } else if !stop.load(Ordering::SeqCst) {
+                writing.close_input();
                 return;
             }
         }
@@ -292,6 +308,7 @@ fn collect(holder: &Holder, messages: Receiver<Message>) {
         }
     }
     holder.stop.store(true, Ordering::SeqCst);
+    holder.close_input();
     let mut state = holder.state.lock().unwrap();
     let running = std::mem::replace(&mut state.program, Program::Ended(status.unwrap_or(-1)));
     holder.write_metadata(&state);
@@ -377,31 +394,24 @@ fn repair(holder: &Holder, listener: &Listener) -> Option<Listener> {
     repaired
 }
 
-/// Frames to one connection; the attachment's output and replies to its requests share it.
-type Writer = Arc<Mutex<BufWriter<Stream>>>;
-
-fn send(writer: &Writer, frame: &Frame) -> bool {
-    frame::write_frame(&mut *writer.lock().unwrap(), frame).is_ok()
-}
-
 /// One connection: its first frame says what it wants (docs/protocol.md has the internal protocol).
 fn serve(holder: &Arc<Holder>, stream: Stream) {
     let (Ok(reading), Ok(writing)) = (stream.try_clone(), stream.try_clone()) else {
         return;
     };
     let mut reader = BufReader::new(reading);
-    let writer: Writer = Arc::new(Mutex::new(BufWriter::new(writing)));
+    let mut writer = BufWriter::new(writing);
     let Ok(Some(first)) = frame::read_frame(&mut reader) else {
         return;
     };
-    let reply = |result: Result<Value, Failure>| {
-        send(
-            &writer,
+    let mut reply = |result: Result<Value, Failure>| {
+        let _ = frame::write_frame(
+            &mut writer,
             &match result {
                 Ok(json) => Frame::new(RESULT, first.id, json),
                 Err(failure) => Frame::new(ERROR, first.id, failure.to_json()),
             },
-        )
+        );
     };
     if first.json["protocol"].as_u64() != Some(PROTOCOL) {
         reply(Err(Failure::new(
@@ -424,7 +434,7 @@ fn serve(holder: &Arc<Holder>, stream: Stream) {
             reply(Ok(json!({})));
             std::process::exit(0);
         }
-        Some("attach") => attach(holder, &first.json, &mut reader, &writer, &stream),
+        Some("attach") => attach(holder, &first.json, &mut reader, writer, &stream),
         _ => {
             reply(Err(Failure::new("EINVAL", "unknown holder operation")));
         }
@@ -437,19 +447,20 @@ fn attach(
     holder: &Arc<Holder>,
     json: &Value,
     reader: &mut BufReader<Stream>,
-    writer: &Writer,
+    mut writer: BufWriter<Stream>,
     stream: &Stream,
 ) {
-    let detached = Arc::new(AtomicBool::new(false));
+    let attachment = Arc::new(Attached::default());
+    let flow = Flow::new(json["inputAck"] == true);
+    let input_ack = json["inputAck"] == true;
     holder.state.lock().unwrap().sending += 1;
     let started = {
         let holder = holder.clone();
-        let writer = writer.clone();
-        let detached = detached.clone();
+        let attachment = attachment.clone();
         let from = json["from"].as_u64().unwrap_or(0);
         let stream = stream.try_clone();
         thread::Builder::new().spawn(move || {
-            send_output(&holder, &writer, from, &detached);
+            send_output(&holder, &mut writer, from, &attachment, input_ack);
             // Everything through the end was sent: the daemon's read ends here.
             if let Ok(stream) = stream {
                 stream.finish_writing();
@@ -466,29 +477,61 @@ fn attach(
     while let Ok(Some(request)) = frame::read_frame(reader) {
         match request.json["op"].as_str() {
             Some("write") => {
-                if let Program::Running { input, .. } = &holder.state.lock().unwrap().program {
-                    let _ = input.send(request.payload);
+                let reply = {
+                    let holder = holder.clone();
+                    let attachment = attachment.clone();
+                    move |result| attachment.reply(&holder, input::reply(request.id, result))
+                };
+                match flow.accept(request.payload.len(), reply) {
+                    Ok(ack) => holder.queue_input(PendingWrite {
+                        cancel: ack.as_ref().map(|_| attachment.cancel.clone()),
+                        write: input::Write {
+                            bytes: request.payload,
+                            ack,
+                        },
+                    }),
+                    Err(failure) => {
+                        attachment.reply(holder, input::reply(request.id, Err(failure)))
+                    }
                 }
             }
             Some("resize") => holder.resize(&request.json),
             Some("foreground") => {
-                let reply = match holder.foreground() {
-                    Ok(json) => Frame::new(RESULT, request.id, json),
-                    Err(failure) => Frame::new(ERROR, request.id, failure.to_json()),
-                };
-                send(writer, &reply);
+                attachment.reply(holder, input::reply(request.id, holder.foreground()));
             }
             _ => {}
         }
     }
     // The sender tests detached under this lock. Do not lose the wakeup between its test and wait.
-    let _state = holder.state.lock().unwrap();
-    detached.store(true, Ordering::SeqCst);
-    holder.changed.notify_all();
+    {
+        let _state = holder.state.lock().unwrap();
+        attachment.detached.store(true, Ordering::SeqCst);
+        holder.changed.notify_all();
+    }
+    holder.cancel_input(&attachment.cancel);
+}
+
+#[derive(Default)]
+struct Attached {
+    detached: AtomicBool,
+    cancel: Arc<AtomicBool>,
+    replies: Mutex<VecDeque<Frame>>,
+}
+
+impl Attached {
+    /// Only the output thread writes frames, so a stalled reader cannot stall requests and the PTY writer.
+    fn reply(&self, holder: &Holder, frame: Frame) {
+        let _state = holder.state.lock().unwrap();
+        if !self.detached.load(Ordering::SeqCst) {
+            self.replies.lock().unwrap().push_back(frame);
+            holder.changed.notify_all();
+        }
+    }
 }
 
 /// What an attachment sends next.
 enum Next {
+    Reply(Frame),
     Output(u64, Vec<u8>),
     Ended(i64, u64),
     Done,
@@ -498,12 +541,19 @@ enum Next {
 /// Send `attached` (with the output's end at this moment: what comes before it is replay), then the kept output from `requested` on and live output; `ended` once the program ended, and
 /// return once everything through its end was sent. An attachment that falls behind the ring skips ahead: the next
 /// output's offset shows the gap.
-fn send_output(holder: &Holder, writer: &Writer, requested: u64, detached: &AtomicBool) {
+fn send_output(
+    holder: &Holder,
+    writer: &mut BufWriter<Stream>,
+    requested: u64,
+    attachment: &Attached,
+    input_ack: bool,
+) {
     let attached = {
         let state = holder.state.lock().unwrap();
         let from = requested.clamp(state.ring.start, state.ring.end());
         json!({
             "kind": "attached",
+            "inputAck": input_ack,
             "pid": holder.pid,
             "cols": state.cols,
             "rows": state.rows,
@@ -513,7 +563,7 @@ fn send_output(holder: &Holder, writer: &Writer, requested: u64, detached: &Atom
         })
     };
     let mut offset = attached["from"].as_u64().unwrap_or(0);
-    if !send(writer, &Frame::new(EVENT, 0, attached)) {
+    if frame::write_frame(writer, &Frame::new(EVENT, 0, attached)).is_err() {
         return;
     }
     let mut ended_sent = false;
@@ -521,8 +571,11 @@ fn send_output(holder: &Holder, writer: &Writer, requested: u64, detached: &Atom
         let next = {
             let mut state = holder.state.lock().unwrap();
             loop {
-                if detached.load(Ordering::SeqCst) {
+                if attachment.detached.load(Ordering::SeqCst) {
                     break Next::Detached;
+                }
+                if let Some(reply) = attachment.replies.lock().unwrap().pop_front() {
+                    break Next::Reply(reply);
                 }
                 if let Some(code) = state.program.exit().filter(|_| !ended_sent) {
                     break Next::Ended(code, state.ring.end());
@@ -538,6 +591,7 @@ fn send_output(holder: &Holder, writer: &Writer, requested: u64, detached: &Atom
             }
         };
         let frame = match next {
+            Next::Reply(frame) => frame,
             Next::Output(at, bytes) => {
                 offset = at + bytes.len() as u64;
                 Frame::with_payload(EVENT, 0, json!({ "kind": "output", "offset": at }), bytes)
@@ -552,13 +606,56 @@ fn send_output(holder: &Holder, writer: &Writer, requested: u64, detached: &Atom
             }
             Next::Done | Next::Detached => return,
         };
-        if !send(writer, &frame) {
+        if frame::write_frame(writer, &frame).is_err() {
             return;
         }
     }
 }
 
 impl Holder {
+    fn queue_input(&self, pending: PendingWrite) {
+        let mut input = self.input.lock().unwrap();
+        if !input.closed {
+            input.pending.push_back(pending);
+            self.input_ready.notify_one();
+        }
+    }
+
+    fn next_input(&self) -> Option<PendingWrite> {
+        let input = self.input.lock().unwrap();
+        let mut input = self
+            .input_ready
+            .wait_while(input, |input| !input.closed && input.pending.is_empty())
+            .unwrap();
+        let next = input.pending.pop_front();
+        input.writing = next.as_ref().and_then(|pending| pending.cancel.clone());
+        next
+    }
+
+    fn cancel_input(&self, cancel: &Arc<AtomicBool>) {
+        cancel.store(true, Ordering::SeqCst);
+        let mut input = self.input.lock().unwrap();
+        input.pending.retain(|pending| {
+            !pending
+                .cancel
+                .as_ref()
+                .is_some_and(|owner| Arc::ptr_eq(owner, cancel))
+        });
+    }
+
+    fn close_input(&self) {
+        let pending = {
+            let mut input = self.input.lock().unwrap();
+            input.closed = true;
+            if let Some(cancel) = input.writing.take() {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            self.input_ready.notify_one();
+            std::mem::take(&mut input.pending)
+        };
+        drop(pending);
+    }
+
     /// What `ptyList` reports about this terminal.
     fn info(&self) -> Value {
         let state = self.state.lock().unwrap();
@@ -612,7 +709,7 @@ impl Holder {
             return;
         };
         let mut state = self.state.lock().unwrap();
-        if let Program::Running { pty, .. } = &state.program
+        if let Program::Running(pty) = &state.program
             && pty.resize(cols, rows).is_ok()
         {
             state.cols = cols;
@@ -623,7 +720,7 @@ impl Holder {
 
     fn foreground(&self) -> Result<Value, Failure> {
         let state = self.state.lock().unwrap();
-        let Program::Running { pty, .. } = &state.program else {
+        let Program::Running(pty) = &state.program else {
             return Err(Failure::new("EBADF", "the terminal has ended"));
         };
         let pty = pty.clone();

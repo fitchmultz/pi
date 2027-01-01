@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { getBuildInfo } from "../config.ts";
 import type { Extension, ExtensionMode, SessionStartEvent } from "./extensions/types.ts";
-import { describeLoadedSource } from "./loaded-sources.ts";
+import { getLoadedCodeSources, type LoadedCodeSource, SourceFiles } from "./loaded-sources.ts";
 import type { ResourceLoader } from "./resource-loader.ts";
 import { getSourcePackageKey, hasPackageRoot, type SourceInfo, type SourceScope } from "./source-info.ts";
 
@@ -71,8 +71,27 @@ export interface RuntimeRecordData {
 export async function describeRuntime(
 	start: Pick<RuntimeRecordData, "trigger" | "process">,
 	resourceLoader: ResourceLoader,
+	extensions: readonly Extension[],
 ): Promise<RuntimeRecordData> {
-	const extensions = resourceLoader.getExtensions().extensions;
+	const loadedPackages = new Map<string, LoadedCodeSource[]>();
+	const loadedExtensions = new Map<string, LoadedCodeSource>();
+	for (const source of getLoadedCodeSources(extensions)) {
+		if (source.kind === "extension") {
+			loadedExtensions.set(source.path, source);
+			continue;
+		}
+		const generations = loadedPackages.get(source.path) ?? [];
+		// Trust can admit another entry after preloading one from this package. The journal
+		// distinguishes generations only when their recorded package provenance differs.
+		if (
+			!generations.some(
+				({ loaded }) => loaded.version === source.loaded.version && loaded.commit === source.loaded.commit,
+			)
+		) {
+			generations.push(source);
+			loadedPackages.set(source.path, generations);
+		}
+	}
 	const packageSources = [
 		...extensions.map((extension) => extension.sourceInfo),
 		...resourceLoader.getSkills().skills.map((skill) => skill.sourceInfo),
@@ -81,8 +100,16 @@ export async function describeRuntime(
 	].filter(hasPackageRoot);
 	const packagePaths = new Map(packageSources.map((info) => [getSourcePackageKey(info), info]));
 	const [packages, looseExtensions] = await Promise.all([
-		Promise.all([...packagePaths.values()].map(describePackage)),
-		Promise.all(extensions.filter((extension) => !hasPackageRoot(extension.sourceInfo)).map(describeExtension)),
+		Promise.all(
+			[...packagePaths.values()].flatMap((info) =>
+				(loadedPackages.get(info.baseDir) ?? [undefined]).map((source) => describePackage(info, source)),
+			),
+		),
+		Promise.all(
+			extensions
+				.filter((extension) => !hasPackageRoot(extension.sourceInfo))
+				.map((extension) => describeExtension(extension, loadedExtensions.get(extension.resolvedPath))),
+		),
 	]);
 	return {
 		version: 1,
@@ -99,21 +126,31 @@ export async function describeRuntime(
 }
 
 /** A package as its extension code was imported, or as it is on disk now when it supplied no extension. */
-async function describePackage({
-	source,
-	scope,
-	baseDir,
-}: SourceInfo & { baseDir: string }): Promise<RuntimeRecordPackage> {
-	return { source, scope, path: baseDir, ...(await describeLoadedSource({ kind: "package", path: baseDir })) };
+async function describePackage(
+	{ source, scope, baseDir }: SourceInfo & { baseDir: string },
+	imported: LoadedCodeSource | undefined,
+): Promise<RuntimeRecordPackage> {
+	const { version, commit } =
+		imported?.loaded ?? (await new SourceFiles({ kind: "package", path: baseDir }).readPackageProvenance());
+	return {
+		source,
+		scope,
+		path: baseDir,
+		...(version === undefined ? {} : { version }),
+		...(commit === undefined ? {} : { commit }),
+	};
 }
 
 /** An extension that no package supplied, as its entry file was imported. */
-async function describeExtension({ resolvedPath, sourceInfo }: Extension): Promise<RuntimeRecordExtension> {
+async function describeExtension(
+	{ resolvedPath, sourceInfo }: Extension,
+	imported: LoadedCodeSource | undefined,
+): Promise<RuntimeRecordExtension> {
 	const { source, scope } = sourceInfo;
 	return {
 		path: resolvedPath,
 		source,
 		scope,
-		...(await describeLoadedSource({ kind: "extension", path: resolvedPath })),
+		...(imported?.loaded ?? (await new SourceFiles({ kind: "extension", path: resolvedPath }).readIdentity())),
 	};
 }

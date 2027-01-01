@@ -150,7 +150,11 @@ async function openHttpProgram(
 					ended.resolve();
 				});
 			return {
-				write: (data) => started.write(data),
+				write: (data) => {
+					// Requests are multiplexed over this pipe, and settle after their frame is consumed.
+					// If the pipe closes before the program exits, reject those requests instead of hanging.
+					void started.write(data).catch(() => events.end(programEnded()));
+				},
 				close: () => {
 					started.close();
 					return started.exited.then(

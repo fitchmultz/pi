@@ -9,7 +9,8 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -45,6 +46,49 @@ describe("a program on Node", { skip: process.platform === "win32" }, () => {
 		const { output, code } = await talked((options) => programs.start(dir, options));
 		assert.equal(output, `${dir}\nhi there\n`);
 		assert.equal(code, 0);
+	});
+
+	it("reports a closed stdin after a program exits or is closed", { timeout: 2000 }, async () => {
+		const exited = await shell("true");
+		assert.equal(await exited.exited, 0);
+		await assert.rejects(Promise.resolve(exited.closeStdin()));
+
+		const closed = await shell("sleep 1000");
+		closed.close();
+		await assert.rejects(Promise.resolve(closed.closeStdin()));
+		await assert.rejects(closed.exited, /closed/);
+	});
+
+	it("snapshots queued input and closes stdin in order and idempotently", { timeout: 2000 }, async () => {
+		const gate = join(dir, "read");
+		let output = "";
+		const script = `
+			const fs = require("node:fs");
+			const timer = setInterval(() => {
+				if (!fs.existsSync(${JSON.stringify(gate)})) return;
+				clearInterval(timer);
+				const digest = require("node:crypto").createHash("sha256");
+				process.stdin.on("data", buf => digest.update(buf));
+				process.stdin.on("end", () => process.stdout.write(digest.digest("hex")));
+			}, 10);
+		`;
+		const program = await programs.start(dir, {
+			argv: [process.execPath, "-e", script],
+			onStdout: (bytes) => {
+				output += Buffer.from(bytes).toString();
+			},
+		});
+		const bytes = Buffer.alloc(2 * 1024 * 1024, "a");
+		const writing = program.write(bytes);
+		bytes.fill("z");
+		const eof = program.closeStdin();
+		await assert.rejects(Promise.resolve(program.write("late")));
+		await writeFile(gate, "");
+		await writing;
+		await eof;
+		await program.closeStdin();
+		assert.equal(await program.exited, 0);
+		assert.equal(output, createHash("sha256").update("a".repeat(bytes.length)).digest("hex"));
 	});
 
 	it("takes what it left running in its process group with it when it exits", async () => {

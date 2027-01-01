@@ -8,6 +8,7 @@
 use crate::errors::Failure;
 use crate::exec::{Control, Ending, Groups, Message, register, running, start_waiter};
 use crate::frame::{EVENT, Frame};
+use crate::input::{self, Flow};
 use crate::output::{Gate, Output};
 use crate::sys::PipeWriter;
 use serde_json::{Map, Value, json};
@@ -45,7 +46,8 @@ pub enum Terminal {
 
 /// The terminal a `pty` request without `keep` runs its program in.
 pub struct Own {
-    input: Sender<Vec<u8>>,
+    input: Sender<input::Write>,
+    flow: Flow,
     pty: Pty,
 }
 
@@ -59,6 +61,7 @@ pub struct PtyRequest {
     inherit_env: bool,
     pub cols: u16,
     pub rows: u16,
+    input_ack: bool,
 }
 
 /// A program just started in a terminal of its own: the terminal, its output and input, the program and its group. The
@@ -115,6 +118,7 @@ impl PtyRequest {
             inherit_env: json["inheritEnv"].as_bool().unwrap_or(true),
             cols: size(json, "cols")?,
             rows: size(json, "rows")?,
+            input_ack: json["inputAck"].as_bool().unwrap_or(false),
         })
     }
 }
@@ -124,16 +128,27 @@ fn find(terminals: &Terminals, json: &Value) -> Result<Arc<Terminal>, Failure> {
 }
 
 /// Queue input for the terminal; it is written in the order it arrives, without holding up other requests.
-pub fn write(terminals: &Terminals, json: &Value, payload: Vec<u8>) -> Result<Value, Failure> {
+pub fn write(
+    terminals: &Terminals,
+    json: &Value,
+    payload: Vec<u8>,
+    id: u32,
+    output: &Arc<Output>,
+) -> Result<Option<Value>, Failure> {
     match &*find(terminals, json)? {
         Terminal::Own(terminal) => {
-            terminal
-                .input
-                .send(payload)
-                .map_err(|_| Failure::new("EBADF", "the terminal has ended"))?;
-            Ok(json!({}))
+            let ack = input::confirmed(&terminal.flow, payload.len(), id, output)?;
+            let confirmed = ack.is_some();
+            input::send(
+                &terminal.input,
+                input::Write {
+                    bytes: payload,
+                    ack,
+                },
+                confirmed,
+            )
         }
-        Terminal::Kept(attachment) => attachment.write(payload),
+        Terminal::Kept(attachment) => attachment.write(payload, id, output),
     }
 }
 
@@ -233,7 +248,7 @@ fn run_with(
     // When the program exits, what is left in its group (a Unix session, a Windows job) is ended before it is reaped,
     // as the jobs of a terminal that closes are: a background job does not outlive it.
     let registered = register(groups, group);
-    let (input, inputs) = mpsc::channel::<Vec<u8>>();
+    let (input, inputs) = mpsc::channel::<input::Write>();
     let stop = Arc::new(AtomicBool::new(false));
     // A thread that cannot start (a task limit) fails the terminal; the started program is killed and reaped,
     // already-started I/O threads are joined, and the terminal is dropped outside any mutex lock.
@@ -241,7 +256,7 @@ fn run_with(
                    reader: Option<thread::JoinHandle<()>>,
                    writer: Option<thread::JoinHandle<()>>,
                    writer_pipe: Option<PipeWriter<File>>,
-                   input: Sender<Vec<u8>>,
+                   input: Sender<input::Write>,
                    pty: Pty,
                    error: std::io::Error| {
         stop.store(true, Ordering::SeqCst);
@@ -285,10 +300,11 @@ fn run_with(
     let started = {
         let stop = stop.clone();
         (spawns.writer)(Box::new(move || {
-            for bytes in inputs {
-                if !writer.write_all(&bytes, &stop) {
+            for write in inputs {
+                if !writer.write_all(&write.bytes, &stop) {
                     return;
                 }
+                write.succeeded();
             }
         }))
     };
@@ -311,10 +327,14 @@ fn run_with(
             error,
         ));
     }
-    terminals
-        .lock()
-        .unwrap()
-        .insert(id, Arc::new(Terminal::Own(Own { input, pty })));
+    terminals.lock().unwrap().insert(
+        id,
+        Arc::new(Terminal::Own(Own {
+            input,
+            flow: Flow::new(request.input_ack),
+            pty,
+        })),
+    );
     output.control(Frame::new(
         EVENT,
         id,
@@ -450,6 +470,10 @@ mod tests {
     }
 
     impl Running {
+        fn write(&self, target: &Value, bytes: &[u8]) {
+            write(&self.terminals, target, bytes.to_vec(), 2, &self.output).unwrap();
+        }
+
         /// Wait until the terminal is registered, as a `ptyWrite` or `ptyResize` after `started` finds it.
         fn target(&self) -> Value {
             let deadline = Instant::now() + Duration::from_secs(30);
@@ -501,7 +525,7 @@ mod tests {
         let target = running.target();
         let resized = json!({ "target": 1, "cols": 120, "rows": 40 });
         resize(&running.terminals, &resized).unwrap();
-        write(&running.terminals, &target, b"exit 7\r".to_vec()).unwrap();
+        running.write(&target, b"exit 7\r");
         let (result, _) = running.finish();
         assert_eq!(result.unwrap()["exitCode"], 7);
     }
@@ -551,7 +575,7 @@ mod tests {
     fn the_default_shell_runs() {
         let running = start(None);
         let target = running.target();
-        write(&running.terminals, &target, b"exit 4\r".to_vec()).unwrap();
+        running.write(&target, b"exit 4\r");
         let (result, _) = running.finish();
         assert_eq!(result.unwrap()["exitCode"], 4);
     }
@@ -578,7 +602,7 @@ mod tests {
             json!({ "kind": "program" })
         };
         assert_eq!(answer, expected);
-        write(&running.terminals, &target, b"exit\r".to_vec()).unwrap();
+        running.write(&target, b"exit\r");
         running.finish().0.unwrap();
     }
 
@@ -719,7 +743,7 @@ mod tests {
             "pre-registration failure removed an unowned terminal entry"
         );
         drop(sentinel);
-        write(&existing.terminals, &target, b"exit\r".to_vec()).unwrap();
+        existing.write(&target, b"exit\r");
         existing.finish().0.unwrap();
     }
 }

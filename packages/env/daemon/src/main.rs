@@ -7,10 +7,12 @@ mod agent;
 mod decode;
 mod errors;
 mod exec;
+mod file_wait;
 mod frame;
 mod fs;
 mod http;
 mod http1;
+mod input;
 mod kept;
 mod link;
 mod list;
@@ -55,6 +57,7 @@ const FEATURES: &[&str] = &[
     "keptJobs",
     "stagedWrite",
     "execStdin",
+    "inputAck",
 ];
 /// The npm package version this daemon ships with (build.rs).
 const VERSION: &str = env!("PI_ENV_VERSION");
@@ -69,6 +72,7 @@ const CONTROL_PAYLOAD: usize = 64 * 1024;
 struct FileHandle {
     file: File,
     path: String,
+    stream: bool,
     /// A failed chunk write poisons a write handle, so later chunks cannot leave a gap.
     failed: AtomicBool,
     /// Chunk writes run one at a time in arrival order, though the client sends several at once.
@@ -211,10 +215,11 @@ impl Server {
         drop(processes);
     }
 
-    fn insert_file(&self, file: File, path: &str) -> Result<u64, Failure> {
+    fn insert_file(&self, file: File, path: &str, stream: bool) -> Result<u64, Failure> {
         self.insert(Handle::File(Arc::new(FileHandle {
             file,
             path: path.to_string(),
+            stream,
             failed: AtomicBool::new(false),
             serial: Mutex::new(Serial::default()),
         })))
@@ -253,20 +258,34 @@ impl Server {
             "write" => {
                 let path = field(json, "path")?;
                 let parents = json["parents"].as_bool().unwrap_or(true);
-                let file = fs::write(path, flag(json, "append"), parents, &payload)?;
+                let (file, stream) = fs::write(
+                    path,
+                    flag(json, "append"),
+                    parents,
+                    &payload,
+                    &control.aborted,
+                )?;
                 if !flag(json, "keep") {
                     return plain(Ok(json!({})));
                 }
-                plain(Ok(json!({ "handle": self.insert_file(file, path)? })))
+                plain(Ok(
+                    json!({ "handle": self.insert_file(file, path, stream)? }),
+                ))
             }
             "writeChunk" => {
                 let handle = self.file(json)?;
                 if handle.failed.load(Ordering::SeqCst) {
                     return Err(Failure::new("EBADF", "an earlier write failed"));
                 }
-                (&handle.file).write_all(&payload).map_err(|error| {
+                fs::write_all(
+                    &handle.file,
+                    &handle.path,
+                    handle.stream,
+                    &payload,
+                    &control.aborted,
+                )
+                .inspect_err(|_| {
                     handle.failed.store(true, Ordering::SeqCst);
-                    Failure::io(&error, "write", &handle.path)
                 })?;
                 plain(Ok(json!({})))
             }
@@ -292,10 +311,14 @@ impl Server {
                     None => return Err(Failure::new("EBADF", "unknown handle")),
                 };
                 drop(handles);
-                plain(staged.commit().map(|()| json!({})))
+                plain(staged.commit(&control.aborted).map(|()| json!({})))
             }
-            "truncate" => plain(fs::truncate(field(json, "path")?, number(json, "size")?)),
-            "fsync" => plain(fs::fsync(field(json, "path")?)),
+            "truncate" => plain(fs::truncate(
+                field(json, "path")?,
+                number(json, "size")?,
+                &control.aborted,
+            )),
+            "fsync" => plain(fs::fsync(field(json, "path")?, &control.aborted)),
             "fsyncdir" => plain(fs::fsync_dir(field(json, "path")?)),
             "rename" => plain(fs::rename(field(json, "path")?, field(json, "to")?)),
             "mkdir" => plain(fs::mkdir(field(json, "path")?, flag(json, "recursive"))),
@@ -309,29 +332,39 @@ impl Server {
                 let path = field(json, "path")?;
                 if json["mode"].as_str() == Some("read") {
                     // Node's `open(path, "r")`: any kind of file, blocking; reads report what the file is.
-                    let file = sys::open(path, sys::OpenMode::Read)
-                        .map_err(|error| Failure::io(&error, "open", path))?;
-                    let stat = match file.metadata() {
-                        Ok(metadata) => json!({ "stat": fs::info(path, &metadata) }),
-                        Err(error) => {
-                            json!({ "statError": Failure::io(&error, "fstat", path).to_json() })
-                        }
+                    let file = fs::open(path, sys::OpenMode::Read, &control.aborted)?;
+                    let (mut result, stream) = match file.metadata() {
+                        Ok(metadata) => (
+                            json!({ "stat": fs::info(path, &metadata) }),
+                            fs::is_stream(&metadata),
+                        ),
+                        Err(error) => (
+                            json!({ "statError": Failure::io(&error, "fstat", path).to_json() }),
+                            true,
+                        ),
                     };
-                    let mut result = stat;
-                    result["handle"] = json!(self.insert_file(file, path)?);
+                    file_wait::check(&control.aborted)
+                        .map_err(|error| Failure::io(&error, "open", path))?;
+                    result["handle"] = json!(self.insert_file(file, path, stream)?);
                     return plain(Ok(result));
                 }
                 let (file, info) = fs::open_reader(path, flag(json, "noFollow"))?;
                 plain(Ok(
-                    json!({ "handle": self.insert_file(file, path)?, "info": info }),
+                    json!({ "handle": self.insert_file(file, path, false)?, "info": info }),
                 ))
             }
             "pread" => {
                 let handle = self.file(json)?;
                 let length = number(json, "length")?.min(frame::MAX_PAYLOAD as u64) as usize;
                 let bytes = match optional_number(json, "offset")? {
-                    Some(offset) => fs::pread(&handle.file, &handle.path, offset, length)?,
-                    None => fs::read(&handle.file, &handle.path, length)?,
+                    Some(offset) => fs::pread_with_stop(
+                        &handle.file,
+                        &handle.path,
+                        offset,
+                        length,
+                        &control.aborted,
+                    )?,
+                    None => fs::read(&handle.file, &handle.path, length, &control.aborted)?,
                 };
                 Ok((json!({}), bytes))
             }
@@ -469,11 +502,10 @@ fn scan_lines(file: &File, path: &str, json: &Value, control: &Control) -> Resul
     let mut buffer = vec![0u8; SCAN_CHUNK];
     let mut position = 0u64;
     loop {
-        if control.aborted.load(Ordering::SeqCst) {
-            return Err(Failure::new("aborted", "aborted"));
-        }
-        let read = sys::read_at(file, &mut buffer, position)
-            .map_err(|error| Failure::io(&error, "read", path))?;
+        let read = file_wait::retry(&control.aborted, || {
+            sys::read_at(file, &mut buffer, position)
+        })
+        .map_err(|error| Failure::io(&error, "read", path))?;
         if read == 0 {
             return Ok(scanner.finish());
         }
@@ -500,12 +532,25 @@ fn start_workers() -> Sender<Job> {
     jobs
 }
 
-fn respond(server: &Server, id: u32, request: Frame, control: Arc<Control>) {
+fn respond(
+    server: &Server,
+    id: u32,
+    request: Frame,
+    control: Arc<Control>,
+    waits: Option<&file_wait::Waits>,
+) {
     let is_exec = matches!(
         request.json["op"].as_str(),
         Some("exec" | "pty" | "ptyAttach" | "process" | "jobAttach")
     );
-    let reply = match server.dispatch(id, &request.json, request.payload, &control) {
+    let dispatch = || server.dispatch(id, &request.json, request.payload, &control);
+    let result = match waits {
+        Some(waits) => waits
+            .run(&control, dispatch)
+            .unwrap_or_else(|error| Err(Failure::new(sys::error_name(&error), error.to_string()))),
+        None => dispatch(),
+    };
+    let reply = match result {
         Ok((json, payload)) => Frame::with_payload(RESULT, id, json, payload),
         Err(failure) => Frame::new(ERROR, id, failure.to_json()),
     };
@@ -518,19 +563,20 @@ fn respond(server: &Server, id: u32, request: Frame, control: Arc<Control>) {
     }
 }
 
-/// Queue `job` behind the handle's earlier chunk writes; one pool job drains the queue.
-fn run_in_order(jobs: &Sender<Job>, handle: Arc<FileHandle>, job: Job) {
+/// Queue `job` behind the handle's earlier writes. One worker drains that handle, including on a stream.
+fn run_in_order(jobs: &Sender<Job>, handle: Arc<FileHandle>, job: Job) -> io::Result<()> {
     let mut serial = handle.serial.lock().unwrap();
     serial.jobs.push_back(job);
     if serial.running {
-        return;
+        return Ok(());
     }
     serial.running = true;
     drop(serial);
-    let _ = jobs.send(Box::new(move || {
+    let drainer = handle.clone();
+    let drain = move || {
         loop {
             let next = {
-                let mut serial = handle.serial.lock().unwrap();
+                let mut serial = drainer.serial.lock().unwrap();
                 let next = serial.jobs.pop_front();
                 if next.is_none() {
                     serial.running = false;
@@ -542,7 +588,104 @@ fn run_in_order(jobs: &Sender<Job>, handle: Arc<FileHandle>, job: Job) {
                 None => return,
             }
         }
-    }));
+    };
+    let result = if cfg!(unix) && handle.stream {
+        thread::Builder::new().spawn(drain).map(drop)
+    } else {
+        jobs.send(Box::new(drain))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "file pool closed"))
+    };
+    if result.is_err() {
+        // Only the frame reader queues writes. If a drainer could not start, this is still the only job.
+        let mut serial = handle.serial.lock().unwrap();
+        serial.jobs.clear();
+        serial.running = false;
+        handle.failed.store(true, Ordering::SeqCst);
+    }
+    result
+}
+
+fn file_open_may_wait(json: &Value) -> bool {
+    cfg!(unix)
+        && match json["op"].as_str() {
+            Some("open") => json["mode"].as_str() == Some("read"),
+            Some("write") => !flag(json, "stage"),
+            Some("commit" | "truncate" | "fsync") => true,
+            _ => false,
+        }
+}
+
+fn fail_file_worker(server: &Server, id: u32, error: io::Error) {
+    server.controls.lock().unwrap().remove(&id);
+    let failure = Failure::new("spawn_error", error.to_string());
+    server
+        .output
+        .control(Frame::new(ERROR, id, failure.to_json()));
+}
+
+fn queue_file(
+    server: &Arc<Server>,
+    request: Frame,
+    control: Arc<Control>,
+    jobs: &Sender<Job>,
+    waits: &Arc<file_wait::Waits>,
+) {
+    let id = request.id;
+    let op = request.json["op"].as_str();
+    let handle = match op {
+        Some("writeChunk") => server.file(&request.json).ok(),
+        Some("pread" | "scanLines") if cfg!(unix) => server.file(&request.json).ok(),
+        _ => None,
+    };
+    let stream = cfg!(unix) && handle.as_ref().is_some_and(|file| file.stream);
+    let check_path = file_open_may_wait(&request.json);
+    let serial = handle.filter(|_| op == Some("writeChunk"));
+    let worker = server.clone();
+    let waits = waits.clone();
+    let run = move || {
+        if check_path {
+            // Only a scheduling hint, not a substitute for open. Resolve symlinks here, away from the
+            // frame reader. Even if the target changes before open, the real syscall remains cancellable.
+            let staged = if request.json["op"].as_str() == Some("commit") {
+                worker.staged(&request.json).ok()
+            } else {
+                None
+            };
+            let path = staged
+                .as_ref()
+                .map(|staged| staged.path())
+                .or_else(|| request.json["path"].as_str());
+            if path
+                .is_some_and(|path| std::fs::metadata(path).is_ok_and(|stat| fs::is_stream(&stat)))
+            {
+                let isolated = worker.clone();
+                if let Err(error) = thread::Builder::new()
+                    .spawn(move || respond(&isolated, id, request, control, Some(&waits)))
+                {
+                    fail_file_worker(&worker, id, error);
+                }
+                return;
+            }
+        }
+        respond(
+            &worker,
+            id,
+            request,
+            control,
+            (stream || check_path).then_some(&*waits),
+        );
+    };
+    if let Some(file) = serial {
+        if let Err(error) = run_in_order(jobs, file, Box::new(run)) {
+            fail_file_worker(server, id, error);
+        }
+    } else if stream {
+        if let Err(error) = thread::Builder::new().spawn(run) {
+            fail_file_worker(server, id, error);
+        }
+    } else {
+        let _ = jobs.send(Box::new(run));
+    }
 }
 
 /// Long-running commands, recursive watches, and holder RPCs must not occupy the file pool.
@@ -569,6 +712,20 @@ fn uses_dedicated_thread(op: Option<&str>) -> bool {
 }
 
 fn serve_frames(server: &Arc<Server>, input: &mut dyn Read) -> io::Result<()> {
+    let waits = Arc::<file_wait::Waits>::default();
+    #[cfg(unix)]
+    waits.start()?;
+    let result = serve_frames_with_waits(server, input, &waits);
+    #[cfg(unix)]
+    waits.close();
+    result
+}
+
+fn serve_frames_with_waits(
+    server: &Arc<Server>,
+    input: &mut dyn Read,
+    waits: &Arc<file_wait::Waits>,
+) -> io::Result<()> {
     let jobs = start_workers();
     while let Some(request) = frame::read_frame(input)? {
         match request.kind {
@@ -584,33 +741,34 @@ fn serve_frames(server: &Arc<Server>, input: &mut dyn Read) -> io::Result<()> {
                     )
                 ) =>
             {
-                // Answered here, in arrival order: through the worker pool, two writes could swap. `None`: a kept
-                // terminal's holder answers on its own.
+                // Admit input here, in arrival order: through the worker pool, two writes could swap. `None`:
+                // the target's input writer or kept holder answers without blocking this reader.
                 let reply = match request.json["op"].as_str() {
-                    Some("ptyWrite") => Some(pty::write(
+                    Some("ptyWrite") => pty::write(
                         &server.terminals,
                         &request.json,
                         request.payload,
-                    )),
-                    Some("ptyResize") => Some(pty::resize(&server.terminals, &request.json)),
-                    Some("processWrite") => Some(process::write(
+                        request.id,
+                        &server.output,
+                    ),
+                    Some("ptyResize") => pty::resize(&server.terminals, &request.json).map(Some),
+                    Some("processWrite") => process::write(
                         &server.processes,
                         &request.json,
                         request.payload,
-                    )),
-                    Some("processCloseStdin") => {
-                        Some(process::close_stdin(&server.processes, &request.json))
-                    }
-                    _ => pty::foreground(&server.terminals, &request.json, request.id).transpose(),
+                        request.id,
+                        &server.output,
+                    ),
+                    Some("processCloseStdin") => process::close_stdin(
+                        &server.processes,
+                        &request.json,
+                        request.id,
+                        &server.output,
+                    ),
+                    _ => pty::foreground(&server.terminals, &request.json, request.id),
                 };
-                match reply {
-                    Some(Ok(json)) => server.output.control(Frame::new(RESULT, request.id, json)),
-                    Some(Err(failure)) => {
-                        server
-                            .output
-                            .control(Frame::new(ERROR, request.id, failure.to_json()))
-                    }
-                    None => {}
+                if let Some(result) = reply.transpose() {
+                    server.output.control(input::reply(request.id, result));
                 }
             }
             REQUEST => {
@@ -623,7 +781,7 @@ fn serve_frames(server: &Arc<Server>, input: &mut dyn Read) -> io::Result<()> {
                     let worker = server.clone();
                     let spawned = thread::Builder::new()
                         .stack_size(16 * 1024 * 1024)
-                        .spawn(move || respond(&worker, id, request, control));
+                        .spawn(move || respond(&worker, id, request, control, None));
                     if let Err(error) = spawned {
                         server.controls.lock().unwrap().remove(&id);
                         let failure = Failure::new("spawn_error", error.to_string());
@@ -632,24 +790,15 @@ fn serve_frames(server: &Arc<Server>, input: &mut dyn Read) -> io::Result<()> {
                             .bulk(Frame::new(ERROR, id, failure.to_json()), None);
                     }
                 } else {
-                    let worker = server.clone();
-                    let serial = match request.json["op"].as_str() {
-                        Some("writeChunk") => server.file(&request.json).ok(),
-                        _ => None,
-                    };
-                    let job: Job = Box::new(move || respond(&worker, id, request, control));
-                    match serial {
-                        Some(handle) => run_in_order(&jobs, handle, job),
-                        None => {
-                            let _ = jobs.send(job);
-                        }
-                    }
+                    queue_file(server, request, control, &jobs, waits);
                 }
             }
             CANCEL => {
                 let control = server.controls.lock().unwrap().get(&request.id).cloned();
                 if let Some(control) = control {
                     control.cancel(request.json["mode"].as_str() == Some("kill"));
+                    #[cfg(unix)]
+                    waits.notify_cancel();
                 }
             }
             _ => {}
@@ -749,7 +898,7 @@ fn main() {
                 eprintln!("pi-env: {error}");
                 std::process::exit(1);
             }
-            // Request threads may still be blocked (a FIFO open, a connect); nothing is left to answer them.
+            // Request threads may still be winding down; nothing is left to answer them.
             std::process::exit(0);
         }
         Some("--version") => println!("pi-env {VERSION}"),
@@ -806,6 +955,7 @@ mod tests {
         let file = Arc::new(FileHandle {
             file: File::open(&file_path).unwrap(),
             path: file_path.to_string_lossy().into_owned(),
+            stream: false,
             failed: AtomicBool::new(false),
             serial: Mutex::new(Serial::default()),
         });
@@ -834,7 +984,7 @@ mod tests {
         // Late handle inserts after close are rejected with `EBADF` and do not populate `handles`.
         let late_file = File::open(&file_path).unwrap();
         let err = retained
-            .insert_file(late_file, file_path.to_str().unwrap())
+            .insert_file(late_file, file_path.to_str().unwrap(), false)
             .unwrap_err();
         assert_eq!(err.code, "EBADF");
         assert!(retained.handles.lock().unwrap().is_empty());

@@ -294,6 +294,8 @@ export class AgentSessionRuntime {
 		this.beforeSessionInvalidate?.();
 		this.trackRetirement(session.dispose());
 		this.state = { kind: "tornDown", parts };
+		// A replacement reads settings from disk. A previous write can still be waiting for its lock.
+		await session.settingsManager.flush();
 	}
 
 	private trackRetirement(cleanup: Promise<void> | void): void {
@@ -692,7 +694,7 @@ export class AgentSessionRuntime {
 		}
 		const { modelRuntime, ownsModelRuntime } = parts.services;
 		const cleanup = ownsModelRuntime ? modelRuntime.dispose() : modelRuntime.settleCredentialWrites();
-		const settling = settleRuntimeCleanup(cleanup, ...this.retiredCleanups);
+		const settling = settleRuntimeCleanup(parts.session.settingsManager.flush(), cleanup, ...this.retiredCleanups);
 		this.retiredCleanups.clear();
 		await settling;
 	}

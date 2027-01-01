@@ -80,6 +80,7 @@ say) keeps its holders in that job, which may end them with the connection.
 
 ```ts
 const terminal = await openTerminal(connection, { cwd, cols: 80, rows: 24, keep: { scope: "pi-roam" }, onData });
+await terminal.write("pwd\r");
 // Later, from another connection:
 const [kept] = await listTerminals(connection, "pi-roam");
 const again = await attachTerminal(connection, { scope: "pi-roam", id: kept.id, from: seen, onData });
@@ -103,8 +104,16 @@ const server = await openProcess(connection, {
 	argv: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."],
 	onStdout: (bytes) => parser.push(bytes),
 });
-server.write(`${JSON.stringify(initialize)}\n`);
+await server.write(`${JSON.stringify(initialize)}\n`);
 ```
+
+Await `write()` before producing more input to a process or terminal. A current daemon resolves it after writing
+the bytes to the remote pipe or terminal, so a slow reader paces the caller. Calls that ignore the promise still run
+in order, but their data stays buffered by the SDK until sent. `await server.closeStdin()` sends EOF after prior
+writes. A failed write may already have delivered a prefix. Older daemons and older kept terminal holders report
+delivery to their queue instead (see [input acknowledgements](docs/protocol.md#input-acknowledgements)).
+Emulators can call `terminal.reply(bytes)` from synchronous callbacks: adjacent replies are batched in input order
+without a completion promise, and unsent replies are discarded when the attachment ends.
 
 `connectionFetch(connection, options)` returns a standard `fetch` whose requests leave from the connection's machine,
 so servers only it reaches (its `localhost`, a VPN it is in) answer ([docs/http.md](docs/http.md)): the operating

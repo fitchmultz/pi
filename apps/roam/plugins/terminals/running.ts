@@ -54,8 +54,13 @@ const RING_BYTES = 1024 * 1024;
 /** How often a terminal's `outputAt` is published at most. */
 const OUTPUT_AT_MS = 1000;
 
-/** Input held while the machine can't be reached, at most: past it the oldest goes. */
+/** Input from older viewers while the machine can't be reached, at most: past it the oldest goes. */
 const PENDING_INPUT = 64 * 1024;
+
+type PendingInput = {
+	readonly bytes: Uint8Array;
+	readonly done?: PromiseWithResolvers<void>;
+};
 
 /** One terminal the server holds. */
 export class RunningTerminal {
@@ -86,7 +91,7 @@ export class RunningTerminal {
 	/** The wait before the next `outputAt` may be published; output meanwhile publishes at its end. */
 	#outputPause: ReturnType<typeof setTimeout> | undefined;
 	#outputSince = false;
-	#pending: Uint8Array[] = [];
+	readonly #pending = new Set<PendingInput>();
 	#pendingBytes = 0;
 	#closed = false;
 	/**
@@ -164,8 +169,12 @@ export class RunningTerminal {
 		}
 		this.#next = attach.from;
 		if (this.#vt.cols !== attach.cols || this.#vt.rows !== attach.rows) remote.resize(this.#vt.cols, this.#vt.rows);
-		for (const bytes of this.#pending) remote.write(bytes);
-		this.#pending = [];
+		for (const { bytes, done } of this.#pending) {
+			const write = remote.write(bytes);
+			if (done) void write.then(done.resolve, done.reject);
+			else void write.catch(() => {});
+		}
+		this.#pending.clear();
 		this.#pendingBytes = 0;
 		if (attach.kind === "fresh") for (const viewer of this.#viewers) viewer.resync();
 		this.#events.screenChanged(this);
@@ -207,23 +216,42 @@ export class RunningTerminal {
 		return this.#next;
 	}
 
-	/** Input for the program: written now while attached, else held (the oldest dropped past a bound). */
-	write(bytes: Uint8Array): void {
-		if (this.#closed || this.ended) return;
+	/** Input for the program. Confirming viewers can wait for an attachment instead of filling the legacy buffer. */
+	async write(bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+		if (this.#closed || this.ended) throw new Error("Terminal input ended");
 		if (this.#attachment !== undefined) {
-			this.#attachment.write(bytes);
-			return;
+			return this.#attachment.write(bytes);
 		}
-		this.#pending.push(bytes);
+		if (signal !== undefined) {
+			signal.throwIfAborted();
+			const done = Promise.withResolvers<void>();
+			const pending = { bytes, done };
+			const abort = () => {
+				this.#pending.delete(pending);
+				done.reject(signal.reason);
+			};
+			this.#pending.add(pending);
+			signal.addEventListener("abort", abort, { once: true });
+			try {
+				return await done.promise;
+			} finally {
+				signal.removeEventListener("abort", abort);
+			}
+		}
+		this.#pending.add({ bytes });
 		this.#pendingBytes += bytes.length;
-		while (this.#pendingBytes > PENDING_INPUT) this.#pendingBytes -= this.#pending.shift()?.length ?? 0;
+		for (const pending of this.#pending) {
+			if (this.#pendingBytes <= PENDING_INPUT) break;
+			if (pending.done) continue;
+			this.#pending.delete(pending);
+			this.#pendingBytes -= pending.bytes.length;
+		}
 	}
 
 	/** A viewer's person's input: that viewer drives the terminal from now on, in a drive of its own (the file's head). */
-	input(viewer: ViewerSink, bytes: Uint8Array): void {
-		if (this.#closed || this.ended) return;
-		if (this.#driver?.viewer !== viewer) this.#drive(viewer);
-		this.write(bytes);
+	async input(viewer: ViewerSink, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+		if (!this.#closed && !this.ended && this.#driver?.viewer !== viewer) this.#drive(viewer);
+		return this.write(bytes, signal);
 	}
 
 	/** Resizes the terminal for drive `drive`, only while it is the current one (see the file's head). */
@@ -255,7 +283,7 @@ export class RunningTerminal {
 		this.#vt.setColors(colorsOf(this.#palette));
 		const { scheme } = this.#palette;
 		if (before !== scheme && this.#vt.mode(2031)) {
-			this.write(new TextEncoder().encode(`\x1b[?997;${scheme === "dark" ? 1 : 2}n`));
+			void this.write(new TextEncoder().encode(`\x1b[?997;${scheme === "dark" ? 1 : 2}n`)).catch(() => {});
 		}
 	}
 
@@ -291,6 +319,7 @@ export class RunningTerminal {
 		this.row = row;
 		this.#replayPending = false;
 		this.#attachment = undefined;
+		this.#endInput();
 		this.#letViewers((viewer) => viewer.end(exitCode));
 		this.#events.screenChanged(this);
 		this.#poke();
@@ -316,6 +345,7 @@ export class RunningTerminal {
 		if (this.#closed) return;
 		this.#closed = true;
 		this.#attachment = undefined;
+		this.#endInput();
 		clearTimeout(this.#outputPause);
 		this.#letViewers(tell);
 		this.#poke();
@@ -349,6 +379,12 @@ export class RunningTerminal {
 		for (const waiter of this.#waiters) waiter();
 	}
 
+	#endInput(): void {
+		for (const { done } of this.#pending) done?.reject(new Error("Terminal input ended"));
+		this.#pending.clear();
+		this.#pendingBytes = 0;
+	}
+
 	#newVt(cols: number, rows: number): VtTerminal {
 		return this.#ghostty.terminal({
 			cols,
@@ -358,7 +394,7 @@ export class RunningTerminal {
 			colorScheme: () => this.#palette.scheme,
 			// The program's queries are answered here, never by a page; a replayed one was answered long ago.
 			onReply: (bytes) => {
-				if (!this.#replaying) this.#attachment?.write(bytes);
+				if (!this.#replaying) this.#attachment?.reply(bytes);
 			},
 		});
 	}
