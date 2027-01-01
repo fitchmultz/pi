@@ -47,7 +47,6 @@ import {
 import {
 	type ComponentType,
 	memo,
-	type RefObject,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -77,27 +76,27 @@ export type TriggerNamed = { readonly at: TriggerText; readonly chip: MessageChi
 
 /**
  * The composer's completions, where the composer writes, each mention source rendered once per place it looks in
- * (`scopes`, the composer's own first); renders inside a `Composer.Root`. `named` holds the mention the text at the
+ * (`scopes`, the composer's own first); renders inside a `Composer.Root`. `onNamed` reports the mention the text at the
  * last trigger typed names, kept when the trigger's match ends (a press on Send takes the field's focus and closes the
  * list) and dropped at Escape, which leaves the words as they are; its reader checks they are still there.
  */
 export function MessageSuggestions(props: {
 	readonly where: MentionWhere;
 	readonly scopes: Scopes;
-	readonly named: RefObject<TriggerNamed | undefined>;
+	readonly onNamed: (named: TriggerNamed | undefined) => void;
 }) {
 	const parts = useRegistry(ComposerParts);
 	const entries = useMemo(() => suggestionParts(parts), [parts]);
 	const match = Composer.useSuggestionMatch(entries.triggers);
 	// Where the person closed the list (a pick, Escape, a click outside): that trigger stays closed, its sources gone.
 	const [closed, setClosed] = useState<number | undefined>(undefined);
-	const { named } = props;
+	const { onNamed } = props;
 	const onClosed = useCallback(
 		(at: number, reason: ComposerSuggestionsChangeReason) => {
-			if (reason === "escape-key") named.current = undefined;
+			if (reason === "escape-key") onNamed(undefined);
 			setClosed(at);
 		},
-		[named],
+		[onNamed],
 	);
 	if (match === null && closed !== undefined) setClosed(undefined);
 	const open = match !== null && match.range.start !== closed;
@@ -105,8 +104,8 @@ export function MessageSuggestions(props: {
 		<Matching
 			key={`${match.character}:${match.range.start}`}
 			match={match}
-			named={named}
 			onClosed={onClosed}
+			onNamed={onNamed}
 			parts={entries.byCharacter.get(match.character) ?? NO_PARTS}
 			scopes={props.scopes}
 			where={props.where}
@@ -203,7 +202,7 @@ function Matching(props: {
 	readonly parts: readonly TableItem<SuggestionPart>[];
 	readonly where: MentionWhere;
 	readonly scopes: Scopes;
-	readonly named: RefObject<TriggerNamed | undefined>;
+	readonly onNamed: (named: TriggerNamed | undefined) => void;
 	readonly onClosed: (at: number, reason: ComposerSuggestionsChangeReason) => void;
 }) {
 	const text = useMessageText();
@@ -240,12 +239,11 @@ function Matching(props: {
 		insert([chipOf(spaced), " "], { at: { start, end }, reason: "imperative-action" });
 	}, [spaced, start, end, insert]);
 	const atSend = query === "" || query.endsWith(" ") ? undefined : namedBy(seen, query);
-	const { named } = props;
+	const { onNamed } = props;
 	// No cleanup: the match ends when the field loses its focus, also to a press on Send, which still sends it.
 	useLayoutEffect(() => {
-		named.current =
-			atSend === undefined ? undefined : { at: { start, end, text: character + query }, chip: chipOf(atSend) };
-	}, [named, atSend, start, end, character, query]);
+		onNamed(atSend === undefined ? undefined : { at: { start, end, text: character + query }, chip: chipOf(atSend) });
+	}, [onNamed, atSend, start, end, character, query]);
 	return (
 		<>
 			{list.sources.map((source) => (

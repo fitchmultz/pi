@@ -78,12 +78,14 @@ import {
 	type Row,
 	type RunHeadRow,
 	rowHasEntry,
+	sameFailure,
 	scrollAnchor,
 	scrollAnchorAlias,
 	streamingParts,
 	type TailRow,
 	tailRows,
 	withRunHeads,
+	withStoppedRun,
 } from "./rows.ts";
 import { SelectionReply } from "./selection-reply.tsx";
 import { SendersContext, useSenders } from "./senders.ts";
@@ -416,30 +418,31 @@ function Conversation(
 	const tail = useTail(model.live, keys, last, standalone, detail, hiddenTools(cards));
 	useArrivals(model, session, committed, cards);
 	const busy = useSyncExternalStore(useSliceSubscribe(model.live, "busy"), () => model.live.get("busy"));
+	const failure = useSyncExternalStore(useSliceSubscribe(model.live, "failure"), () => model.live.get("failure"));
 	// Whether the streaming answer has words: a boolean, so a token renders nothing here.
 	const answering = useSyncExternalStore(useSliceSubscribe(model.live, "answer"), () => {
 		const answer = model.live.get("answer");
 		return answer !== undefined && streamingParts(answer).text;
 	});
 	// That row as the run's line while the agent works: a new object only when one of them changes. At detail 1 words
-	// being written may still be a note of the run: its line goes on. A trailing failed answer gets recovery actions
-	// while the conversation is idle and no live row supersedes it; a queued follow-up does not (Retry continues it).
+	// being written may still be a note of the run: its line goes on. The newest run's settlement identifies a
+	// terminal failure or Stop while idle; a queued follow-up does not supersede either.
 	const index = goingIndex(committed);
 	const line = committed[index]!;
-	const activeFailed =
-		!busy && line.kind === "failed" && index === committed.length - 1 && tail.every((row) => row.kind === "queued");
-	const current = useMemo(
-		() => (activeFailed ? { ...line, latest: true as const } : goingRow(line, busy, answering && detail !== 1)),
-		[line, activeFailed, busy, answering, detail],
-	);
+	const activeFailed = !busy && line === last && sameFailure(line, failure);
+	const stoppedTask = !busy && failure?.reason === "aborted" ? failure.taskId : undefined;
+	const current = useMemo(() => {
+		if (activeFailed && line.kind === "failed") return { ...line, latest: true as const };
+		return goingRow(line, busy, answering && detail !== 1);
+	}, [line, activeFailed, busy, answering, detail]);
 	const { handed } = props;
 	const hasRunHead = useComponent(RunHead) !== undefined;
 	const [heads] = useState(() => new RowCache<RunHeadRow>());
 	const rows = useMemo<readonly AnyRow[]>(() => {
-		const shown = orderLiveRows(committed, index, current, tail);
+		const shown = withStoppedRun(orderLiveRows(committed, index, current, tail), stoppedTask);
 		const all = handed.length === 0 ? shown : [...shown, ...handed.map(handedRow)];
 		return hasRunHead ? withRunHeads(all, heads) : all;
-	}, [committed, index, current, tail, handed, hasRunHead, heads]);
+	}, [committed, index, current, tail, stoppedTask, handed, hasRunHead, heads]);
 	// The host's callbacks, read when used (an answer shown, a press): a new function each render of the host re-renders
 	// no row. Written after each commit: a render React drops never reaches them.
 	const host = useRef(props);
@@ -677,7 +680,7 @@ function useTail(
 	const previous = useRef<readonly TailRow[]>([]);
 	const subscribe = useCallback(
 		(listener: () => void) => {
-			const keys = ["answer", "queued", "compactions", "failure", "busy"] as const;
+			const keys = ["answer", "retry", "queued", "compactions", "failure", "busy"] as const;
 			// A running script's calls come and go with its nested slots: followed only where a tool is standalone.
 			const stops = (standalone.size === 0 ? keys : [...keys, "nested" as const]).map((key) =>
 				live.subscribe(key, listener),
@@ -692,6 +695,7 @@ function useTail(
 		const rows = tailRows(
 			{
 				answer: live.get("answer"),
+				retry: live.get("retry"),
 				busy: live.get("busy"),
 				failure: live.get("failure"),
 				compactions: live.get("compactions"),

@@ -11,7 +11,7 @@ import { CallRow } from "./call-row.tsx";
 import { EdgeRow, GapRow } from "./edge-row.tsx";
 import { EntryRow } from "./entry-row.tsx";
 import { HandedRow } from "./handed-row.tsx";
-import { FailedRow, QueuedRow, RunFailedRow, TruncatedRow } from "./live-rows.tsx";
+import { FailedRow, QueuedRow, RetryingRow, RunFailedRow, TruncatedRow } from "./live-rows.tsx";
 import { MarkerRow } from "./marker-row.tsx";
 import { LiveNestedRow, NestedRow } from "./nested-row.tsx";
 import { ResultsRow } from "./results-row.tsx";
@@ -78,9 +78,12 @@ export const RowView = memo(function RowView({
 			return <EntryRow entry={row.entry} expand={expand} />;
 		case "marker":
 		case "compacting":
+		case "stopped":
 			return <MarkerRow row={row} />;
 		case "failed":
-			return <FailedRow entry={row.entry} latest={row.latest === true} />;
+			return <FailedRow earlier={row.earlier} entry={row.entry} latest={row.latest === true} />;
+		case "retrying":
+			return <RetryingRow detail={row.detail} />;
 		case "truncated":
 			return <TruncatedRow entry={row.entry} />;
 		case "run-head":

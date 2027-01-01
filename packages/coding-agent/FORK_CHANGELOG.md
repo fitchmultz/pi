@@ -15,6 +15,7 @@
 ### Added
 
 - Export `isSkippedAssistantTurn` from the SDK so transcript consumers can share Pi's provider replay rules.
+- Aborted `agent_settled` extension events report which custom messages Pi still holds, so extensions can recover withdrawn messages without duplicating retained ones.
 - Managed workers report their running Pi build and loaded Git package revisions immediately after restart, before the next prompt.
 - Extension `agent_start` and `session_compact` events can preview unjournaled input selected for the next request through `event.pendingMessages`.
 - [Native run lifecycle observations](docs/extensions.md#native-run-lifecycle-fitch-pi) report foreground run boundaries, retry waits and outcomes, and automatic compaction on `pi.events` without writing to the session journal.
@@ -164,6 +165,7 @@
 - Automatic compaction uses the routed model's reserve and retention settings. Pi rechecks the route after applying user corrections and budgets the request prepared by SDK middleware.
 - Stop returns unstarted input to its queue. Escape restores it to the editor with attachments, while Alt+Up still edits only input not yet selected.
 - Prompts and turn-triggering reports submitted during manual compaction run after the summary in queue order. Stopped input survives a working-session restore without restarting the run.
+- Keep queue counts and edit shortcuts visible in short fullscreen terminals, and mark multiline previews and unsent drafts.
 - Enter and Alt+Enter preserve unsent drafts and attachments if preparation fails. Use Alt+Up to recover an older draft when you have already started another.
 - RPC returns one failure response for input cancelled before acceptance, including prompts deferred while the previous run settles.
 - Extensions can type-check against current Node path definitions without importing browser-only image or Google SDK types.

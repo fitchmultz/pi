@@ -2743,7 +2743,17 @@ export class AgentSession {
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
 			this._cacheWarmer?.onAgentSettled();
-			await runner.emit({ type: "agent_settled", aborted });
+			if (aborted && runner.hasHandlers("agent_settled")) {
+				const { steering, followUp } = this.agent.getQueuedMessages();
+				const pendingCustomMessages = [
+					...[...steering, ...followUp].filter((message) => message.role === "custom"),
+					...this._compactionInputs.flatMap((input) => (input.kind === "custom" ? [input.payload.message] : [])),
+					...this._pendingNextTurnMessages,
+				].map(({ customType, details }) => ({ customType, details }));
+				await runner.emit({ type: "agent_settled", aborted, pendingCustomMessages });
+			} else {
+				await runner.emit({ type: "agent_settled", aborted });
+			}
 			this._emit({ type: "agent_settled", aborted });
 		} finally {
 			this._settledEmission = undefined;

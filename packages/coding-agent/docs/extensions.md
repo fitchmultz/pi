@@ -761,6 +761,8 @@ Inside `before_agent_start`, `event.systemPrompt` and `ctx.getSystemPrompt()` bo
 
 In Fitch Pi, `agent_start` exposes the same optional `event.pendingMessages` preview for the startup batch and eligible steering. Read the latest preview inside the handler: earlier handlers may have queued more input. Use it in place of older pending-input estimates, not in addition to them.
 
+On an aborted Fitch Pi run, the `agent_settled` extension event captures `event.pendingCustomMessages` before any settled handler runs. Each entry exposes only `customType` and `details`. It includes retained custom messages from both steering and follow-up queues regardless of delivery mode, including selections restored during cancellation, plus custom messages still held for manual compaction or the next turn. For a message without a journal receipt, this lets an extension tell whether Pi still holds it. `[]` means none are held; the field is absent on normal settlement or on hosts without this extension signal. It is not part of the session subscription or RPC event.
+
 ```typescript
 pi.on("agent_start", async (_event, ctx) => {});
 

@@ -404,7 +404,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 	// Where a send outside a session goes on once its host handed it over: the page, so it goes on when the composer goes.
 	const host = useHost();
 	// The mention the text at the open trigger names: a send makes it a chip.
-	const named = useRef<TriggerNamed | undefined>(undefined);
+	const [named, setNamed] = useState<TriggerNamed>();
 	// How a send goes while Send's menu, Queue/Steer buttons, or a key submits it (`sendAs`); else a press of Send
 	// steers, to whom chat mode says.
 	const picked = useRef<
@@ -416,17 +416,19 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 		(value: Message, details: ComposerSubmitDetails) => {
 			// A shortcut or form can submit even with Send disabled. Don't clear or queue this draft.
 			if (latest.current.chatPending) return;
-			const at = named.current;
-			named.current = undefined;
+			setNamed(undefined);
 			// Elanor sends on no key of its own (`onPromptKey`): a press of Send and a form's submit steer, to whom chat mode
 			// says.
 			const whenBusy = picked.current?.whenBusy ?? "steer";
-			const how = { whenBusy, to: picked.current?.to ?? modeTo(latest.current.props.chat) };
-			const words = (at === undefined ? undefined : withChipAt(value, at.at, at.chip)) ?? value;
-			const message = withAttachedQuotes(words, store.read().value);
+			const requested = picked.current?.to ?? modeTo(latest.current.props.chat);
+			const message = withAttachedQuotes(withNamedMention(value, named), store.read().value);
 			// Enter submits even when the send button is disabled: drop an empty message here. A file is something sent,
 			// whatever its name (its chip reads as its name until it lands).
 			const parts = toParts(message);
+			const session = latest.current.props.where.session;
+			const to =
+				requested === "people" && session !== undefined && mentionsOwnAgent(parts, session) ? "agent" : requested;
+			const how = { whenBusy, to };
 			if (!message.some(isUpload) && parts.every((part) => typeof part === "string" && part.trim() === "")) return;
 			// A failed upload sends nothing: its notice stays (spec, "Send with a failed file"); nor one the code before a
 			// reload started: its notice says to wait or remove it.
@@ -507,7 +509,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 					sendOutside(sending.files);
 			}
 		},
-		[store, uploads, touch, t, host, classifyFailure, attemptSend],
+		[store, uploads, touch, t, host, classifyFailure, attemptSend, named],
 	);
 	// Elanor's `submit` calls `onSubmit` at once, or not at all. `to` left out: to whom chat mode says.
 	const sendAs = useCallback((whenBusy: WhenBusy, to?: SendTo, fromClick?: boolean) => {
@@ -523,8 +525,8 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 	const isSendOther = useKeyMatch(SendOther);
 	const isChatMode = useKeyMatch(ChatMode);
 	// The field's own keys, the person's to change: Queue queues, Send steers (not on a touch screen, where Enter adds a
-	// line and only the send button sends); with chat mode, Send other sends the other way (to Pi while it is on, to
-	// the people while it is off) and Chat mode switches it. Elanor's own key (`submitShortcut`, mod+Enter) is held
+	// line and only the send button sends); with chat mode, Send other sends the other way unless the draft names @Pi,
+	// which always goes to Pi, and Chat mode switches it. Elanor's own key (`submitShortcut`, mod+Enter) is held
 	// back when it is none of them, so only the person's keys send; any other key goes on to Elanor's editor (a line, a
 	// chip's Backspace).
 	const onPromptKey = useCallback(
@@ -702,6 +704,7 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 					) : null}
 					<SendOrStop
 						chatOn={chatOn === true}
+						named={named}
 						other={chatOn === undefined ? undefined : otherTo(chatOn)}
 						sendAs={menu}
 						session={where.session}
@@ -727,13 +730,14 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 			chatOn,
 			chatToggle,
 			store,
+			named,
 		],
 	);
 	// The completions look in the composer's place and in the places the draft's chips add.
 	const { location } = props;
 	const scopes = useChipScopes(store, where, location);
 	const suggestions = useMemo(
-		() => (suggesting ? <MessageSuggestions named={named} scopes={scopes} where={where} /> : null),
+		() => (suggesting ? <MessageSuggestions onNamed={setNamed} scopes={scopes} where={where} /> : null),
 		[where, scopes, suggesting],
 	);
 	const marks = useMemo(
@@ -983,8 +987,9 @@ function StoppingPanel({
 function SendOrStop({
 	stop,
 	sendAs,
-	other,
+	other: alternate,
 	chatOn,
+	named,
 	session,
 	store,
 }: {
@@ -993,6 +998,7 @@ function SendOrStop({
 	/** Whom Send's menu offers to send to the other way, with chat mode (`ComposerProps.chat`). */
 	readonly other: SendTo | undefined;
 	readonly chatOn: boolean;
+	readonly named: TriggerNamed | undefined;
 	readonly session: SessionId | undefined;
 	readonly store: DraftStore;
 }) {
@@ -1001,11 +1007,15 @@ function SendOrStop({
 	const hasQuote = useSyncExternalStore(store.subscribe, () => store.read().value.some(isAttachedQuote));
 	const ready = !empty || hasQuote;
 	const disabled = useContext(ChatPending) || !ready;
-	// Boolean selector: React skips re-renders unless chat-mode targeting actually flips (inserting/removing @Pi).
-	const targetsAgent = useSyncExternalStore(
+	// Match submission, including a completion that will become a chip when Send is pressed.
+	const mentionsPi = useSyncExternalStore(
 		store.subscribe,
-		() => !chatOn || session === undefined || mentionsOwnAgent(toParts(store.read().value), session),
+		() =>
+			session !== undefined &&
+			mentionsOwnAgent(toParts(withNamedMention(editorWords(store.read().value), named)), session),
 	);
+	const targetsAgent = !chatOn || mentionsPi;
+	const other = mentionsPi ? undefined : alternate;
 	if (stop !== undefined) {
 		return (
 			<div className={styles.workingActions} data-composer-working-actions="">
@@ -1033,7 +1043,14 @@ function SendOrStop({
 							>
 								{t("queue")}
 							</Button>
-							<SendMenu disabled={disabled} key="steer" other={other} sendAs={sendAs} working={targetsAgent} />
+							<SendMenu
+								disabled={disabled}
+								key="steer"
+								other={other}
+								sendAs={sendAs}
+								targetsAgent={targetsAgent}
+								working
+							/>
 						</>
 					)
 				) : null}
@@ -1053,7 +1070,14 @@ function SendOrStop({
 	return sendAs === undefined ? (
 		<Composer.Submit aria-label={t("send")} data-composer-send="" disabled={disabled} key="send" />
 	) : (
-		<SendMenu disabled={disabled} key="send" other={other} sendAs={sendAs} />
+		<SendMenu
+			disabled={disabled}
+			key="send"
+			other={other}
+			sendAs={sendAs}
+			targetsAgent={targetsAgent}
+			working={false}
+		/>
 	);
 }
 
@@ -1117,6 +1141,11 @@ function EventNotice({ text, onClose }: { readonly text: string; readonly onClos
 			<Notice.Close aria-label={t("close")} />
 		</Notice.Root>
 	);
+}
+
+/** Apply the completion only if its text still occupies the original editor range. */
+function withNamedMention(value: Message, named: TriggerNamed | undefined): Message {
+	return named === undefined ? value : (withChipAt(value, named.at, named.chip) ?? value);
 }
 
 /** Whom a send goes to as chat mode says: the people while it is on, else (none given too) the agent. */

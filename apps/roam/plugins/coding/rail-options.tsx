@@ -55,7 +55,7 @@ export function RailOptions({
 				<Menu.Positioner align="end" sideOffset={4}>
 					<Menu.Popup data-coding-rail-options-menu="">
 						<Menu.Group>
-							<Menu.GroupLabel>{t("showFiles")}</Menu.GroupLabel>
+							<Menu.GroupLabel>{t("railThings")}</Menu.GroupLabel>
 							{STATES.map(([state, label]) => (
 								<Menu.Item
 									aria-checked={model.thingsShown === state}

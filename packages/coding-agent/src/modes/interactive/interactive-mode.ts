@@ -50,7 +50,6 @@ import {
 	setKeybindings,
 	type Terminal,
 	Text,
-	TruncatedText,
 	type TUI,
 	TuiAltScreen,
 	TuiMainScreen,
@@ -135,7 +134,7 @@ import { isMediaContent, isQueuedPrompt, promptAttachments } from "../../core/pr
 import { findMatchingProviders } from "../../core/provider-matching.ts";
 import { RADIUS_PROVIDER_ID } from "../../core/radius.ts";
 import { planRadiusMcpServer } from "../../core/radius-mcp.ts";
-import { parseReplyBlock, replyInsertion } from "../../core/reply-block.ts";
+import { replyInsertion } from "../../core/reply-block.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import {
 	formatMissingSessionCwdPrompt,
@@ -258,11 +257,12 @@ import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
-import { attachmentLabels, UserMessageComponent } from "./components/user-message.ts";
+import { UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { editInExternalEditor, withExternalEditor } from "./external-editor.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getModelSearchPenalty, getModelSearchText } from "./model-search.ts";
+import { populatePendingQueue } from "./pending-messages.ts";
 import { ProgramResumeReporter } from "./program-resume-reporter.ts";
 import { type BlockedStatus, dialogBlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
 import { shareSession } from "./session-share.ts";
@@ -430,6 +430,10 @@ type EditorSubmission = {
 	kind: "pending" | "accepted" | "rejected" | "recovered";
 };
 
+function rejectedPrompts(submissions: ReadonlySet<EditorSubmission>): CompactionQueuedMessage[] {
+	return [...submissions].flatMap(({ prompt, kind }) => (kind === "rejected" ? [prompt] : []));
+}
+
 function isCompactionQueuedMessage(value: unknown): value is CompactionQueuedMessage {
 	return isQueuedPrompt(value) && "mode" in value && (value.mode === "steer" || value.mode === "followUp");
 }
@@ -454,16 +458,6 @@ function readDraft(
 		return "";
 	});
 	return { text: caption.trim(), ...promptAttachments(media.length ? media : undefined) };
-}
-
-function queuedMessagePreview({ text: message, images, attachments }: QueuedPrompt): string {
-	const labels = attachmentLabels(attachments ?? images ?? [], "queue");
-	const prefix = labels ? `${labels} ` : "";
-	const block = parseReplyBlock(message);
-	if (!block) return prefix + message;
-	const reply = block.reply.trim().replace(/\s+/g, " ");
-	const quote = block.quote.trim().replace(/\s+/g, " ");
-	return prefix + (reply ? `${reply} · “${quote}”` : `“${quote}”`);
 }
 
 type CompactionCostNotice = {
@@ -964,6 +958,7 @@ export class InteractiveMode {
 	private documentContainer: Container;
 	private transcriptScrollView: TuiLayouts.ScrollView | undefined;
 	private fullscreenLayoutRoot: Component | undefined;
+	private pendingSummaryContainer: Container;
 	private pendingMessagesContainer: Container;
 	private statusContainer: Container;
 	private defaultEditor: CustomEditor;
@@ -1228,6 +1223,7 @@ export class InteractiveMode {
 		this.documentContainer.addChild(this.headerContainer);
 		this.documentContainer.addChild(this.loadedResourcesContainer);
 		this.documentContainer.addChild(this.chatContainer);
+		this.pendingSummaryContainer = new Container();
 		this.pendingMessagesContainer = new Container();
 		this.statusContainer = new Container();
 		this.widgetContainerAbove = new Container();
@@ -1560,6 +1556,7 @@ export class InteractiveMode {
 		this.renderer = nextUi;
 		nextUi.addInputListener(this.guardWorkingSessionInput);
 		this.mountInteractiveTui(nextUi, components);
+		this.updatePendingMessagesDisplay();
 		// Regular mode mounted the entire branch. Keep live components and release only offscreen history.
 		if (nextUi instanceof TuiAltScreen) nextUi.scheduleScrollbackTrim(this.trimTranscriptForCompaction);
 		if (startRenderer || previousWidth !== Math.max(1, terminal.columns)) nextUi.invalidate();
@@ -1601,6 +1598,7 @@ export class InteractiveMode {
 		this.renderWidgets(); // Initialize with default spacer
 		const viewport = createChatViewport({
 			document: this.documentContainer,
+			pendingSummary: this.pendingSummaryContainer,
 			pendingMessages: this.pendingMessagesContainer,
 			status: this.statusContainer,
 			widgetsAbove: this.widgetContainerAbove,
@@ -2900,9 +2898,7 @@ export class InteractiveMode {
 			},
 			capture: () => {
 				const draft = this.editor.getExpandedText?.() ?? this.editor.getText();
-				const rejectedEditorPrompts = [...this.editorSubmissions].flatMap(({ prompt, kind }) =>
-					kind === "rejected" ? [prompt] : [],
-				);
+				const rejectedEditorPrompts = rejectedPrompts(this.editorSubmissions);
 				return {
 					tuiMode: this.options.tuiMode,
 					pendingUserInputs: this.pendingUserInputs,
@@ -3087,6 +3083,7 @@ export class InteractiveMode {
 		disposeTranscript(this.chatContainer, this.pendingTools);
 		this.lastFailedTurnComponents = [];
 		this.activeRetryErrorComponents = [];
+		this.pendingSummaryContainer.clear();
 		this.pendingMessagesContainer.clear();
 		this.pendingBashComponents = [];
 		this.compactionQueuedMessages = [];
@@ -6377,37 +6374,25 @@ export class InteractiveMode {
 	}
 
 	private updatePendingMessagesDisplay(): void {
+		this.pendingSummaryContainer.clear();
 		this.pendingMessagesContainer.clear();
 		for (const component of this.pendingBashComponents) this.pendingMessagesContainer.addChild(component);
 		const submitted = this.session.getSubmittedSteeringPrompts();
 		const { steering: steeringMessages, followUp: followUpMessages } = this.getAllQueuedMessages();
-		const editable = steeringMessages.length > 0 || followUpMessages.length > 0;
-		if (submitted.length > 0 || editable) {
-			this.pendingMessagesContainer.addChild(new Spacer(1));
-			for (const message of submitted) {
-				const text = theme.fg("dim", `Steering (sent): ${queuedMessagePreview(message)}`);
-				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
-			}
-			for (const message of steeringMessages) {
-				const text = theme.fg("dim", `Steering: ${queuedMessagePreview(message)}`);
-				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
-			}
-			for (const message of followUpMessages) {
-				const text = theme.fg("dim", `Follow-up: ${queuedMessagePreview(message)}`);
-				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
-			}
-		}
-		if (editable) {
-			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
-			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit queued prompts`);
-			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
-		} else if (submitted.length > 0) {
-			const interrupt = this.getAppKeyDisplay("app.interrupt");
-			if (interrupt) {
-				const hintText = theme.fg("dim", `↳ ${interrupt}: stop; recover if unused`);
-				this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
-			}
-		}
+		const unsent = rejectedPrompts(this.editorSubmissions);
+		if (!submitted.length && !steeringMessages.length && !followUpMessages.length && !unsent.length) return;
+		populatePendingQueue(
+			this.renderer.mode === "fullscreen" ? this.pendingSummaryContainer : undefined,
+			this.pendingMessagesContainer,
+			{
+				submitted,
+				steering: steeringMessages,
+				followUp: followUpMessages,
+				unsent,
+				dequeueKey: this.getAppKeyDisplay("app.message.dequeue"),
+				interruptKey: this.getAppKeyDisplay("app.interrupt"),
+			},
+		);
 	}
 
 	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; scope?: "all" | "user" }): number {
@@ -6493,6 +6478,7 @@ export class InteractiveMode {
 					this.prependPromptsToEditor([prompt]);
 				} else {
 					this.editorSubmissions.add(submission);
+					this.updatePendingMessagesDisplay();
 					const dequeue = this.getAppKeyDisplay("app.message.dequeue");
 					if (dequeue) detail += ` Press ${dequeue} to recover the unsent prompt.`;
 				}

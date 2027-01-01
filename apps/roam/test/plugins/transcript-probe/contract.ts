@@ -219,3 +219,12 @@ export const TranscriptProbe = transcriptProbePlugin.remote("writer", {
 		settle: method(obj({ toolCall: str(), result: str(), goesOn: opt(bool()) })),
 	},
 });
+
+/** Controls the test model's live steering offer without settling its request. */
+export const ProbeSteering = transcriptProbePlugin.remote("steering", {
+	version: 1,
+	params: { session: SessionId },
+	hostAddress: ({ session }) => Session({ session }),
+	admission: obj({}),
+	methods: { reserve: method(), releaseOffer: method() },
+});

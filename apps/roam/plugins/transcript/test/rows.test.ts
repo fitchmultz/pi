@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { TaskId } from "@earendil-works/pi-durable";
 import { SilentTurnEntry, STAY_SILENT_TOOL_NAME } from "@earendil-works/pi-roam/v1";
 import { INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
@@ -23,7 +24,9 @@ import {
 	anchoredEntry,
 	answerKey,
 	CallCache,
+	CommittedRowState,
 	committedRows,
+	failureDetail,
 	goingIndex,
 	goingRow,
 	orderLiveRows,
@@ -37,11 +40,12 @@ import {
 	type TailRow,
 	tailRows,
 	withRunHeads,
+	withStoppedRun,
 } from "../rows.ts";
 import { spawnTile } from "../swarm-summary.ts";
 
 let id = 0;
-const entry = (kind: string, model?: object, data?: object): TranscriptItem => ({
+const entry = (kind: string, model?: object, data?: object, byTaskId?: TaskId): TranscriptItem => ({
 	kind: "entry",
 	entry: {
 		id: ++id,
@@ -49,6 +53,7 @@ const entry = (kind: string, model?: object, data?: object): TranscriptItem => (
 		kind,
 		...(model ? { model: [model] } : {}),
 		...(data ? { data } : {}),
+		...(byTaskId === undefined ? {} : { byTaskId }),
 	} as EntryRecord,
 });
 const user = (text: string) => entry("pi.user", { role: "user", content: text, timestamp: id });
@@ -334,9 +339,42 @@ describe("committed rows", () => {
 		assert.equal((rows[4] as Extract<Row, { kind: "answer" }>).final, true);
 		assert.deepEqual(
 			rows.filter((row) => row.kind === "marker").map((row) => (row as Extract<Row, { kind: "marker" }>).marks),
-			["compacted", "reset", "stopped"],
+			["compacted", "reset", "interrupted"],
 		);
 		assert.equal((rows[0] as Extract<Row, { kind: "edge" }>).more, true);
+	});
+
+	it("groups model errors by durable task across partial text and does not merge a new task", () => {
+		const failure = (task: number, timestamp: number, errorMessage: string, text?: string) =>
+			entry(
+				"pi.assistant",
+				{
+					role: "assistant",
+					content: text === undefined ? [] : [{ type: "text", text }],
+					stopReason: "error",
+					timestamp,
+					errorMessage,
+				},
+				undefined,
+				task as TaskId,
+			);
+		const items = [user("Start"), failure(9, 1001, "First problem", "Partial answer")];
+		const state = new CommittedRowState();
+		const cache = new RowCache<Row>();
+		const calls = new CallCache();
+		const build = () => committedRows(items, cache, calls, NONE, NO_RESULTS, 2, undefined, undefined, state);
+		const before = build();
+		items.push(failure(9, 1002, "Second problem"), failure(10, 1003, "Different task"));
+		const after = build();
+		const groups = after.filter((row) => row.kind === "failed");
+		assert.deepEqual(
+			groups.map((row) => [...(row.earlier ?? []), row.entry].map(failureDetail)),
+			[["First problem", "Second problem"], ["Different task"]],
+		);
+		assert.equal(
+			after.find((row) => row.kind === "answer"),
+			before.find((row) => row.kind === "answer"),
+		);
 	});
 
 	it("an append leaves every earlier row the same object; a page loaded before keeps every later row", () => {
@@ -530,7 +568,7 @@ describe("the live tail", () => {
 		const failedRow = {
 			kind: "failed",
 			key: "f:9",
-			entry: { model: [{ errorMessage: "the provider said no" }] },
+			entry: { byTaskId: 9, model: [{ errorMessage: "the provider said no" }] },
 		} as unknown as Row;
 		const failure = {
 			taskId: 9,
@@ -548,11 +586,53 @@ describe("the live tail", () => {
 			["rf:9"],
 			"no failed answer yet",
 		);
-		const other = { ...failure, detail: "connection reset" };
+		const other = { ...failure, taskId: 10 };
 		assert.deepEqual(
 			keys(tailRows(slices(undefined, { busy: false, failure: other }), new Set(), failedRow, NONE, 2, [])),
-			["rf:9"],
-			"a different failure is still reported",
+			["rf:10"],
+			"the same diagnostic from another task is still reported",
+		);
+	});
+
+	it("shows the authoritative retry signal rather than guessing from a cut-off answer", () => {
+		const retry = { from: 4, at: 6, error: "The host stopped while the model was answering" };
+		assert.deepEqual(tailRows(slices(undefined, { retry }), new Set(), STOPPED, NONE, 2, []), [
+			{ kind: "retrying", key: "retrying", detail: retry.error },
+		]);
+	});
+
+	it("keeps the stopped task's marker in place after a chat-only message", () => {
+		const taskId = 9 as TaskId;
+		const partial = (text: string, task: TaskId) =>
+			entry(
+				"pi.assistant",
+				{ role: "assistant", content: [{ type: "text", text }], stopReason: "aborted", timestamp: 1000 + id },
+				undefined,
+				task,
+			);
+		const items = [
+			user("Earlier run"),
+			partial("Interrupted by restart", 8 as TaskId),
+			user("New run"),
+			partial("Partial answer", taskId),
+			entry(ChatEntry.kind, undefined, {
+				author: { kind: "person", person: "p-1", name: "Anna" },
+				said: "Just for the people",
+			}),
+		];
+		const committed = committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
+		const rows = withStoppedRun(committed, taskId);
+		assert.deepEqual(keys(rows), keys(committed), "no duplicate marker or move past chat");
+		assert.deepEqual(
+			rows.flatMap((row) => (row.kind === "marker" ? [row.marks] : [])),
+			["interrupted", "stopped"],
+		);
+		assert.equal(rows.at(-1)?.kind, "user");
+		assert.equal(withStoppedRun(committed, undefined), committed, "no known Stop once the live outcome is cleared");
+		assert.deepEqual(
+			keys(withStoppedRun([ASKED], taskId)),
+			[ASKED.key, "stop:task:9"],
+			"a Stop before the first token still has a marker",
 		);
 	});
 
@@ -1656,6 +1736,6 @@ const FINAL = { kind: "answer", key: "a:3", entry: { model: [{ timestamp: 3 }] }
 const STOPPED = {
 	kind: "marker",
 	key: "stop:4",
-	entry: { model: [{ timestamp: 4 }] },
-	marks: "stopped",
+	entry: { byTaskId: 9, model: [{ timestamp: 4 }] },
+	marks: "interrupted",
 } as unknown as Row;

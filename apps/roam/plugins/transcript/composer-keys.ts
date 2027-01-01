@@ -25,8 +25,8 @@ export const Queue: Command = {
 };
 
 /**
- * Send other: the message the other way from chat mode's (to Pi while it is on, to the people while it is off),
- * steering a working agent. Only where the composer has chat mode (a session's main conversation).
+ * Send other: the message the other way from chat mode's, except that @Pi always sends to Pi.
+ * Only where the composer has chat mode (a session's main conversation).
  */
 export const SendOther: Command = {
 	id: transcriptPlugin.id("send-other"),

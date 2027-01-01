@@ -350,6 +350,25 @@
 	border-radius: 12px;
 }
 
+.diagnosticDetails {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	overflow-wrap: anywhere;
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.diagnosticDetails > summary {
+	padding-block: var(--semantic-dimension-space-gap-small);
+	cursor: pointer;
+}
+
+.diagnosticDetails > ul {
+	margin-block: 0 var(--semantic-dimension-space-gap-small);
+	padding-inline-start: var(--semantic-dimension-space-padding-large);
+	white-space: pre-wrap;
+}
+
 .noticeStrip {
 	--notice-tint: var(--semantic-color-icon-information);
 	display: flex;

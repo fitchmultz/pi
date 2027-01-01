@@ -138,7 +138,7 @@ export function ModelsRows({
 						{t("sessionDefaults")}
 						{choice === undefined ? null : (
 							<span className={rows.detail} id={summaryId}>
-								{choice.name} ·&nbsp;{choice.thinking}
+								{choice.thinking === undefined ? choice.name : `${choice.name} ·\u00a0${choice.thinking}`}
 							</span>
 						)}
 					</span>
@@ -264,15 +264,20 @@ export function ProviderList({
 }
 
 /**
- * The model Session defaults give a new session (the first offered while none is chosen), with its name and the
- * thinking level it runs at.
+ * The model Session defaults give a new session (the first offered while none is chosen), with its name and, when the
+ * model reasons (or is not offered yet), the thinking level it runs at.
  */
 function useDefaultsModel(
 	pi: WorkspaceId,
 	defaults: GlobalThing | undefined,
 	models: readonly ProviderRows[] | undefined,
-): { readonly name: string; readonly thinking: string } | undefined {
+): { readonly name: string; readonly thinking: string | undefined } | undefined {
 	const chosen = useChosenModel(pi, defaults);
 	const value = chosen === undefined ? undefined : (chosen ?? firstOffered(models));
-	return value === undefined || value === null ? undefined : shownChoice(models, value);
+	if (value === undefined || value === null) return undefined;
+	const { name, thinking } = shownChoice(models, value);
+	const offered = models
+		?.find((row) => row.provider === value.provider)
+		?.models.find((model) => model.model === value.model);
+	return { name, thinking: offered === undefined || offered.reasoning ? thinking : undefined };
 }

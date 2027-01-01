@@ -328,10 +328,11 @@ and `media` (bounded byte ranges for the server),
 "Chat mode" below), `continueRun({ expectedModel? })` (Send: continues an idle conversation after a failed run without
 duplicating its user message; `expectedModel`, an optional pick the worker must have applied at admission, as for
 `submit`), `sent({ requestId })` (Send: whether this caller's request id already names an admitted submission, an
-input or a chat write, so a page load never retries a send Durable has), `withdraw({ item })` (takes back a queued input, by its item id in
-`pi.inbox`, through Durable's abort of a queued submission: `withdrawn`, or `gone` when the run already took it from the
-queue), `returned` (followed state: the caller's queued messages Stops withdrew, live, from the conversation's
-`ReturnsDoc`) and `take({ item })` (each taken back once), `abort()` (Stop), `compact({ instructions? })` (Configure:
+input or a chat write, so a page load never retries a send Durable has), `withdraw({ item })` (takes back a queued input
+by its item id in `pi.inbox`: `withdrawn` on success, or `gone` if the input was already reserved for live steering,
+placed, or taken out of the queue), `returned` (followed state: the caller's queued messages Stops withdrew, live,
+from the conversation's `ReturnsDoc`) and `take({ item })` (each taken back once), `abort()` (Stop),
+`compact({ instructions? })` (Configure:
 Durable's manual compaction, started once the harness is ready and answered once it ended, as pi's `/compact`: refused
 "Nothing to compact yet" when there was nothing to cut, and with the error when its summary failed (else the
 transcript's marker would just go); one asked by hand at a time per conversation (a second meanwhile refused "A
@@ -403,8 +404,13 @@ being written stays plain to avoid running the highlighter on each delta. A clos
 block settles; if the answer ends without a closing fence, the last line can remain plain. An answer of only thinking
 has no answer row: its run's line reports it shown (`answeredAt`), as the read mark counts it an answer. An answer cut
 off with `stopReason: "length"` flushes its run, ends the turn, and appends a `truncated` warning row rendered with
-pi-ai's `formatTruncatedResponseNotice` (`rows/live-rows.tsx`, `TruncatedRow`). Where the conversation changed, a `marker` row
-(Elanor's `Marker`): between rules for the context (compacted, handed off, begun anew), at the start for a stop.
+pi-ai's `formatTruncatedResponseNotice` (`rows/live-rows.tsx`, `TruncatedRow`). Failed attempts from the same
+generation task share a collapsed diagnostic row; distinct diagnostics and any partial answer text remain available.
+While Durable schedules an automatic retry, the transcript says “Retrying the answer…”. It shows a terminal failure
+and applicable recovery actions only for the newest confirmed failed run. Where the conversation changed, a `marker`
+row (Elanor's `Marker`) shows between rules for the context (compacted, handed off, begun anew), or at the start for
+an interrupted answer. A confirmed abort of the newest run says “Stopped”, even with no partial answer; older
+interrupted answers do not name a cause that their entries do not record.
 A `pi.reset` entry with a note marks “Context handed off”, one without it “New context” (`rows/marker-row.tsx`).
 The transcript never prints the note or a compaction summary. A completed compaction's or a handoff's marker is
 itself a button, its words and a chevron, as a run's line is (`useOpenContext`, `steps-sheet.tsx`): in a session with
@@ -533,9 +539,11 @@ left to keep them by.
   without changing the draft; send includes them as blockquotes. The reader's own queued messages (with Send) have
   Edit and Cancel (`rows/live-rows.tsx` `OwnQueued`): small dimmed icons under the
   bubble at the footer line's start (Elanor's `Message.Actions` in `Message.Footer`), as an answer's Copy and Quote, at
-  every width. Both call `withdraw`; Edit then puts the message's words and mentions back into the composer's draft
-  (`DraftStore.takenBack`: before what is written there, the focus in the field), Cancel drops it. One the run
-  already took (`gone`) stays as it is, and the composer says so above the field.
+  every width. Both call `withdraw` and put the message's words and mentions, including attached file mentions, back
+  before what's already in the draft, then focus the field (`DraftStore.takenBack`). A drawn input has no editable
+  draft: Cancel removes it from the queue. A steer reserved for live delivery shows **Sending…** without Edit or
+  Cancel. If the provider releases the steer back to the queue, the actions return. If a withdrawal loses the race
+  (`gone`), the composer says it couldn't take back the message and adds nothing to the draft.
 - `RunLine { session, conversation, run, root, children }` (`rows/run-row.tsx`): around each run's line, its `children`;
   built in it draws them. A plugin's draws the run its own way from `run` (`run-source.ts`: its steps as plain values,
   live, a step's object the same while nothing of it changes); nothing of the run is read until it asks, so the built-in

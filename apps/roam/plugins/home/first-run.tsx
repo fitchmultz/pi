@@ -537,7 +537,7 @@ function FirstAct(props: FirstActProps) {
 			return (
 				<Act
 					drawer={props.drawer}
-					head={head(<KeyIcon />, "info", t("connected"), t("global"))}
+					head={head(<KeyIcon />, "info", t("connected"), undefined)}
 					name="connected"
 					sheet="fit"
 				>
@@ -548,7 +548,7 @@ function FirstAct(props: FirstActProps) {
 			return (
 				<Act
 					drawer={props.drawer}
-					head={head(<SettingsIcon />, "info", t("sessionDefaults"), t("global"))}
+					head={head(<SettingsIcon />, "info", t("sessionDefaults"), undefined)}
 					name="defaults"
 					sheet="fit"
 				>
@@ -564,7 +564,7 @@ function FirstAct(props: FirstActProps) {
 			return (
 				<Act
 					drawer={props.drawer}
-					head={head(<KeyIcon />, "info", t("models"), t("global"))}
+					head={head(<KeyIcon />, "info", t("models"), undefined)}
 					name="models"
 					sheet="fit"
 				>
@@ -581,7 +581,7 @@ function FirstAct(props: FirstActProps) {
 			return (
 				<Act
 					drawer={props.drawer}
-					head={head(<SettingsIcon />, "info", t("sessionDefaults"), t("global"))}
+					head={head(<SettingsIcon />, "info", t("sessionDefaults"), undefined)}
 					name="defaults"
 					sheet="fit"
 				>

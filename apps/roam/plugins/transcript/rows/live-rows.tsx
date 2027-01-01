@@ -33,18 +33,20 @@ import { conversationDraft, useDraftStore } from "../draft.ts";
 import { type QueuedInput, showsQueuedInput } from "../live-store.ts";
 import { useMessageLabels } from "../message-labels.ts";
 import { messages } from "../messages.ts";
-import { isInternalUpdateAuthor } from "../rows.ts";
+import { failureDetail, isInternalUpdateAuthor } from "../rows.ts";
 import { SendersContext, SOMEONE, sameAuthor, senderOf } from "../senders.ts";
 import { type TranscriptShared, useLiveSelection, useLiveSlice, useTranscript } from "../transcript-context.ts";
 import { DrawnBody } from "./entry-row.tsx";
 import { Media } from "./media.tsx";
 import { NoticeStripView } from "./notice-strip.tsx";
+import styles from "./rows.module.css";
 import { QueuedUpdateStrip } from "./swarm-row.tsx";
 import { type MessageAction, UserMessage } from "./user-row.tsx";
 
 /**
  * Queued input `item`, while it is queued, by its sender: faded, no time; the last of a run queued the same way by one
- * sender carries the run's note (steer or follow-up). The reader's own, with Send, has Edit and Cancel (`OwnQueued`).
+ * sender carries the run's note (steer, follow-up, or sending). The reader's own, with Send, has Edit and Cancel
+ * (`OwnQueued`) until a live steer is reserved for delivery.
  */
 export function QueuedRow({ item }: { readonly item: number }) {
 	const labels = useMessageLabels();
@@ -60,7 +62,8 @@ export function QueuedRow({ item }: { readonly item: number }) {
 	const { author, content, mentions } = saidOf(queued.entry, queued.content);
 	const drawn = drawnInput(queued.entry);
 	const Render = drawn === undefined ? undefined : renderers?.get(queued.entry!.kind)?.value.component;
-	const note = shared ? undefined : labels.queued(queued.mode);
+	const sending = queued.reserved !== undefined;
+	const note = shared ? undefined : sending ? labels.sending : labels.queued(queued.mode);
 	const message = {
 		// An entry of another plugin's kind (no harness author): "Someone", as once committed; no entry at all is a
 		// plain input, placed as Durable's own `pi.user`.
@@ -88,8 +91,8 @@ export function QueuedRow({ item }: { readonly item: number }) {
 	}
 	if (message.sender.kind !== "reader" || withdraw === undefined || me?.kind !== "person")
 		return <UserMessage {...message} />;
-	// A drawn input holds no words of the reader's to edit: Cancel alone.
-	const takeBack = drawn === undefined ? "edit-cancel" : "cancel";
+	// A drawn input holds no words of the reader's to edit. A reserved steer cannot be withdrawn.
+	const takeBack = sending ? undefined : drawn === undefined ? "edit-cancel" : "cancel";
 	return <OwnQueued item={item} message={message} person={me.person} takeBack={takeBack} withdraw={withdraw} />;
 }
 
@@ -102,13 +105,19 @@ function shownInput(inputs: readonly QueuedInput[], item: number): ShownInput | 
 	return input !== undefined && showsQueuedInput(input) ? input : undefined;
 }
 
-/** Whether shown input `item` is followed by one queued the same way by the same sender (which carries the note). */
+/** Whether the next input has the same sender and status as `item` and can carry their note. */
 function sharesNext(inputs: readonly QueuedInput[], item: number): boolean {
 	const shown = inputs.filter(showsQueuedInput);
 	const at = shown.findIndex((input) => input.id === item);
 	const queued = shown[at];
 	const next = shown[at + 1];
-	if (queued === undefined || next === undefined || next.mode !== queued.mode) return false;
+	if (
+		queued === undefined ||
+		next === undefined ||
+		next.mode !== queued.mode ||
+		(next.reserved === undefined) !== (queued.reserved === undefined)
+	)
+		return false;
 	return sameAuthor(saidOf(queued.entry, queued.content).author, inputAuthor(next.entry));
 }
 
@@ -117,23 +126,23 @@ function sharesNext(inputs: readonly QueuedInput[], item: number): boolean {
  * (only its sender may): Edit puts its words and mentions back into the composer's draft, before what is written
  * there, and the focus in the field; Cancel does the same, as Pi's TUI puts queued messages back into the editor
  * rather than dropping them, so a Cancel loses nothing written (a drawn input, with no words to put back, is
- * dropped). Taken back, it leaves the queue (the view). One the run took
- * meanwhile, or a Stop withdrew, is `gone`: nothing changes, and the composer says so above the field, as it says why
- * a withdrawal failed.
+ * dropped). Taken back, it leaves the queue (the view). A live reservation may beat the call while it is out, as may
+ * placement or Stop. In that case `withdraw` changes nothing, and the composer shows that it couldn't take it back.
  */
 function OwnQueued(props: {
 	readonly message: Omit<ComponentProps<typeof UserMessage>, "actions">;
 	readonly item: number;
 	readonly person: PersonId;
 	readonly withdraw: NonNullable<TranscriptShared["withdraw"]>;
-	/** What the reader may do: take it back to edit it or cancel it, or (a drawn input) only cancel it. */
-	readonly takeBack: "edit-cancel" | "cancel";
+	/** What the reader may do: Edit and Cancel, Cancel alone (drawn input), or neither during a reservation. */
+	readonly takeBack: "edit-cancel" | "cancel" | undefined;
 }) {
 	const { t } = useMessages(messages);
 	const action = useAction();
 	const { session, conversation } = useTranscript();
 	const draft = useDraftStore(props.person, conversationDraft(session, conversation));
 	const { message, item, withdraw } = props;
+	if (props.takeBack === undefined) return <UserMessage {...message} />;
 	const takeBack = async () => {
 		const result = await action.run((ctx) => withdraw(item, ctx));
 		// Busy: the take-back pressed before is still out (its buttons show it), and its outcome is what counts.
@@ -188,30 +197,85 @@ export function RunFailedRow() {
 	);
 }
 
-/** An answer that failed: its error, with inline recovery actions while it is the active trailing failure (`latest`). */
-export function FailedRow({ entry, latest = false }: { readonly entry: EntryRecord; readonly latest?: boolean }) {
+/** The generation's diagnostics stay together; only a confirmed terminal error gets the failure treatment. */
+export function FailedRow({
+	entry,
+	earlier,
+	latest = false,
+}: {
+	readonly entry: EntryRecord;
+	readonly earlier?: readonly EntryRecord[] | undefined;
+	readonly latest?: boolean;
+}) {
 	const { t } = useMessages(messages);
 	const message = entry.model![0] as AssistantMessage;
-	const detail = message.errorMessage;
+	const detail = failureDetail(entry);
+	const words = (diagnostic: string | undefined) => {
+		const signIn = parseSignInError(diagnostic);
+		return signIn === undefined
+			? diagnostic?.trim()
+			: signIn.providerName === undefined
+				? t("signInFailed")
+				: t("signInProviderFailed", signIn.providerName);
+	};
+	const prior = [
+		...new Set(
+			earlier?.flatMap((attempt) => {
+				const raw = failureDetail(attempt);
+				if (raw === detail) return [];
+				const shown = words(raw);
+				return shown === undefined || shown.trim() === "" ? [] : [shown];
+			}),
+		),
+	];
 	if (latest) {
 		return (
 			<ActiveFailure
 				detail={detail}
 				rawDetail={detail}
+				earlier={prior}
 				provider={message.provider}
 				reason="model_error"
 				text={t("answerFailed")}
 			/>
 		);
 	}
-	const signIn = parseSignInError(detail);
-	const shown =
-		signIn === undefined
-			? detail
-			: signIn.providerName === undefined
-				? t("signInFailed")
-				: t("signInProviderFailed", signIn.providerName);
-	return <FailureNotice detail={shown} text={t("answerFailed")} />;
+	const shown = words(detail);
+	const diagnostics = shown === undefined || shown.trim() === "" || prior.includes(shown) ? prior : [...prior, shown];
+	return diagnostics.length === 0 ? (
+		<NoticeStripView text={t("answerAttemptFailed")} />
+	) : (
+		<DiagnosticDetails label={t("answerAttemptDetails")} diagnostics={diagnostics} />
+	);
+}
+
+/** The worker scheduled automatic recovery. Its backoff diagnostic may not be in the committed transcript. */
+export function RetryingRow({ detail }: { readonly detail: string | undefined }) {
+	const { t } = useMessages(messages);
+	return detail === undefined ? (
+		<NoticeStripView text={t("retryingAnswer")} />
+	) : (
+		<DiagnosticDetails label={t("retryingAnswer")} diagnostics={[detail]} />
+	);
+}
+
+function DiagnosticDetails({
+	label,
+	diagnostics,
+}: {
+	readonly label: string;
+	readonly diagnostics: readonly string[];
+}) {
+	return (
+		<details className={styles.diagnosticDetails} data-answer-diagnostics="">
+			<summary>{label}</summary>
+			<ul>
+				{diagnostics.map((diagnostic) => (
+					<li key={diagnostic}>{diagnostic}</li>
+				))}
+			</ul>
+		</details>
+	);
 }
 
 /** An answer cut off before completion: its warning notice from pi-ai's shared formatter. */
@@ -263,6 +327,7 @@ function ActiveFailure({
 	text,
 	detail,
 	rawDetail,
+	earlier,
 	reason,
 	provider: assistantProvider,
 }: {
@@ -270,6 +335,7 @@ function ActiveFailure({
 	readonly detail: string | undefined;
 	/** The failure's original error text, before any translation; parsed for provider actions. */
 	readonly rawDetail: string | undefined;
+	readonly earlier?: readonly string[] | undefined;
 	readonly reason: string;
 	readonly provider: string | undefined;
 }) {
@@ -364,6 +430,7 @@ function ActiveFailure({
 		<FailureNotice
 			actions={actions}
 			detail={shownDetail}
+			earlier={earlier}
 			retryError={retry === undefined ? retryAction.error : undefined}
 			text={text}
 		/>
@@ -377,23 +444,33 @@ function ActiveFailure({
 function FailureNotice({
 	text,
 	detail,
+	earlier,
 	retryError,
 	actions,
 }: {
 	readonly text: string;
 	readonly detail: string | undefined;
+	readonly earlier?: readonly string[] | undefined;
 	readonly retryError?: string | undefined;
 	readonly actions?: readonly NoticeStripAction[] | undefined;
 }) {
+	const { t } = useMessages(messages);
+	const diagnostic = detail?.trim();
+	const diagnostics = earlier === undefined ? [] : [...new Set([...earlier, ...(diagnostic ? [diagnostic] : [])])];
 	return (
 		<NoticeStripView
 			blocked
 			text={text}
 			actions={actions}
 			detail={
-				detail === undefined && retryError === undefined ? undefined : (
+				diagnostics.length === 0 &&
+				(earlier !== undefined || detail === undefined) &&
+				retryError === undefined ? undefined : (
 					<>
-						{detail === undefined ? null : <div>{detail}</div>}
+						{earlier === undefined && detail !== undefined ? <div>{detail}</div> : null}
+						{diagnostics.length === 0 ? null : (
+							<DiagnosticDetails label={t("answerAttemptDetails")} diagnostics={diagnostics} />
+						)}
 						{retryError === undefined ? null : <div data-notice-error="">{retryError}</div>}
 					</>
 				)

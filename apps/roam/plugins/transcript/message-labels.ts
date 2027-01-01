@@ -7,7 +7,7 @@ import { messages } from "./messages.ts";
 /**
  * `you` names the reader's own message (`Message.Root`'s `aria-label`: it has no sender line to name it), `role` is a
  * message's `aria-roledescription`, `showMore` and `showLess` are `Message.Text`'s labels, `queued(mode)` is the note
- * below a run of queued messages, `chat` the note below a chat message (said to the people here, chat mode).
+ * below a run of queued messages, `sending` below reserved steers, and `chat` below chat messages.
  */
 type MessageLabels = {
 	readonly you: string;
@@ -15,6 +15,7 @@ type MessageLabels = {
 	readonly showMore: string;
 	readonly showLess: string;
 	readonly queued: (mode: "steer" | "followUp") => string;
+	readonly sending: string;
 	readonly chat: string;
 };
 
@@ -28,6 +29,7 @@ export function useMessageLabels(): MessageLabels {
 			showMore: t("showMore"),
 			showLess: t("showLess"),
 			queued: (mode) => (mode === "steer" ? t("queuedSteer") : t("queuedFollowUp")),
+			sending: t("handedSending"),
 			chat: t("chatMessage"),
 		}),
 		[t],

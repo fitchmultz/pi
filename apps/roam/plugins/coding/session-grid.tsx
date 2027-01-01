@@ -309,8 +309,9 @@ function Desktop({ root, session, route }: GridProps) {
 	});
 	return (
 		<div className={styles.sessions} data-coding-sessions="">
-			{multiple &&
-				ids.map((pane) => <SessionName key={pane} pane={pane} report={names.set} missing={deniedNeighbors.set} />)}
+			{ids.map((pane) => (
+				<SessionName key={pane} pane={pane} report={names.set} missing={deniedNeighbors.set} />
+			))}
 			{focusedWorkspace.kind === "ready" ? <FrameCommands session={sessionOfPane(focused)} /> : null}
 			<PaneLayout
 				bareSingle

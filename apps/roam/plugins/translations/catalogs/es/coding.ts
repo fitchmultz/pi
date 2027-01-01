@@ -152,7 +152,7 @@ export const catalog = {
 		hideSidebar: "Ocultar la barra lateral",
 		closeSidePanel: "Cerrar el panel lateral",
 		openInbox: "Abrir la bandeja de entrada",
-		showFiles: "Mostrar archivos",
+		railThings: "Elementos en la barra lateral",
 		railOptions: "Opciones de la barra lateral",
 		needsYou: "Requiere tu atención",
 		nextAttention: "Ir al siguiente elemento que requiere tu atención",

@@ -266,6 +266,38 @@ describe("interactive lifecycle", () => {
 		expect(harness.faux.state.callCount).toBe(2);
 	});
 
+	it.each([
+		["Enter", "\r"],
+		["Alt+Enter", FOLLOW_UP],
+	])("does not offer to replay an extension command already running after %s", async (_name, key) => {
+		const invoked = Promise.withResolvers<undefined>();
+		const finish = Promise.withResolvers<undefined>();
+		const { harness, view } = await setup({
+			extensionFactories: [
+				(pi) =>
+					pi.registerCommand("started-command", {
+						handler: async () => {
+							invoked.resolve(undefined);
+							await finish.promise;
+						},
+					}),
+			],
+		});
+		const active = await startForeground(harness);
+		try {
+			view.defaultEditor.setText("/started-command argument");
+			view.defaultEditor.handleInput(key);
+			await Promise.race([invoked.promise, active.run]);
+			view.defaultEditor.handleInput("\x1b");
+			expect(view.defaultEditor.getText()).toBe("");
+		} finally {
+			finish.resolve(undefined);
+			active.release.resolve(undefined);
+			await active.run;
+			await harness.session.waitForSettled();
+		}
+	});
+
 	it("queues Alt+Enter on the active run during auto-compaction, after steering and in follow-up order", async () => {
 		const compacting = Promise.withResolvers<undefined>();
 		const compacted = Promise.withResolvers<undefined>();

@@ -147,7 +147,7 @@ export const catalog = {
 		hideSidebar: "隐藏侧边栏",
 		closeSidePanel: "关闭侧面板",
 		openInbox: "打开收件箱",
-		showFiles: "显示文件",
+		railThings: "侧边栏条目",
 		railOptions: "侧边栏选项",
 		needsYou: "待你处理",
 		nextAttention: "转到下一项待处理事项",

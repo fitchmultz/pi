@@ -15,6 +15,7 @@ import {
 	type Access,
 	ChevronRightIcon,
 	CompressIcon,
+	InfoIcon,
 	MoveUpIcon,
 	RestartAltIcon,
 	StopCircleIcon,
@@ -35,17 +36,18 @@ const ICONS: Record<MarkerKind, ComponentType> = {
 	compacted: CompressIcon,
 	handoff: MoveUpIcon,
 	reset: RestartAltIcon,
+	interrupted: InfoIcon,
 	stopped: StopCircleIcon,
 };
 
 /** A live or committed marker. Only the label is announced when a compaction finishes. */
-export function MarkerRow({ row }: { readonly row: Extract<AnyRow, { kind: "marker" | "compacting" }> }) {
+export function MarkerRow({ row }: { readonly row: Extract<AnyRow, { kind: "marker" | "compacting" | "stopped" }> }) {
 	const { t } = useMessages(messages);
 	const openContext = useOpenContext();
 	const active = row.kind === "compacting";
-	const marks = active ? "compacted" : row.marks;
+	const marks = active ? "compacted" : row.kind === "marker" ? row.marks : "stopped";
 	const Icon = ICONS[marks];
-	const view = active ? undefined : row.view;
+	const view = row.kind === "marker" ? row.view : undefined;
 	const press =
 		view === undefined || openContext === undefined || row.kind !== "marker"
 			? undefined
@@ -60,7 +62,7 @@ export function MarkerRow({ row }: { readonly row: Extract<AnyRow, { kind: "mark
 		<Marker.Root
 			className={styles.marker}
 			data-transcript-marker={marks}
-			placement={marks === "stopped" ? "start" : "center"}
+			placement={marks === "stopped" || marks === "interrupted" ? "start" : "center"}
 			active={active}
 		>
 			<Marker.Label

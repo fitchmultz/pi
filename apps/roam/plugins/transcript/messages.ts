@@ -80,7 +80,11 @@ export const messages = transcriptPlugin.messages({
 		cancelCompaction: "Cancel",
 		cancelCompactionLabel: "Cancel compaction",
 		stopped: "Stopped",
+		interrupted: "Answer interrupted",
 		answerFailed: "The answer failed",
+		answerAttemptFailed: "An answer attempt failed",
+		answerAttemptDetails: "Answer attempt details",
+		retryingAnswer: "Retrying the answer…",
 		runFailed: "The run ended without an answer",
 		pickModel: "Pick a model",
 		signInAgain: "Sign in again",
@@ -202,7 +206,9 @@ export const messages = transcriptPlugin.messages({
 		// Send's menu: how the message reaches an agent that is working (at its next step, or once its run ended).
 		steer: "Steer",
 		queue: "Queue",
-		// Send's menu with chat mode: the message the other way from the mode's.
+		// Send's menu with chat mode: explicit recipient labels when chat mode targets people by default.
+		steerPi: "Steer Pi",
+		queueForPi: "Queue for Pi",
 		sendToPi: "Send to Pi",
 		sendToPeople: "Send to people",
 		stop: "Stop",
@@ -216,7 +222,7 @@ export const messages = transcriptPlugin.messages({
 		/** The composer's keys as the keys editor lists them (`composer-keys.ts`). */
 		sendCommand: "Send message",
 		queueCommand: "Queue message",
-		sendOtherCommand: "Send to Pi in chat mode, to people otherwise",
+		sendOtherCommand: "Send to Pi in chat mode or with @Pi, to people otherwise",
 		chatModeCommand: "Turn chat mode on or off",
 		stopCommand: "Stop the agent",
 		// The command menu's commands (`menu-commands.tsx`).
@@ -385,10 +391,10 @@ export const messages = transcriptPlugin.messages({
 		pictureNext: "Next image",
 		queuedSteer: "Queued (steer)",
 		queuedFollowUp: "Queued (follow-up)",
-		/** The reader's own queued message: back into the composer, or dropped; and when it was no longer queued. */
+		/** The reader's own queued message: take it back; and when that was no longer possible. */
 		editQueued: "Edit",
 		cancelQueued: "Cancel",
-		queuedGone: "That message was no longer queued.",
+		queuedGone: "That message couldn't be taken back.",
 		/** The figures below the composer: how full the context is, its size after the tokens used ("9.3K/128K"). */
 		contextSize: (size: number | null) => `/${size === null ? "–" : formatNumber(size, TOKENS)}`,
 		/** The context figure's name for assistive technology. */

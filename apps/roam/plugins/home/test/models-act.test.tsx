@@ -235,4 +235,36 @@ describe("the Models act's Session defaults row", () => {
 			[],
 		);
 	});
+
+	it("omits thinking level for non-reasoning models while keeping off on reasoning models", async () => {
+		const page = await componentPage({
+			as: "owner",
+			builtIns: [
+				"things",
+				"preferences",
+				"coding",
+				"sessions",
+				"providers",
+				"transcript",
+				"mentions",
+				"commands",
+				"layout",
+			],
+		});
+		const provider = (await modelProvider(page.pi, page.person, "Local QA")) as ThingId;
+		const defaults = (await page.things.placesIn(page.pi))
+			.map((place) => idOf(SessionDefaultsKind, place))
+			.find((id) => id !== undefined)!;
+		await ownerCalls(SessionDefaultsKind.name, { workspace: page.pi, thing: defaults }, "setFields", {
+			model: { provider, model: "faux-1" as ModelId, thinking: "medium" },
+		});
+		page.render(<ModelsRows defaults={shown(defaults)} onDefaults={() => {}} pi={page.pi} providers={[]} />);
+		await waitFor(() => assert.equal(document.querySelector("[data-home-defaults-row] [id]")?.textContent, "faux-1"));
+		await ownerCalls(SessionDefaultsKind.name, { workspace: page.pi, thing: defaults }, "setFields", {
+			model: { provider, model: "faux-thinking" as ModelId, thinking: "off" },
+		});
+		await waitFor(() =>
+			assert.equal(document.querySelector("[data-home-defaults-row] [id]")?.textContent, "faux-thinking ·\u00a0off"),
+		);
+	});
 });

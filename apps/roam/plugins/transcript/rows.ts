@@ -4,7 +4,7 @@
 // the list keeps their place. Every row comes from the row cache: an unchanged row is the same object.
 
 import { githubTags, repairOpenEnd } from "@earendil-works/elanor-markdown/core";
-import type { EntryId } from "@earendil-works/pi-durable";
+import type { EntryId, TaskId } from "@earendil-works/pi-durable";
 import { type EpochMs, epochOf, type JsonObject, SilentTurnEntry } from "@earendil-works/pi-roam/v1";
 import { drawnInput, INPUT_ENTRY, type InputAuthor, inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
@@ -84,8 +84,8 @@ export type ResultRef =
 	| { readonly kind: "call"; readonly call: CallRef }
 	| { readonly kind: "nested"; readonly call: CallRef; readonly nested: NestedCall };
 
-/** What a marker row marks: the context compacted, handed off or begun anew, or a run stopped. */
-export type MarkerKind = "compacted" | "handoff" | "reset" | "stopped";
+/** What a marker row marks: a context change or a cut-off answer. */
+export type MarkerKind = "compacted" | "handoff" | "reset" | "interrupted" | "stopped";
 
 /** A gap between entries the page holds (Durable's), which the row loads when shown. */
 export type Gap = Extract<TranscriptItem, { kind: "gap" }>;
@@ -167,8 +167,14 @@ export type Row =
 			/** The committed text this marker can open. Checked once, not every time the row scrolls into view. */
 			readonly view?: "summary" | "note" | undefined;
 	  }
-	/** An answer that failed: its error, as a notice (`latest` when it is the active trailing failure). */
-	| { readonly kind: "failed"; readonly key: string; readonly entry: EntryRecord; readonly latest?: true }
+	/** One generation's failed attempts, separate from the partial content they produced. */
+	| {
+			readonly kind: "failed";
+			readonly key: string;
+			readonly entry: EntryRecord;
+			readonly earlier?: readonly EntryRecord[];
+			readonly latest?: true;
+	  }
 	/** An answer cut off before completion: its truncation notice. */
 	| { readonly kind: "truncated"; readonly key: string; readonly entry: EntryRecord };
 
@@ -207,6 +213,8 @@ export type TailRow =
 	/** A compaction running: its Durable task, which its Cancel names. */
 	| { readonly kind: "compacting"; readonly key: string; readonly task: number }
 	| { readonly kind: "run-failed"; readonly key: string }
+	| { readonly kind: "retrying"; readonly key: string; readonly detail: string | undefined }
+	| { readonly kind: "stopped"; readonly key: string }
 	/** A running script's call of a `standalone` tool (`toolCall`), its script's call `parent`. */
 	| { readonly kind: "live-nested"; readonly key: string; readonly parent: string; readonly toolCall: string }
 	/** Two or more consecutive live script subagent spawn calls collapsed into one swarm strip. */
@@ -316,6 +324,7 @@ export class CommittedRowState {
 	readonly called = new Map<string, number>();
 	readonly duplicateAnswerTimes = new Set<number>();
 	readonly silentAnswers = new Map<EntryId, EntryId>();
+	readonly failedAttempts = new Map<TaskId, { readonly at: number; readonly entries: EntryRecord[] }>();
 	readonly #resultAt = new Map<string, number>();
 	readonly #answerAt = new Map<EntryId, number>();
 	readonly #answerTimes = new Map<number, number>();
@@ -346,6 +355,14 @@ export class CommittedRowState {
 					if (part.type !== "toolCall" || this.called.has(part.id)) continue;
 					this.called.set(part.id, at);
 					changed = Math.min(changed, this.#resultAt.get(part.id) ?? at);
+				}
+				if (message.stopReason === "error" && entry.byTaskId !== undefined) {
+					const failed = this.failedAttempts.get(entry.byTaskId);
+					if (failed === undefined) this.failedAttempts.set(entry.byTaskId, { at, entries: [entry] });
+					else {
+						failed.entries.push(entry);
+						changed = Math.min(changed, failed.at);
+					}
 				}
 			} else if (entry.kind === KNOWN.toolResult) {
 				const id = (message as { toolCallId?: string } | undefined)?.toolCallId;
@@ -451,6 +468,7 @@ export function committedRows(
 					state.duplicateAnswerTimes,
 					revealEntry,
 					state.silentAnswers.get(entry.id),
+					entry.byTaskId === undefined ? undefined : state.failedAttempts.get(entry.byTaskId)?.entries,
 				);
 				break;
 			case KNOWN.input:
@@ -729,6 +747,7 @@ function assistantRows(
 	duplicateAnswerTimes: ReadonlySet<number>,
 	revealEntry: EntryId | undefined,
 	silenceEnd: EntryId | undefined,
+	failedAttempts: readonly EntryRecord[] | undefined,
 ): void {
 	const message = entry.model?.[0] as AssistantMessage | undefined;
 	if (message === undefined) return;
@@ -773,11 +792,19 @@ function assistantRows(
 	if (message.stopReason === "aborted") {
 		activity.flush();
 		const key = `stop:${entry.id}`;
-		rows.push(cache.row(key, [entry], () => ({ kind: "marker", key, entry, marks: "stopped" })));
-	} else if (message.stopReason === "error") {
+		rows.push(cache.row(key, [entry], () => ({ kind: "marker", key, entry, marks: "interrupted" })));
+	} else if (message.stopReason === "error" && (failedAttempts === undefined || failedAttempts.at(-1) === entry)) {
 		activity.flush();
-		const key = `fail:${entry.id}`;
-		rows.push(cache.row(key, [entry], () => ({ kind: "failed", key, entry })));
+		const key = `fail:${failedAttempts?.[0]?.id ?? entry.id}`;
+		const attempts = failedAttempts?.slice() ?? [entry];
+		rows.push(
+			cache.row(key, attempts, () => ({
+				kind: "failed",
+				key,
+				entry,
+				...(attempts.length === 1 ? {} : { earlier: attempts.slice(0, -1) }),
+			})),
+		);
 	} else if (truncated) {
 		activity.flush();
 		const key = `trunc:${entry.id}`;
@@ -1175,7 +1202,7 @@ function tailBeforeKey(last: Row): string {
  * is kept, and `previous` itself when all of them are.
  */
 export function tailRows(
-	slices: Pick<LiveSlices, "answer" | "busy" | "failure" | "compactions" | "queued" | "nested">,
+	slices: Pick<LiveSlices, "answer" | "retry" | "busy" | "failure" | "compactions" | "queued" | "nested">,
 	committed: ReadonlySet<string>,
 	last: Row,
 	standalone: Standalone,
@@ -1253,19 +1280,21 @@ export function tailRows(
 	for (const input of slices.queued) {
 		if (showsQueuedInput(input)) rows.push({ kind: "queued", key: `q:${input.id}`, item: input.id });
 	}
-	if (waited && !alone && !words) rows.push({ kind: "working", key: line, after: false, state: "going" });
+	if (slices.retry !== undefined) {
+		const detail = slices.retry.error;
+		rows.push({
+			kind: "retrying",
+			key: "retrying",
+			detail: detail === "" || (last.kind === "failed" && failureDetail(last.entry) === detail) ? undefined : detail,
+		});
+	} else if (waited && !alone && !words) rows.push({ kind: "working", key: line, after: false, state: "going" });
 	const after = answer === undefined ? undefined : afterKey("act", answerKey(answer));
 	if (slices.busy && words && (parts?.calls ?? 0) > 0 && after !== undefined && !committed.has(after))
 		rows.push({ kind: "working", key: after, after: true, state: "going" });
-	// A stopped run shows as the "Stopped" marker of its committed answer; a model error already shown by a trailing
-	// failed answer needs no second banner; any other failure shows as a notice here.
-	if (
-		slices.failure !== undefined &&
-		slices.failure.reason !== "aborted" &&
-		!slices.busy &&
-		!sameFailure(last, slices.failure)
-	)
-		rows.push({ kind: "run-failed", key: `rf:${slices.failure.taskId}` });
+	// A terminal model error may already be shown on the last committed attempt. Stop is placed by withStoppedRun.
+	const outcome = slices.failure;
+	if (outcome !== undefined && outcome.reason !== "aborted" && !slices.busy && !sameFailure(last, outcome))
+		rows.push({ kind: "run-failed", key: `rf:${outcome.taskId}` });
 	// Each row drawing the same as one before keeps that one's object (a queued input's row as another one leaves), so
 	// its memo row renders not; the array is the one before when every row is.
 	const before = new Map(previous.map((row) => [row.key, row]));
@@ -1298,7 +1327,9 @@ export function withRunHeads(rows: readonly AnyRow[], cache: RowCache<RunHeadRow
 	for (const row of rows) {
 		// A cutoff (stop, failure, or truncation) or a quiet answer's trailing tool rows still belong to that answer's run.
 		const isCutOff =
-			(row.kind === "marker" && row.marks === "stopped") || row.kind === "failed" || row.kind === "truncated";
+			(row.kind === "marker" && (row.marks === "stopped" || row.marks === "interrupted")) ||
+			row.kind === "failed" ||
+			row.kind === "truncated";
 		const owner = isCutOff ? row.entry.id : (messageEntry(row) ?? toolRoundEntry(row));
 		if (start?.until !== undefined && owner !== undefined && owner < start.until) {
 			all.push(row);
@@ -1362,7 +1393,7 @@ function isAgents(row: AnyRow): boolean {
 		case "run-head":
 			return false;
 		case "marker":
-			return row.marks === "stopped";
+			return row.marks === "stopped" || row.marks === "interrupted";
 		default:
 			return true;
 	}
@@ -1381,8 +1412,12 @@ function runBoundary(row: AnyRow): EntryId | undefined {
 			return drawnInput(row.entry) === undefined ? undefined : row.entry.id;
 		case "marker":
 			return row.marks === "reset" || row.marks === "handoff" ? row.entry.id : undefined;
-		case "answer":
-			return row.final ? row.entry.id : undefined;
+		case "answer": {
+			// The diagnostic for this attempt may be grouped under a later attempt of the same task. Its partial
+			// text still belongs to the current run and cannot start a new run head before that diagnostic.
+			const message = row.entry.model?.[0];
+			return row.final && message?.role === "assistant" && message.stopReason !== "error" ? row.entry.id : undefined;
+		}
 		case "activity":
 		case "thought":
 			// An answer of only thinking ended its run.
@@ -1400,6 +1435,7 @@ function runBoundary(row: AnyRow): EntryId | undefined {
 function sameTail(row: TailRow, other: TailRow): boolean {
 	if (row.key !== other.key) return false;
 	if (row.kind === "compacting") return other.kind === "compacting" && row.task === other.task;
+	if (row.kind === "retrying") return other.kind === "retrying" && row.detail === other.detail;
 	if (row.kind === "working") return other.kind === "working" && row.state === other.state;
 	if (row.kind === "streaming") return other.kind === "streaming" && row.alone === other.alone;
 	if (row.kind === "live-swarm-nested") {
@@ -1439,7 +1475,7 @@ function goesOn(last: Row, fresh: boolean): boolean {
 		case "answer":
 			return !last.final;
 		case "marker":
-			return last.marks !== "stopped";
+			return last.marks !== "stopped" && (last.marks !== "interrupted" || fresh);
 		case "failed":
 			return fresh;
 		case "truncated":
@@ -1451,15 +1487,31 @@ function goesOn(last: Row, fresh: boolean): boolean {
 	}
 }
 
-/** Whether `last`, a committed failed answer, already reports `failure` (Durable records both for a model error). */
-function sameFailure(last: Row, failure: NonNullable<LiveSlices["failure"]>): boolean {
-	if (last.kind !== "failed" || failure.reason !== "model_error") return false;
-	const message = last.entry.model?.[0] as AssistantMessage | undefined;
+/** The assistant's original diagnostic, shared by the committed and live views of an attempt. */
+export function failureDetail(entry: EntryRecord): string | undefined {
+	return (entry.model?.[0] as AssistantMessage | undefined)?.errorMessage;
+}
+
+/** Whether `last`, a committed failed attempt, also represents the terminal model error of this generation. */
+export function sameFailure(last: Row, failure: LiveSlices["failure"]): boolean {
+	if (last.kind !== "failed" || failure?.reason !== "model_error" || last.entry.byTaskId !== failure.taskId)
+		return false;
 	const detail = failure.detail?.trim() ?? "";
-	const error = message?.errorMessage?.trim() ?? "";
+	const error = failureDetail(last.entry)?.trim() ?? "";
 	return (
 		detail === "" || detail === error || (error === "" && detail === "Model response ended with stop reason error")
 	);
+}
+
+/** Mark the stopped task in place, even when newer chat messages follow its partial answer. */
+export function withStoppedRun(rows: readonly AnyRow[], taskId: TaskId | undefined): readonly AnyRow[] {
+	if (taskId === undefined) return rows;
+	const marker = rows.findLast(
+		(row) => row.kind === "marker" && row.marks === "interrupted" && row.entry.byTaskId === taskId,
+	);
+	if (marker?.kind === "marker") return rows.map((row) => (row === marker ? { ...marker, marks: "stopped" } : row));
+	// A Stop before the first token has no committed partial to mark.
+	return [...rows, { kind: "stopped", key: `stop:task:${taskId}` }];
 }
 
 /** The start time of the response `row` shows, for a row of one (an answer, a stop, a failure, or a truncation). */
@@ -1468,7 +1520,7 @@ function responseOf(row: Row): number | undefined {
 		row.kind !== "answer" &&
 		row.kind !== "failed" &&
 		row.kind !== "truncated" &&
-		!(row.kind === "marker" && row.marks === "stopped")
+		!(row.kind === "marker" && (row.marks === "stopped" || row.marks === "interrupted"))
 	)
 		return undefined;
 	return entryTime(row.entry);

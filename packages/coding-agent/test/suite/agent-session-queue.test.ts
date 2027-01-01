@@ -1,6 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, InputEvent } from "@earendil-works/pi-coding-agent";
+import type { AgentSettledEvent, ExtensionAPI, InputEvent } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHarness, getAssistantTexts, getMessageText, getUserTexts, type Harness } from "./harness.ts";
@@ -698,6 +698,132 @@ describe("AgentSession queue characterization", () => {
 		await harness.session.agent.waitForIdle();
 
 		expect(getUserTexts(harness)).toEqual(["hello", "conflict report"]);
+	});
+
+	it.each(["during request preparation", "after turn_end observers"] as const)(
+		"reports the retained queues when Stop happens %s",
+		async (boundary) => {
+			const retained = boundary === "during request preparation";
+			const turns: string[][] = [];
+			const settled: AgentSettledEvent[] = [];
+			let api!: ExtensionAPI;
+			const harness = await createHarness({
+				settings: { steeringMode: "one-at-a-time", followUpMode: "one-at-a-time" },
+				extensionFactories: [
+					(pi) => {
+						api = pi;
+						pi.on("turn_end", (event) => {
+							turns.push(event.context.pendingMessages.map(getMessageText));
+						});
+						// A later settled handler still sees the queue as it was before notification.
+						pi.on("agent_settled", () => {
+							harness.session.clearQueue();
+						});
+						pi.on("agent_settled", (event) => {
+							settled.push(event);
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			const { session } = harness;
+			let stop: Promise<void> | undefined;
+			let waitingSteering: string[] | undefined;
+			if (retained) {
+				const prepare = session.agent.prepareNextTurnWithContext;
+				session.agent.prepareNextTurnWithContext = async (...args) => {
+					waitingSteering = session.agent.getQueuedMessages().steering.map(getMessageText);
+					session.clearQueue("user");
+					stop = session.abort();
+					return prepare?.(...args);
+				};
+			} else {
+				session.subscribe((event) => {
+					// Public turn_end runs after all extension turn_end handlers.
+					if (event.type !== "turn_end") return;
+					session.clearQueue();
+					stop = session.abort();
+				});
+			}
+			harness.setResponses([
+				() => {
+					for (const deliverAs of ["steer", "followUp"] as const) {
+						for (const index of [1, 2]) {
+							const id = `${deliverAs} ${index}`;
+							api.sendMessage(
+								{ customType: "report", content: id, display: false, details: { id } },
+								{ triggerTurn: true, deliverAs },
+							);
+						}
+					}
+					return fauxAssistantMessage("first reply");
+				},
+				fauxAssistantMessage("must not run"),
+			]);
+
+			await session.prompt("start");
+			await stop;
+
+			expect(turns).toEqual([["steer 1"]]);
+			expect(waitingSteering).toEqual(retained ? ["steer 2"] : undefined);
+			expect(harness.getPendingResponseCount()).toBe(1);
+			const expected = retained ? ["steer 1", "steer 2", "followUp 1", "followUp 2"] : [];
+			expect(settled).toEqual([
+				{
+					type: "agent_settled",
+					aborted: true,
+					pendingCustomMessages: expected.map((id) => ({ customType: "report", details: { id } })),
+				},
+			]);
+			expect(harness.eventsOfType("agent_settled")).toEqual([{ type: "agent_settled", aborted: true }]);
+		},
+	);
+
+	it("reports held custom input outside the ordinary queues when manual compaction interrupts a run", async () => {
+		const settled: AgentSettledEvent[] = [];
+		let compaction: ReturnType<Harness["session"]["compact"]> | undefined;
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("message_end", ({ message }) => {
+						if (message.role !== "assistant" || compaction) return;
+						// Compaction aborts the foreground first and holds new custom input before its hooks fire.
+						compaction = harness.session.compact();
+						void compaction.catch(() => {});
+						pi.sendMessage(
+							{ customType: "report", content: "compaction", details: { id: "compaction" }, display: false },
+							{ triggerTurn: true, deliverAs: "steer" },
+						);
+						pi.sendMessage(
+							{ customType: "report", content: "next", details: { id: "next" }, display: false },
+							{ triggerTurn: false, deliverAs: "nextTurn" },
+						);
+					});
+					pi.on("agent_settled", (event) => {
+						settled.push(event);
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("interrupted"), fauxAssistantMessage("reports handled")]);
+
+		await harness.session.prompt("start");
+		await expect(compaction).rejects.toThrow("Nothing to compact");
+		await harness.session.waitForSettled();
+
+		expect(settled).toEqual([
+			{
+				type: "agent_settled",
+				aborted: true,
+				pendingCustomMessages: [
+					{ customType: "report", details: { id: "compaction" } },
+					{ customType: "report", details: { id: "next" } },
+				],
+			},
+			{ type: "agent_settled", aborted: false },
+		]);
+		expect(getAssistantTexts(harness)).toEqual(["interrupted", "reports handled"]);
 	});
 
 	it.each([

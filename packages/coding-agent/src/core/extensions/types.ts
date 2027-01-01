@@ -1274,6 +1274,8 @@ export interface AgentSettledEvent {
 	type: "agent_settled";
 	/** Whether the run ended because it was aborted, for example with Escape. */
 	aborted: boolean;
+	/** Fitch Pi: on abort, custom messages still queued or held before settled handlers run. */
+	readonly pendingCustomMessages?: readonly Readonly<Pick<CustomMessage, "customType" | "details">>[];
 }
 
 export type UIPromptKind = "select" | "confirm" | "input" | "editor" | "custom";
