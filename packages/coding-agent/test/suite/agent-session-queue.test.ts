@@ -1,21 +1,28 @@
+import assert from "node:assert/strict";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { AgentSettledEvent, ExtensionAPI, InputEvent } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
-import { createHarness, getAssistantTexts, getMessageText, getUserTexts, type Harness } from "./harness.ts";
+import {
+	createHarness,
+	getAssistantTexts,
+	getMessageText,
+	getUserTexts,
+	type Harness,
+	type HarnessOptions,
+} from "./harness.ts";
 
 // Image processing omits images it cannot decode, so the fixture must be a real PNG.
 const TINY_PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 
+function peerReport(body: string): string {
+	return `[agent:peer] ${body} [/agent]`;
+}
+
 async function createWaitingHarness(
-	options: {
-		tools?: AgentTool[];
-		extensionFactories?: Harness["session"]["extensionRunner"] extends never
-			? never
-			: Array<(pi: ExtensionAPI) => void>;
-	} = {},
+	options: { tools?: AgentTool[]; extensionFactories?: HarnessOptions["extensionFactories"] } = {},
 ): Promise<{
 	harness: Harness;
 	releaseToolExecution: () => void;
@@ -71,14 +78,14 @@ describe("AgentSession queue characterization", () => {
 	});
 
 	it("dispatches extension commands immediately when prompted while idle", async () => {
-		const commandRuns: string[] = [];
+		const commandRuns: Array<{ args: string; origin: unknown }> = [];
 		const harness = await createHarness({
 			extensionFactories: [
 				(pi) => {
 					pi.registerCommand("testcmd", {
 						description: "Test command",
-						handler: async (args) => {
-							commandRuns.push(args);
+						handler: async (args, ctx) => {
+							commandRuns.push({ args, origin: ctx.inputOrigin });
 						},
 					});
 				},
@@ -87,8 +94,12 @@ describe("AgentSession queue characterization", () => {
 		harnesses.push(harness);
 
 		await harness.session.prompt("/testcmd hello world");
+		await harness.session.runPromptCommand("/testcmd from client", { origin: { kind: "client" } });
 
-		expect(commandRuns).toEqual(["hello world"]);
+		expect(commandRuns).toEqual([
+			{ args: "hello world", origin: { kind: "human" } },
+			{ args: "from client", origin: { kind: "client" } },
+		]);
 		expect(harness.getPendingResponseCount()).toBe(0);
 		expect(harness.session.messages).toEqual([]);
 	});
@@ -104,7 +115,7 @@ describe("AgentSession queue characterization", () => {
 		});
 		harnesses.push(harness);
 		const events: string[] = [];
-		const observed = Promise.withResolvers<void>();
+		const observed = Promise.withResolvers<undefined>();
 		harness.session.extensionRunner.onError(({ error }) => events.push(error));
 		harness.setResponses([
 			() => {
@@ -112,14 +123,13 @@ describe("AgentSession queue characterization", () => {
 				return fauxAssistantMessage("done");
 			},
 		]);
-		const result = api.sendUserMessage("start", {
+		api.sendUserMessage("start", {
 			onResult: (value) => {
 				events.push(value);
-				observed.resolve();
+				observed.resolve(undefined);
 				throw new Error("observer failed");
 			},
 		});
-		expect(result).toBeUndefined();
 		await observed.promise;
 		await harness.session.waitForIdle();
 		expect(events[0]).toBe("started");
@@ -142,7 +152,10 @@ describe("AgentSession queue characterization", () => {
 		harnesses.push(harness);
 		const errors: string[] = [];
 		harness.session.extensionRunner.onError(({ event }) => errors.push(event));
-		const send = (text: string) => new Promise<string>((onResult) => api.sendUserMessage(text, { onResult }));
+		const send = (text: string) =>
+			new Promise<string>((onResult) => {
+				api.sendUserMessage(text, { onResult });
+			});
 		expect(await send("consume")).toBe("handled");
 		expect(await send("no auth")).toBe("rejected");
 		expect(errors).toEqual(["send_user_message"]);
@@ -191,13 +204,17 @@ describe("AgentSession queue characterization", () => {
 			extensionFactories: [
 				(pi) => {
 					pi.on("agent_settled", () => {
-						if (sent) return;
+						if (sent) {
+							return;
+						}
 						sent = true;
 						pi.sendUserMessage("next", { onResult: (value) => results.push(value) });
 						pi.sendUserMessage("last", { onResult: (value) => results.push(value) });
 					});
 					pi.on("input", ({ text }) => {
-						if (text === "last") harness.session.workingSessionGate.closeTurnAdmission();
+						if (text === "last") {
+							harness.session.workingSessionGate.closeTurnAdmission();
+						}
 					});
 				},
 			],
@@ -224,7 +241,9 @@ describe("AgentSession queue characterization", () => {
 		harnesses.push(harness);
 		harness.session.extensionRunner.onError(({ error }) => errors.push(error));
 		harness.session.subscribe((event) => {
-			if (event.type === "queue_update" && event.steering.length) throw new Error("queue listener failed");
+			if (event.type === "queue_update" && event.steering.length > 0) {
+				throw new Error("queue listener failed");
+			}
 		});
 		harness.setResponses([fauxAssistantMessage("reply")]);
 		await harness.session.prompt("start");
@@ -233,12 +252,19 @@ describe("AgentSession queue characterization", () => {
 		expect(results).toEqual(["queued"]);
 	});
 
-	it("delivers extension-origin steering messages before the next LLM call", async () => {
-		let extensionApi: ExtensionAPI | undefined;
+	it("attributes an extension send by its loaded source and steers by default (PIF-494)", async () => {
+		let extensionApi!: ExtensionAPI;
+		const inputEvents: InputEvent[] = [];
 		const waiting = await createWaitingHarness({
 			extensionFactories: [
-				(pi) => {
-					extensionApi = pi;
+				{
+					name: "build-reporter",
+					factory: (pi) => {
+						extensionApi = pi;
+						pi.on("input", (event) => {
+							inputEvents.push(event);
+						});
+					},
 				},
 			],
 		});
@@ -248,22 +274,36 @@ describe("AgentSession queue characterization", () => {
 		harness.setResponses([
 			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
 			(context) => {
-				const sawSteer = context.messages.some(
-					(message) => message.role === "user" && getMessageText(message) === "steer now",
-				);
-				return fauxAssistantMessage(sawSteer ? "saw steer" : "missing steer");
+				const inputs = context.messages.filter((message) => message.role === "user").map(getMessageText);
+				expect(inputs.slice(-2)).toEqual([
+					"[extension:build-reporter] steer now [/extension]",
+					"[extension:build-reporter] build report [/extension]",
+				]);
+				return fauxAssistantMessage("saw steer");
 			},
 		]);
 
 		await waitForToolStart;
-		const results: string[] = [];
-		extensionApi?.sendUserMessage("steer now", { deliverAs: "steer", onResult: (value) => results.push(value) });
-		releaseToolExecution();
-		await promptPromise;
+		const result = Promise.withResolvers<string>();
+		try {
+			extensionApi.sendUserMessage("steer now", { onResult: result.resolve });
+			expect(await result.promise).toBe("queued");
+			expect(inputEvents.at(-1)).toMatchObject({
+				source: "extension",
+				streamingBehavior: "steer",
+				origin: { kind: "extension", name: "build-reporter" },
+			});
+			const rejected = Promise.withResolvers<string>();
+			extensionApi.sendUserMessage("idle only", { rejectWhenBusy: true, onResult: rejected.resolve });
+			expect(await rejected.promise).toBe("rejected");
+			extensionApi.sendMessage({ customType: "build-complete", content: "build report", display: true });
+		} finally {
+			releaseToolExecution();
+			await promptPromise;
+		}
 
 		expect(getUserTexts(harness)).toEqual(["start", "steer now"]);
 		expect(getAssistantTexts(harness)).toContain("saw steer");
-		expect(results).toEqual(["queued"]);
 	});
 
 	it("delivers follow-up messages only after the current run finishes", async () => {
@@ -311,7 +351,9 @@ describe("AgentSession queue characterization", () => {
 							source: event.source,
 							streamingBehavior: event.streamingBehavior,
 						});
-						if (event.text.startsWith("handle")) return { action: "handled" };
+						if (event.text.startsWith("handle")) {
+							return { action: "handled" };
+						}
 						return { action: "transform", text: `transformed: ${event.text}` };
 					});
 				},
@@ -351,6 +393,7 @@ describe("AgentSession queue characterization", () => {
 		const waiting = await createWaitingHarness();
 		const { harness, waitForToolStart, promptPromise, releaseToolExecution } = waiting;
 		harnesses.push(harness);
+		harness.session.setSteeringMode("one-at-a-time");
 
 		harness.setResponses([
 			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
@@ -395,12 +438,13 @@ describe("AgentSession queue characterization", () => {
 		]);
 	});
 
-	it("delivers all steering messages in one batch in all mode", async () => {
+	it("delivers a mixed FIFO steering batch with model-only attribution by default (PIF-494)", async () => {
 		const waiting = await createWaitingHarness();
 		const { harness, waitForToolStart, promptPromise, releaseToolExecution } = waiting;
 		harnesses.push(harness);
-		harness.session.setSteeringMode("all");
 		let batchedUserMessages: string[] = [];
+		const direct = "[agent:reviewer] is text I typed";
+		const report = "  Review complete.\n";
 
 		harness.setResponses([
 			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
@@ -413,13 +457,37 @@ describe("AgentSession queue characterization", () => {
 		]);
 
 		await waitForToolStart;
-		await harness.session.steer("steer 1");
-		await harness.session.steer("steer 2");
-		releaseToolExecution();
-		await promptPromise;
+		try {
+			await harness.session.prompt(direct);
+			await harness.session.sendCustomMessage({
+				customType: "review-result",
+				content: report,
+				display: true,
+				origin: { kind: "agent", name: "reviewer" },
+			});
+			await harness.session.prompt("Job finished", { origin: { kind: "job", name: "test" } });
+		} finally {
+			releaseToolExecution();
+			await promptPromise;
+		}
 
-		expect(batchedUserMessages).toEqual(["start", "steer 1", "steer 2"]);
+		expect(batchedUserMessages).toEqual([
+			"start",
+			direct,
+			expect.stringMatching(/\[agent:reviewer\][\s\S]* {2}Review complete\.\n[\s\S]*\[\/agent\]/),
+			expect.stringMatching(/\[job:test\][\s\S]*Job finished[\s\S]*\[\/job\]/),
+		]);
 		expect(getAssistantTexts(harness)).toEqual(["", "batched steer response"]);
+		expect(
+			harness.session.messages
+				.filter((message) => message.role === "user" || message.role === "custom")
+				.map((message) => [getMessageText(message), message.origin]),
+		).toEqual([
+			["start", { kind: "human" }],
+			[direct, { kind: "human" }],
+			[report, { kind: "agent", name: "reviewer" }],
+			["Job finished", { kind: "job", name: "test" }],
+		]);
 	});
 
 	it("delivers all follow-up messages in one batch in all mode", async () => {
@@ -450,6 +518,197 @@ describe("AgentSession queue characterization", () => {
 		expect(getAssistantTexts(harness)).toEqual(["", "original turn complete", "batched follow-up response"]);
 	});
 
+	it("clears only human-origin input when taking queued prompts back to the editor (PIF-494)", async () => {
+		const { harness, waitForToolStart, promptPromise, releaseToolExecution } = await createWaitingHarness();
+		harnesses.push(harness);
+		const { session } = harness;
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("steered"),
+			fauxAssistantMessage("followed up"),
+		]);
+		const automation = { origin: { kind: "automation", name: "scheduler" } } as const;
+		await waitForToolStart;
+		try {
+			await session.steer("edit this");
+			await session.steer("scheduled correction", undefined, automation);
+			await session.followUp("edit this too");
+			await session.followUp("scheduled follow-up", undefined, automation);
+			expect(session.clearQueue("user")).toEqual({ steering: ["edit this"], followUp: ["edit this too"] });
+		} finally {
+			releaseToolExecution();
+			await promptPromise;
+		}
+		expect(getUserTexts(harness)).toEqual(["start", "scheduled correction", "scheduled follow-up"]);
+	});
+
+	it.each(["all", "one-at-a-time"] as const)(
+		"keeps retained steers ahead of a new custom wake after Stop (%s, PIF-494)",
+		async (mode) => {
+			const { harness, waitForToolStart, promptPromise, releaseToolExecution } = await createWaitingHarness();
+			harnesses.push(harness);
+			const { session } = harness;
+			session.setSteeringMode(mode);
+			const requests: string[][] = [];
+			const recordRequest: FauxResponseStep = (context) => {
+				requests.push(context.messages.filter((message) => message.role === "user").map(getMessageText));
+				return fauxAssistantMessage("handled peer reports");
+			};
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+				...Array.from({ length: mode === "all" ? 1 : 3 }, () => recordRequest),
+			]);
+			const send = (content: string) =>
+				session.sendCustomMessage(
+					{ customType: "peer-report", content, display: true, origin: { kind: "agent", name: "peer" } },
+					{ triggerTurn: true },
+				);
+			await waitForToolStart;
+			await send("first");
+			await send("second");
+			const stopped = session.abort();
+			releaseToolExecution();
+			await promptPromise;
+			await stopped;
+			expect(harness.faux.state.callCount).toBe(1);
+			expect(session.agent.getQueuedMessages().steering.map(getMessageText)).toEqual(["first", "second"]);
+
+			await send("fresh");
+
+			expect(requests).toEqual(
+				mode === "all"
+					? [["start", peerReport("first"), peerReport("second"), peerReport("fresh")]]
+					: [
+							["start", peerReport("first")],
+							["start", peerReport("first"), peerReport("second")],
+							["start", peerReport("first"), peerReport("second"), peerReport("fresh")],
+						],
+			);
+		},
+	);
+
+	it.each([false, true])(
+		"keeps a fresh explicit follow-up behind retained input after Stop (steer present: %s, PIF-494)",
+		async (withSteer) => {
+			const { harness, waitForToolStart, promptPromise, releaseToolExecution } = await createWaitingHarness({
+				extensionFactories: [
+					(pi) => {
+						pi.on("before_agent_start", (event) => {
+							if (event.messageType !== "custom") {
+								return;
+							}
+							return {
+								message: { customType: "startup-context", content: "fresh run context", display: false },
+							};
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			const { session } = harness;
+			session.setFollowUpMode("one-at-a-time");
+			const requests: string[][] = [];
+			const recordRequest: FauxResponseStep = (context) => {
+				requests.push(context.messages.filter((message) => message.role === "user").map(getMessageText));
+				return fauxAssistantMessage("handled peer report");
+			};
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+				...Array.from({ length: withSteer ? 3 : 2 }, () => recordRequest),
+			]);
+			const send = (content: string, deliverAs: "steer" | "followUp") =>
+				session.sendCustomMessage(
+					{ customType: "peer-report", content, display: true, origin: { kind: "agent", name: "peer" } },
+					{ triggerTurn: true, deliverAs },
+				);
+			await waitForToolStart;
+			if (withSteer) {
+				await send("correction", "steer");
+			}
+			await send("older follow-up", "followUp");
+			const stopped = session.abort();
+			releaseToolExecution();
+			await promptPromise;
+			await stopped;
+			expect(harness.faux.state.callCount).toBe(1);
+
+			await send("new follow-up", "followUp");
+
+			const prefix = [
+				"start",
+				"[extension] fresh run context [/extension]",
+				...(withSteer ? [peerReport("correction")] : []),
+			];
+			expect(requests).toEqual([
+				...(withSteer ? [prefix] : []),
+				[...prefix, peerReport("older follow-up")],
+				[...prefix, peerReport("older follow-up"), peerReport("new follow-up")],
+			]);
+		},
+	);
+
+	it.each(["steer", "followUp"] as const)(
+		"does not keep a rejected custom %s wake in the queue (PIF-494)",
+		async (deliverAs) => {
+			let failWake = false;
+			const { harness, waitForToolStart, promptPromise, releaseToolExecution } = await createWaitingHarness({
+				extensionFactories: [
+					(pi) => {
+						pi.on("before_agent_start", (event) => {
+							if (failWake && event.messageType === "custom") {
+								throw new Error("custom wake preparation failed");
+							}
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			const { session } = harness;
+			await session.bindExtensions({
+				onError: ({ error }) => {
+					throw new Error(error);
+				},
+			});
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+				fauxAssistantMessage("handled peer reports"),
+				fauxAssistantMessage("handled another report"),
+			]);
+			const send = () =>
+				session.sendCustomMessage(
+					{
+						customType: "peer-report",
+						content: "same report",
+						display: true,
+						origin: { kind: "agent", name: "peer" },
+					},
+					{ triggerTurn: true, deliverAs },
+				);
+			await waitForToolStart;
+			await send();
+			const stopped = session.abort();
+			releaseToolExecution();
+			await promptPromise;
+			await stopped;
+			const lane = deliverAs === "steer" ? "steering" : "followUp";
+			const retained = session.agent.getQueuedMessages()[lane];
+			expect(retained).toHaveLength(1);
+
+			failWake = true;
+			await expect(send()).rejects.toThrow("custom wake preparation failed");
+			expect(harness.faux.state.callCount).toBe(1);
+			expect(session.agent.getQueuedMessages()[lane]).toHaveLength(1);
+			expect(session.agent.getQueuedMessages()[lane][0]).toBe(retained[0]);
+
+			failWake = false;
+			await send();
+			expect(session.messages.filter((message) => message.role === "custom").map(getMessageText)).toEqual([
+				"same report",
+				"same report",
+			]);
+		},
+	);
+
 	it("queues custom messages with deliverAs steer while streaming", async () => {
 		const waiting = await createWaitingHarness();
 		const { harness, waitForToolStart, promptPromise, releaseToolExecution } = waiting;
@@ -463,7 +722,9 @@ describe("AgentSession queue characterization", () => {
 					(message) =>
 						message.role === "user" &&
 						typeof message.content !== "string" &&
-						message.content.some((part) => part.type === "text" && part.text === "steer custom"),
+						message.content.some(
+							(part) => part.type === "text" && part.text === "[extension] steer custom [/extension]",
+						),
 				);
 				return fauxAssistantMessage("done");
 			},
@@ -497,7 +758,9 @@ describe("AgentSession queue characterization", () => {
 					(message) =>
 						message.role === "user" &&
 						typeof message.content !== "string" &&
-						message.content.some((part) => part.type === "text" && part.text === "follow-up custom"),
+						message.content.some(
+							(part) => part.type === "text" && part.text === "[extension] follow-up custom [/extension]",
+						),
 				);
 				return fauxAssistantMessage("done");
 			},
@@ -533,7 +796,9 @@ describe("AgentSession queue characterization", () => {
 					(message) =>
 						message.role === "user" &&
 						typeof message.content !== "string" &&
-						message.content.some((part) => part.type === "text" && part.text === "carry this"),
+						message.content.some(
+							(part) => part.type === "text" && part.text === "[extension] carry this [/extension]",
+						),
 				);
 				return fauxAssistantMessage("done");
 			},
@@ -631,8 +896,8 @@ describe("AgentSession queue characterization", () => {
 		await promptPromise;
 
 		expect(pending).toStrictEqual({
-			steering: [{ text: "listen", attachments: [image, audio] }],
-			followUp: [{ text: "", attachments: [audio] }],
+			steering: [{ text: "listen", attachments: [image, audio], origin: { kind: "human" } }],
+			followUp: [{ text: "", attachments: [audio], origin: { kind: "human" } }],
 		});
 		expect(harness.session.messages.filter((m) => m.role === "user").slice(-2)).toMatchObject([
 			{ content: [{ type: "text", text: "edited" }, { type: "image" }, audio] },
@@ -683,7 +948,9 @@ describe("AgentSession queue characterization", () => {
 			extensionFactories: [
 				(pi: ExtensionAPI) => {
 					pi.on("agent_end", async () => {
-						if (sent) return;
+						if (sent) {
+							return;
+						}
 						sent = true;
 						pi.sendUserMessage("conflict report", { deliverAs: "followUp" });
 					});
@@ -708,7 +975,6 @@ describe("AgentSession queue characterization", () => {
 			const settled: AgentSettledEvent[] = [];
 			let api!: ExtensionAPI;
 			const harness = await createHarness({
-				settings: { steeringMode: "one-at-a-time", followUpMode: "one-at-a-time" },
 				extensionFactories: [
 					(pi) => {
 						api = pi;
@@ -727,6 +993,7 @@ describe("AgentSession queue characterization", () => {
 			});
 			harnesses.push(harness);
 			const { session } = harness;
+			session.setSteeringMode("one-at-a-time");
 			let stop: Promise<void> | undefined;
 			let waitingSteering: string[] | undefined;
 			if (retained) {
@@ -740,7 +1007,9 @@ describe("AgentSession queue characterization", () => {
 			} else {
 				session.subscribe((event) => {
 					// Public turn_end runs after all extension turn_end handlers.
-					if (event.type !== "turn_end") return;
+					if (event.type !== "turn_end") {
+						return;
+					}
 					session.clearQueue();
 					stop = session.abort();
 				});
@@ -786,7 +1055,9 @@ describe("AgentSession queue characterization", () => {
 			extensionFactories: [
 				(pi) => {
 					pi.on("message_end", ({ message }) => {
-						if (message.role !== "assistant" || compaction) return;
+						if (message.role !== "assistant" || compaction) {
+							return;
+						}
 						// Compaction aborts the foreground first and holds new custom input before its hooks fire.
 						compaction = harness.session.compact();
 						void compaction.catch(() => {});
@@ -827,7 +1098,7 @@ describe("AgentSession queue characterization", () => {
 	});
 
 	it("reports deferred custom wakes that a stopped sibling has not handed off", async () => {
-		const started = Promise.withResolvers<void>();
+		const started = Promise.withResolvers<undefined>();
 		const pending: AgentSettledEvent["pendingCustomMessages"][] = [];
 		let first = true;
 		const harness = await createHarness({
@@ -854,7 +1125,7 @@ describe("AgentSession queue characterization", () => {
 		harness.setResponses([
 			fauxAssistantMessage("initial"),
 			async (_context, { signal } = {}) => {
-				started.resolve();
+				started.resolve(undefined);
 				if (signal && !signal.aborted) {
 					await new Promise<void>((resolve) => {
 						signal.addEventListener("abort", () => resolve(), { once: true });
@@ -907,7 +1178,8 @@ describe("AgentSession queue characterization", () => {
 			expect(ctx.hasPendingMessages()).toBe(false);
 			expect(harness.session.hasPendingMessages).toBe(false);
 
-			api!.sendMessage({ customType: "ext-queued", content: "queued custom", display: false }, options);
+			assert(api, "Expected the extension to load");
+			api.sendMessage({ customType: "ext-queued", content: "queued custom", display: false }, options);
 			expect(ctx.hasPendingMessages()).toBe(true);
 			expect(harness.session.hasPendingMessages).toBe(true);
 

@@ -649,8 +649,8 @@ describe("RPC prompt response semantics", () => {
 				});
 			});
 			expect(runtimeHost.session.getQueuedUserPrompts()).toEqual({
-				steering: [{ text: "steer", attachments }],
-				followUp: [{ text: "follow_up", attachments }],
+				steering: [{ text: "steer", attachments, origin: { kind: "client" } }],
+				followUp: [{ text: "follow_up", attachments, origin: { kind: "client" } }],
 			});
 		} finally {
 			await cleanup();
@@ -811,6 +811,82 @@ describe("RPC prompt response semantics", () => {
 
 			await sleep(600);
 			expect(parseOutputLines(rpcIo.outputLines).filter((record) => record.type === "agent_start")).toHaveLength(1);
+		} finally {
+			await cleanup();
+		}
+	});
+
+	it("attributes RPC inputs by explicit or default client origin, rejects malformed origin, and defaults busy prompt to steer (PIF-494)", async () => {
+		const observed: Array<{ text: string; source: string; origin: unknown; streamingBehavior: unknown }> = [];
+		const { lineHandler, runtimeHost, cleanup } = await startRpcMode({
+			withAuth: true,
+			responseDelayMs: 250,
+			extensionsResult: await createTestExtensionsResult([
+				(pi) => {
+					pi.on("input", (event) => {
+						observed.push({
+							text: event.text,
+							source: event.source,
+							origin: event.origin,
+							streamingBehavior: event.streamingBehavior,
+						});
+						return { action: "continue" };
+					});
+				},
+			]),
+		});
+
+		try {
+			lineHandler(JSON.stringify({ id: "bad-origin", type: "prompt", message: "nope", origin: { kind: "bogus" } }));
+			await vi.waitFor(() => {
+				expect(getPromptResponses(rpcIo.outputLines, "bad-origin")).toEqual([
+					expect.objectContaining({ success: false, error: expect.stringContaining("Invalid origin") }),
+				]);
+			});
+
+			lineHandler(JSON.stringify({ id: "default-start", type: "prompt", message: "start" }));
+			await vi.waitFor(() => {
+				expect(getPromptResponses(rpcIo.outputLines, "default-start")).toEqual([
+					expect.objectContaining({ success: true, data: { disposition: "started" } }),
+				]);
+			});
+
+			lineHandler(
+				JSON.stringify({
+					id: "busy-default-steer",
+					type: "prompt",
+					message: "steer default",
+					origin: { kind: "agent", name: "reviewer", extra: "ignored" },
+				}),
+			);
+			lineHandler(
+				JSON.stringify({
+					id: "explicit-steer",
+					type: "steer",
+					message: "steer wire",
+					origin: { kind: "automation", name: "cron" },
+				}),
+			);
+			lineHandler(JSON.stringify({ id: "default-followup", type: "follow_up", message: "follow wire" }));
+
+			await vi.waitFor(() => expect(observed).toHaveLength(4));
+			expect(observed).toEqual([
+				{ text: "start", source: "rpc", origin: { kind: "client" }, streamingBehavior: undefined },
+				{
+					text: "steer default",
+					source: "rpc",
+					origin: { kind: "agent", name: "reviewer" },
+					streamingBehavior: "steer",
+				},
+				{
+					text: "steer wire",
+					source: "rpc",
+					origin: { kind: "automation", name: "cron" },
+					streamingBehavior: "steer",
+				},
+				{ text: "follow wire", source: "rpc", origin: { kind: "client" }, streamingBehavior: "followUp" },
+			]);
+			await vi.waitFor(() => expect(runtimeHost.session.isIdle).toBe(true));
 		} finally {
 			await cleanup();
 		}

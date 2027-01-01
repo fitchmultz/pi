@@ -30,11 +30,17 @@ import { parseAst } from "rolldown/parseAst";
 
 type Assert<T extends true> = T;
 type Summary = { provider: "anthropic"; mode: "prefix" };
+type AdmissionParameters = Parameters<NonNullable<durable.Extension["onSubmissionAdmitted"]>>;
+type InputOrigin = NonNullable<worker.InputEntry["origin"] & server.InputEntry["origin"]>;
 export type EntryPointContracts = [
 	Assert<Summary extends worker.ProviderSummaryRequest & server.ProviderSummaryRequest ? true : false>,
 	Assert<{ instructions: "x" } extends worker.ProviderSummaryRequest | server.ProviderSummaryRequest ? false : true>,
 	Assert<v1.SecretPromptId extends worker.SecretPromptId ? true : false>,
 	Assert<v1.SecretPromptOutcome extends Awaited<ReturnType<typeof worker.promptSecretAsAgents>> ? true : false>,
+	Assert<ai.MessageOrigin extends worker.MessageOrigin & server.MessageOrigin ? true : false>,
+	Assert<ai.MessageOrigin extends InputOrigin ? true : false>,
+	Assert<AdmissionParameters extends [server.SubmissionAdmission, server.SubmissionAdmissionDocuments] ? true : false>,
+	Assert<AdmissionParameters extends [worker.SubmissionAdmission, worker.SubmissionAdmissionDocuments] ? true : false>,
 ];
 
 /** `module`'s exported names that none of `surfaces` exports, sorted. */
@@ -405,6 +411,17 @@ describe("the entry points", () => {
 		);
 		for (const [name, uuidv7] of minted) assert.equal(uuidv7, chord.uuidv7, name);
 		assert.notEqual(ai.uuidv7, chord.uuidv7);
+	});
+
+	it("`/v1/server` and `/v1/worker` re-export the same sender helpers as pi-ai", () => {
+		assert.ok(ai.MESSAGE_ORIGIN_KINDS.includes("human"));
+		assert.equal(typeof ai.isMessageOrigin, "function");
+		assert.equal(typeof ai.projectUserMessage, "function");
+		for (const surface of [server, worker]) {
+			assert.equal(surface.MESSAGE_ORIGIN_KINDS, ai.MESSAGE_ORIGIN_KINDS);
+			assert.equal(surface.isMessageOrigin, ai.isMessageOrigin);
+			assert.equal(surface.projectUserMessage, ai.projectUserMessage);
+		}
 	});
 
 	it("`/v1/server`: Chord's HTTP surface, Durable's and pi-ai's roots, and Pi Roam's own names", () => {

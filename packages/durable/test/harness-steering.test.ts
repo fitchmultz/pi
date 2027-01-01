@@ -374,7 +374,7 @@ describe("live steering", () => {
 			},
 			context,
 		);
-		const later = await root.submit({ type: "input", content: "follow up" }, context);
+		const later = await root.submit({ type: "input", content: "follow up", whenBusy: "followUp" }, context);
 		const second = await steer("second");
 		const { input } = await offer(steering);
 		expect(input.map(textOf)).toEqual(["first", "second"]);
@@ -518,7 +518,9 @@ describe("live steering", () => {
 		restore();
 		await waitFor(async () => (await inbox()).every((queued) => queued.mode !== "steer" || !queued.reserved));
 		expect(next.aborted).toBe(false);
-		expect(await inbox()).toEqual([{ id: item.id, mode: "steer", content: "restore" }]);
+		expect(await inbox()).toEqual([
+			{ id: item.id, mode: "steer", content: "restore", entry: { kind: "pi.user", origin: { kind: "human" } } },
+		]);
 		await steer("more");
 		await waitFor(() => next.aborted);
 		await offer(steering);
@@ -540,10 +542,24 @@ describe("live steering", () => {
 		const result = await aborting;
 		restore();
 		expect(result.withdrawn).toEqual([
-			{ id: withdrawn.id, conversationId: root.id, mode: "steer", content: "withdraw" },
+			{
+				id: withdrawn.id,
+				conversationId: root.id,
+				mode: "steer",
+				content: "withdraw",
+				entry: { kind: "pi.user", origin: { kind: "human" } },
+			},
 		]);
 		expect(await withdrawn.status(context)).toMatchObject({ status: "unanswered", reason: "aborted" });
-		expect(await inbox()).toEqual([{ id: kept.id, mode: "steer", content: "keep", onAbort: "keep" }]);
+		expect(await inbox()).toEqual([
+			{
+				id: kept.id,
+				mode: "steer",
+				content: "keep",
+				entry: { kind: "pi.user", origin: { kind: "human" } },
+				onAbort: "keep",
+			},
+		]);
 		expect((await allEntries(root)).map((entry) => entry.kind)).toEqual(["pi.user"]);
 		await harness.close(context);
 	});
@@ -599,7 +615,9 @@ describe("live steering", () => {
 		setup.settings.retry = { enabled: false };
 		events.end(fauxAssistantMessage([], { stopReason: "error", errorMessage: "socket closed" }));
 		expect(await original.wait(context)).toMatchObject({ status: "unanswered" });
-		expect(await inbox()).toEqual([{ id: item.id, mode: "steer", content: "recover" }]);
+		expect(await inbox()).toEqual([
+			{ id: item.id, mode: "steer", content: "recover", entry: { kind: "pi.user", origin: { kind: "human" } } },
+		]);
 		setup.faux.setResponses([fauxAssistantMessage("recovered")]);
 		await root.submit({ type: "continue" }, context);
 		expect(await item.wait(context)).toMatchObject({ status: "done" });
@@ -608,9 +626,13 @@ describe("live steering", () => {
 	});
 
 	it("recovers an unconfirmed reservation after a crash and delivers it once at the next boundary", async () => {
-		const { harness, steering, steer, storage } = await openStream();
-		const { id } = await steer("in flight");
-		await offer(steering);
+		const { harness, root, steering, storage } = await openStream();
+		const origin = { kind: "job", name: "reporter" } as const;
+		const { id } = await root.submit(
+			{ type: "input", content: "in flight", entry: { kind: "pi.user", origin } },
+			context,
+		);
+		expect((await offer(steering)).input.map(textOf)).toEqual(["[job:reporter] in flight [/job]"]);
 		// As in the deferred progress recovery tests, lose the process without any cleanup commits.
 		if (!(harness instanceof SessionImpl)) {
 			throw new Error("Expected a Durable Session");
@@ -622,16 +644,13 @@ describe("live steering", () => {
 		setup.faux.setResponses([fauxAssistantMessage("retry"), fauxAssistantMessage("recovered")]);
 		const reopened = await openChat(storage.reopen(), setup);
 		expect(await reopened.harness.snapshot(InboxDoc, reopened.root.id, context)).toMatchObject({
-			items: [{ id, reserved: { attempt: 1 } }],
+			items: [{ id, entry: { origin }, reserved: { attempt: 1 } }],
 		});
 		const submission = required(await reopened.harness.submission(id, context));
 		expect(await submission.wait(context)).toMatchObject({ status: "done" });
-		expect((await allEntries(reopened.root)).map((entry) => textOf(entry.model?.[0]))).toEqual([
-			"original",
-			"retry",
-			"in flight",
-			"recovered",
-		]);
+		const entries = await allEntries(reopened.root);
+		expect(entries.map((entry) => textOf(entry.model?.[0]))).toEqual(["original", "retry", "in flight", "recovered"]);
+		expect(entries[2]?.model?.[0]).toMatchObject({ content: "in flight", origin });
 		await reopened.harness.close(context);
 	});
 

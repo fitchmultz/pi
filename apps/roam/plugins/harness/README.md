@@ -155,8 +155,8 @@ const { url, local } = await tools.pi__things__workspace__invite({ workspace: we
 - Code mode: each script runs in its own sandbox capped at 256 MiB of memory; no CPU limit beyond the script's
   `timeout_ms`; Stop ends it. A script survives a restart by replay: finished calls are not run again, and a write
   interrupted by a restart answers `interrupted` instead of running twice.
-- Messages that arrive while the agent works are taken together at its next step (steers), queued follow-ups together
-  in the next run.
+- By default, pending steers reach the agent together in queue order at its next steering boundary. Queued follow-ups
+  run one at a time.
 - Code mode off (the nearest code mode thing switches it off, or none is held) leaves it out of every conversation:
   a subagent's allowlist naming it doesn't bring it back, and every tool behind code mode is out of reach.
 - A subagent's allowlist names model-callable tools or namespaces of script-only and deferred tools. Model-callable

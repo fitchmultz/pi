@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Steering defaults to sending all queued messages in order at the next steering boundary. Follow-ups still default to one at a time.
 - Reuse normalized tool definitions during native agent-loop comparisons.
 
 ### Fixed

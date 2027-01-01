@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { getProviderSummaryScope, resolveProviderSummary, supportsProviderSummary } from "../src/provider-summary.ts";
+import {
+	getProviderSummaryScope,
+	getProviderSummaryStandIn,
+	resolveProviderSummary,
+	resolveProviderSummaryMessages,
+	supportsProviderSummary,
+} from "../src/provider-summary.ts";
 import { fauxAssistantMessage } from "../src/providers/faux.ts";
 import type { Api, AssistantMessage, JsonObject, Message, Model, SystemMessage } from "../src/types.ts";
 import { getInitialSystemMessage, normalizeContext } from "../src/utils/transcript.ts";
@@ -145,6 +151,7 @@ describe("provider summary", () => {
 
 	it("leaves the transcript as it is for the model that wrote the block", () => {
 		const context = contextWith({ type: "compaction", content: "the summary", signature: "sig" });
+		expect(resolveProviderSummaryMessages(writer, context.messages)).toBeUndefined();
 		expect(resolveProviderSummary(writer, context)).toBe(context);
 	});
 
@@ -157,14 +164,24 @@ describe("provider summary", () => {
 		const [, restated, kept, record] = context.messages;
 
 		const resolved = resolveProviderSummary(reader, context);
+		const messages = resolveProviderSummaryMessages(reader, context.messages);
 
+		const standIn = getProviderSummaryStandIn(context.messages);
+		expect(standIn).toEqual({
+			role: "user",
+			content: "Summary of the earlier conversation:\n\nthe summary",
+			origin: { kind: "pi" },
+			timestamp: 7,
+		});
 		const { providerSummary: _block, ...plainLead } = requireInitialSystemMessage(context.messages);
+		expect(messages).toEqual([plainLead, restated, standIn, kept, record]);
+		expect(normalizeContext({ messages: messages ?? [] })).toEqual(resolved);
 		// The stand-in carries the time of the block, so the usage of the kept reply is not read as
 		// the size of this transcript.
 		expect(resolved.messages).toEqual([
 			plainLead,
 			restated,
-			{ role: "user", content: "Summary of the earlier conversation:\n\nthe summary", timestamp: 7 },
+			{ role: "user", content: "[pi] Summary of the earlier conversation:\n\nthe summary [/pi]", timestamp: 7 },
 			kept,
 			record,
 		]);
@@ -180,7 +197,7 @@ describe("provider summary", () => {
 		);
 		expect(resolved.messages[2]).toMatchObject({
 			role: "user",
-			content: "The earlier conversation was summarized. Its summary is not available to this model.",
+			content: "[pi] The earlier conversation was summarized. Its summary is not available to this model. [/pi]",
 		});
 	});
 });

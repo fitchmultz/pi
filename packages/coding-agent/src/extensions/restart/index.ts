@@ -3,6 +3,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import type { MessageOrigin } from "@earendil-works/pi-ai";
 import chalk from "chalk";
 import { getCliWorkerPath, getRestartRuntimeWorker } from "../../cli/launcher.ts";
 import {
@@ -52,7 +53,8 @@ export interface RestartInputState {
 /** Whether a session can hand over to a replacement worker now. */
 type Readiness = { kind: "ready"; sessionFile: string } | { kind: "wait" } | { kind: "refuse"; reason: string };
 
-type RestartIntent = { request: RestartRequest; messageSource?: WorkingSession["restartMessageSource"] };
+type RestartAttribution = Pick<WorkingSession, "restartMessageSource" | "restartMessageOrigin">;
+type RestartIntent = RestartAttribution & { request: RestartRequest };
 
 /** Only these fixed reasons are safe to return to another UI. */
 class RestartRefusal extends Error {}
@@ -226,35 +228,50 @@ function emitRestartContinuation(
 	api: ExtensionAPI | undefined,
 	message: string,
 	failure: string | undefined,
-	messageSource: WorkingSession["restartMessageSource"],
+	{ restartMessageSource, restartMessageOrigin }: RestartAttribution,
 ): void {
 	if (isNonEmptyString(failure)) {
 		// Keep the diagnostic separate from user text and the continuation last for recovery.
 		api?.sendMessage(
-			{ customType: "restart-failure", content: `[Restart failure]\n${failure}`, display: true },
+			{
+				customType: "restart-failure",
+				content: `[Restart failure]\n${failure}`,
+				display: true,
+				origin: { kind: "pi", name: "restart" },
+			},
 			{ triggerTurn: false },
 		);
 	}
-	if (messageSource === "user") {
-		api?.sendUserMessage(`[Restart continuation]\n${message}`, { expandPromptTemplates: false });
+	const origin: MessageOrigin =
+		restartMessageOrigin ??
+		(restartMessageSource === "shell" ? { kind: "automation", name: "restart" } : { kind: "unknown" });
+	if (origin.kind === "human") {
+		api?.sendUserMessage(`[Restart continuation]\n${message}`, { expandPromptTemplates: false, origin });
 		return;
 	}
-	// Older workers did not distinguish shell requests from /restart in the editor.
-	const label = messageSource === "shell" ? "Shell handoff (not user input)" : "Source unknown";
+	// Older workers treated both typed and programmatic slash commands as user input.
+	let label = "";
+	if (restartMessageSource === "shell") {
+		label = "Shell handoff (not user input):\n";
+	} else if (origin.kind === "unknown") {
+		label = "Source unknown:\n";
+	}
 	api?.sendMessage(
 		{
 			customType: "restart-continuation",
-			content: `[Restart continuation]\n${label}:\n${message}`,
+			content: `[Restart continuation]\n${label}${message}`,
 			display: true,
+			origin,
 		},
 		{ triggerTurn: true },
 	);
 }
 
 /** Called only by the managed Node CLI, not by SDK hosts. */
-export function createManagedRestart(
-	messageSource?: WorkingSession["restartMessageSource"],
-): ManagedRestart | undefined {
+export function createManagedRestart({
+	restartMessageOrigin,
+	restartMessageSource,
+}: RestartAttribution = {}): ManagedRestart | undefined {
 	const env = consumeManagedEnv();
 	const { managedInvocation, managedWorker } = env;
 	if (!env.managed || !process.send || !process.connected) {
@@ -513,7 +530,7 @@ export function createManagedRestart(
 			return restartWhenQuiet(context, current, stale, staleRuntimeKey, isCurrent);
 		}
 	};
-	const queue = (value: unknown, source: NonNullable<WorkingSession["restartMessageSource"]>): string => {
+	const queue = (value: unknown, attribution: RestartAttribution): string => {
 		const request = parseRestartRequest(value);
 		validateRestartRequest(
 			request,
@@ -522,7 +539,7 @@ export function createManagedRestart(
 			pending !== undefined || phase.kind === "committed",
 			input().pendingInput,
 		);
-		pending = { request, messageSource: isNonEmptyString(request.message) ? source : undefined };
+		pending = { request, ...(isNonEmptyString(request.message) ? attribution : {}) };
 		// Let the requesting shell return its result before testing final idle.
 		timer = setTimeout(attempt, 100);
 		return "Restart queued. Pi will wait for final idle, then resume the same session.";
@@ -549,7 +566,7 @@ export function createManagedRestart(
 					throw new Error("Restart request is too large");
 				}
 				const payload: unknown = JSON.parse(text.slice(0, text.indexOf("\n")));
-				socket.end(`${JSON.stringify({ ok: true, message: queue(payload, "shell") })}\n`);
+				socket.end(`${JSON.stringify({ ok: true, message: queue(payload, { restartMessageSource: "shell" }) })}\n`);
 			} catch (error) {
 				socket.end(
 					`${JSON.stringify({ ok: false, message: error instanceof Error ? error.message : String(error) })}\n`,
@@ -686,7 +703,11 @@ export function createManagedRestart(
 			description: "Restart Pi on the same saved session; optional text continues afterward",
 			handler: async (message, context) => {
 				try {
-					const detail = queue(message.trim() !== "" ? { message } : {}, "user");
+					const origin = context.inputOrigin;
+					const detail = queue(message.trim() !== "" ? { message } : {}, {
+						...(origin?.kind === "human" ? { restartMessageSource: "user" } : {}),
+						...(origin ? { restartMessageOrigin: origin } : {}),
+					});
 					context.reportCommandResult?.({ kind: "queued", detail });
 					context.ui.notify(detail, "info");
 				} catch (error) {
@@ -754,7 +775,7 @@ export function createManagedRestart(
 			if (!handoff || !isNonEmptyString(handoff.message)) {
 				return;
 			}
-			emitRestartContinuation(api, handoff.message, handoff.failure, messageSource);
+			emitRestartContinuation(api, handoff.message, handoff.failure, { restartMessageOrigin, restartMessageSource });
 		},
 		interrupt(reason = "the run was interrupted.") {
 			cancel(reason);
@@ -821,9 +842,11 @@ export function createManagedRestart(
 				artifactDirectory = realpathSync(mkdtempSync(join(tmpdir(), "pi-restart-state-")));
 				const path = join(artifactDirectory, "working-session.json");
 				// The launcher stays loaded across worker upgrades and only forwards known request fields.
+				const intent = phase.kind === "committed" ? phase.intent : undefined;
 				writeWorkingSession(path, {
 					...hold.state,
-					restartMessageSource: phase.kind === "committed" ? phase.intent.messageSource : undefined,
+					restartMessageSource: intent?.restartMessageSource,
+					restartMessageOrigin: intent?.restartMessageOrigin,
 				});
 				hold.assertHeld();
 				workingSession = path;

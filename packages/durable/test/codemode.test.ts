@@ -1,7 +1,9 @@
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
 	defineTool,
 	Harness,
+	InboxDoc,
 	MemoryStorage,
 	type TaskId,
 	ToolResultEntry,
@@ -257,10 +259,12 @@ describe("durable code mode execution", () => {
 });
 
 describe("durable code mode background runs and repair", () => {
-	it('runs // @options: {"background": true} in a background task, persists store(), and delivers completion', async () => {
+	it("persists a background script's store and steers its result into a busy run (PIF-494)", async () => {
 		const setup = chatSetup();
 		const sandbox = new CodemodeSandbox();
 		const gate = deferred<void>();
+		const activeGate = deferred<void>();
+		const activeReached = deferred<void>();
 		setup.registry.install(createCodemodeExtension({ sandbox, models: false }));
 		addTool(
 			setup.registry,
@@ -269,9 +273,18 @@ describe("durable code mode background runs and repair", () => {
 				return { output: [{ type: "text", text: "bg-done" }] };
 			}),
 		);
+		addTool(
+			setup.registry,
+			tool("active", async () => {
+				activeReached.resolve();
+				await activeGate.promise;
+				return { output: [] };
+			}),
+		);
 		setup.faux.setResponses([
 			script('// @options: {"background": true}\nconst v = await tools.slow({});\nstore("k", v);\nreturn v;'),
 			DONE,
+			fauxAssistantMessage([fauxToolCall("active", {})], { stopReason: "toolUse" }),
 			DONE,
 		]);
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
@@ -292,10 +305,17 @@ describe("durable code mode background runs and repair", () => {
 			await harness.waitForIdle(context);
 			expect((await harness.getTask(runId, context))?.state.status).not.toBe("terminal");
 
-			// Release the background task and wait for its terminal completion and delivered follow-up.
+			const active = await root.submit({ type: "input", content: "stay busy" }, context);
+			await activeReached.promise;
 			gate.resolve();
 			const terminal = await harness.waitForTask(runId, context);
 			expect(terminal.state.outcome).toEqual({ status: "completed", result: { ok: true } });
+			const origin = { kind: "job", name: "codemode" };
+			expect((await harness.snapshot(InboxDoc, root.id, context))?.items).toMatchObject([
+				{ mode: "steer", entry: { kind: "pi.user", origin } },
+			]);
+			activeGate.resolve();
+			expect(await active.wait(context)).toMatchObject({ status: "done" });
 			await harness.waitForIdle(context);
 
 			const store = await harness.snapshot(CodemodeStoreDoc, root.id, context);
@@ -307,8 +327,12 @@ describe("durable code mode background runs and repair", () => {
 					JSON.stringify(entry.model ?? "").includes(`Background codemode script ${runId} completed`),
 			);
 			expect(delivered).toBeDefined();
+			expect(delivered?.model?.[0]).toMatchObject({ origin });
 			expect(JSON.stringify(delivered!.model)).toContain("bg-done");
+			expect(setup.faux.state.callCount).toBe(4);
 		} finally {
+			activeGate.resolve();
+			gate.resolve();
 			await harness.close(context);
 		}
 	});

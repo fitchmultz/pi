@@ -28,9 +28,11 @@
 - `@earendil-works/pi-durable/tools` and `@earendil-works/pi-roam/v1/worker` export `withFileMutationQueue` and `withFileMutationQueues` to reserve one or more files atomically alongside `edit` and `write`. Waiting can be cancelled.
 - Exported [`estimateContext()`](README.md#compaction) so context meters can share the automatic compaction estimate, and re-exported `getContextToolSupport()`, `projectToolBudget()`, and `matchesContextModel()` for custom meters.
 - Selected extensions can keep a run alive after ordinary retries run out through the opt-in `GenerationHooks.onRetryExhausted` hook, scheduling one more attempt at a time on the existing generation with native backoff and preserved turn counters. Conversations without the hook, or with native retries disabled, keep unchanged settlement behavior; see the hook's TSDoc for eligible failure reasons and limits (PIF-480).
+- Extensions can atomically update a conversation document when an input or continue is admitted. Sender information can survive a restart even if the input is withdrawn before placement.
 
 ### Changed
 
+- Busy conversations now steer incoming input by default. The next eligible steering boundary takes all queued steers in order; explicit follow-ups still wait and run one at a time by default. Sender metadata set at admission stays with the message and is rendered only for the model. Background code mode completions steer as job results (PIF-494).
 - `bash` and `powershell` give pure searches 30 seconds by default and cap explicit search timeouts at 60 seconds. Search timeouts suggest narrowing the directory, glob, or pattern instead of retrying a broad scan. Hosts can import the shared classifier and timeout messages through `./tools/search-bounds`.
 - Foreground `bash` and `powershell` tools use a default timeout of 120 seconds and a hard maximum of 300 seconds; larger explicit timeouts are rejected before starting a program, and timeout messages say when the default limit was the cause.
 - Reduced historical-read work, skipped redundant SQLite writes and avoided repeated copying of partial lines.
@@ -39,6 +41,7 @@
 
 ### Fixed
 
+- Context edits keep the original input sender in model requests and compaction summaries. A replacement cannot claim a different sender.
 - On Apple Silicon macOS, local execution environments subscribe to FSEvents only for requested directories. Kernel watches cover files and keep watches attached when paths are created, replaced, or moved, without polling or subscribing to whole ancestor trees.
 - The image processor accepts the same WebAssembly inputs without exposing Photon’s private declarations to applications.
 - Avoid inlining stored media over 1 MiB during `materializeHookMessages` and restore deferred media cleanly across hook cloning, reordering, duplication, and metadata edits; report progress callbacks across `MediaBlobStore.putReader` deduplication verification and publish phases.

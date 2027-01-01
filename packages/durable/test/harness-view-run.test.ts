@@ -184,7 +184,7 @@ describe("a run as the conversation view shows it", () => {
 		setup.settings.retry = { enabled: true, maxRetries: 1, baseDelayMs: 1 };
 		const history = await viewHistory(harness, root.id);
 		const first = await root.submit({ type: "input", content: "a" }, context);
-		const followUp = await root.submit({ type: "input", content: "f" }, context);
+		const followUp = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		const inbox = (view: ConversationView) =>
 			(view.docs["pi.inbox"] as { items: { id: number; mode: string }[] }).items;
 		expect(inbox(history.views.at(-1)!)).toEqual([expect.objectContaining({ id: followUp.id, mode: "followUp" })]);
@@ -314,7 +314,7 @@ describe("a run as the conversation view shows it", () => {
 		setup.faux.setResponses([held, fauxAssistantMessage([fauxText("second")])]);
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const input = await root.submit({ type: "input", content: "a" }, context);
-		const followUp = await root.submit({ type: "input", content: "f" }, context);
+		const followUp = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		const history = await viewHistory(harness, root.id);
 		release.resolve();
 		await followUp.wait(context);

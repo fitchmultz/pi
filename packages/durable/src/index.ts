@@ -160,6 +160,8 @@ export type {
 	SettledSubmissionRecord,
 	SettledTask,
 	Submission,
+	SubmissionAdmission,
+	SubmissionAdmissionDocuments,
 	SubmissionDraft,
 	TaskInspection,
 	ToolControl,

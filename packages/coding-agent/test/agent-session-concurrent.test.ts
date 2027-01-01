@@ -129,11 +129,11 @@ describe("AgentSession concurrent prompt guard", () => {
 		return session;
 	}
 
-	it("should throw when prompt() called while streaming", async () => {
+	it("should throw for an idle-only prompt() called while streaming", async () => {
 		await createSession();
 		await startPrompt();
 
-		await expect(session.prompt("Second message")).rejects.toThrow(
+		await expect(session.prompt("Second message", { rejectWhenBusy: true })).rejects.toThrow(
 			"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
 		);
 	});
@@ -249,7 +249,10 @@ describe("AgentSession concurrent prompt guard", () => {
 		expect(session.getSteeringMessages()).toEqual([steering]);
 
 		await session.prompt(nextPrompt);
-		expect(requests).toEqual([["First message"], ["First message", nextPrompt, steering]]);
+		expect(requests).toEqual([
+			["First message"],
+			["First message", nextPrompt, `[extension] ${steering} [/extension]`],
+		]);
 		expect(session.getSteeringMessages()).toEqual([]);
 	});
 

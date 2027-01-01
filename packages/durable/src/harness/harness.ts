@@ -16,7 +16,7 @@ import {
 	type SpanAttributes,
 	type TelemetryContext,
 } from "@earendil-works/pi-telemetry";
-import { ResetEntry } from "../entries.ts";
+import { ResetEntry, UserEntry } from "../entries.ts";
 import type { ExecutionEnv } from "../env/index.ts";
 import { contained, SessionImpl } from "../session/session.ts";
 import type { Transaction } from "../session/transaction.ts";
@@ -45,7 +45,7 @@ import type {
 import { ROOT_CONVERSATION_ID } from "../types.ts";
 import { AgentDoc, configure, createAgent, resolveAgent, resolveSettings } from "./agent.ts";
 import { createCompaction } from "./compaction.ts";
-import { InboxDoc, withdrawAbortedInputs } from "./inbox.ts";
+import { InboxDoc, inputMessage, withdrawAbortedInputs } from "./inbox.ts";
 import { LIMITS_RESTARTS, LiveDoc, settleSchedulerOutcome } from "./live.ts";
 import { ProviderDoc, releaseProviderSession } from "./provider.ts";
 import { BUILTIN_TASKS } from "./registry.ts";
@@ -149,9 +149,7 @@ class ConversationImpl<Tool extends ToolRegistration> implements Conversation {
 
 	async reset(handoff: string | undefined, context: Context): Promise<void> {
 		const model =
-			handoff === undefined
-				? {}
-				: { model: [{ role: "user", content: handoff, timestamp: this.#host.now() } as const] };
+			handoff === undefined ? {} : { model: [inputMessage(handoff, { kind: "human" }, this.#host.now())] };
 		const entry = { kind: ResetEntry.kind, head: "self", ...model } as const;
 		await this.#host.submissions.submit(this.id, { type: "write", entry }, context);
 	}
@@ -217,6 +215,7 @@ function currentSettings(settings: HarnessOptions["settings"]): () => HarnessSet
 
 /** Session kernel extended with conversation handles and a registry. */
 class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements HarnessType {
+	readonly supportsSubmissionAdmission = true;
 	readonly #options: HarnessOptions<Tool>;
 	readonly #hostSettings: () => HarnessSettings | undefined;
 	readonly #report: (error: unknown, info: ReportInfo, context?: Context) => void;
@@ -272,7 +271,14 @@ class HarnessImpl<Tool extends ToolRegistration> extends SessionImpl implements 
 			context: withoutAbortSignal(context),
 			readOnly: options.readOnly === true,
 		});
-		this.#submissions = new Submissions(this, now, settings, () => this.#tasks.resume(), options.telemetry);
+		this.#submissions = new Submissions(
+			this,
+			now,
+			settings,
+			() => this.#tasks.resume(),
+			() => options.registry.snapshot().installed(),
+			options.telemetry,
+		);
 		followRunEnds(
 			{
 				documents: this,
@@ -624,9 +630,13 @@ function boundConversation(
 			return operation(bind(context));
 		};
 	};
+	const attribute = (draft: SubmissionDraft): SubmissionDraft =>
+		draft.type === "input" && draft.entry === undefined
+			? { ...draft, entry: { kind: UserEntry.kind, origin: { kind: "job" as const } } }
+			: draft;
 	const submit = async (draft: SubmissionDraft, context: Context): Promise<Submission> => {
 		binding.check();
-		const submission = await submissions.submit(id, draft, bind(context));
+		const submission = await submissions.submit(id, attribute(draft), bind(context));
 		return {
 			id: submission.id,
 			status: bound((callContext) => submission.status(callContext)),
@@ -641,7 +651,7 @@ function boundConversation(
 			binding.check();
 			// The caller's commit carries its own context, so the invocation's abort is checked here.
 			binding.signal.throwIfAborted();
-			return submissions.admit(tx, id, draft);
+			return submissions.admit(tx, id, attribute(draft));
 		},
 		abort: async (context, options) => {
 			binding.check();

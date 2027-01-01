@@ -1019,7 +1019,7 @@ export const SessionSpend = sessionsPlugin.remote("session-spend", {
  * text after the sender block, its author (who server code says sent it: a person only where it took them from their
  * own signed-in call), its own entry kind and data (left out: the harness's input entry), an id the caller chose (a
  * retry with the same author and id to the same conversation is placed once; one left out resolves to the main
- * conversation of the moment) and how it reaches an agent that works (`followUp` when left out).
+ * conversation of the moment). While the agent works, `whenBusy` defaults to `steer`; `followUp` waits for the run to end.
  */
 export const ServerInput = obj({
 	conversation: opt(ConversationKey),

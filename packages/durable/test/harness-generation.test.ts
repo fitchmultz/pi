@@ -1007,7 +1007,7 @@ describe("generation", () => {
 			},
 			progress: { partialIntervalMs: 100, outputIntervalMs: 100, persistWithinMs: 1000 },
 			toolExecution: "parallel",
-			steeringMode: "one-at-a-time",
+			steeringMode: "all",
 			followUpMode: "one-at-a-time",
 			contextRetentionMs: 600_000,
 			documentRetentionMs: expect.any(Number),

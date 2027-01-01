@@ -91,7 +91,7 @@ async function sent(
 		text: message,
 		author: { kind: "agent", session: from, name: own.name },
 		requestId: request,
-		whenBusy: steer === true ? "steer" : "followUp",
+		whenBusy: steer === false ? "followUp" : "steer",
 	} as const;
 	if (decision === "start") {
 		await (await root.get(SessionControl, { session })).send(input, root);

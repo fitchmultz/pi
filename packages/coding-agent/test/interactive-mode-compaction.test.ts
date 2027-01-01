@@ -329,6 +329,63 @@ describe("InteractiveMode compaction events", () => {
 		expect(abort).toHaveBeenCalledOnce();
 	});
 
+	test("user-scoped queue clear and abort reclaim only human drafts while retaining nonhuman entries (PIF-494)", () => {
+		const humanSteer = { text: "human steer", mode: "steer" as const, origin: { kind: "human" as const } };
+		const agentSteer = {
+			text: "agent report",
+			mode: "steer" as const,
+			origin: { kind: "agent" as const, name: "reviewer" },
+		};
+		const legacyFollowUp = {
+			text: "legacy follow-up",
+			mode: "followUp" as const,
+			origin: { kind: "unknown" as const },
+		};
+		const returnedHuman = { text: "in-flight human", origin: { kind: "human" as const } };
+		const returnedExt = { text: "in-flight ext", origin: { kind: "extension" as const } };
+
+		const clearQueue = vi.fn();
+		const prependPromptsToEditor = vi.fn();
+		const abort = vi.fn(async (reclaim?: (returned: Array<{ text: string; origin?: { kind: string } }>) => void) => {
+			reclaim?.([returnedHuman, returnedExt]);
+		});
+
+		const ui = {
+			compactionQueuedMessages: [humanSteer, agentSteer, legacyFollowUp],
+			editorSubmissions: new Set(),
+			getAllQueuedMessages: Reflect.get(InteractiveMode.prototype, "getAllQueuedMessages"),
+			clearAllQueues: Reflect.get(InteractiveMode.prototype, "clearAllQueues"),
+			prependPromptsToEditor,
+			updatePendingMessagesDisplay: vi.fn(),
+			session: {
+				getQueuedUserPrompts: () => ({
+					steering: [
+						{ text: "queued human", origin: { kind: "human" as const } },
+						{ text: "queued agent", origin: { kind: "agent" as const, name: "worker" } },
+					],
+					followUp: [{ text: "queued client", origin: { kind: "client" as const } }],
+				}),
+				clearQueue,
+				abort,
+			},
+		};
+		const restoreQueuedMessagesToEditor = Reflect.get(InteractiveMode.prototype, "restoreQueuedMessagesToEditor") as (
+			this: typeof ui,
+			options?: { abort?: boolean; scope?: "all" | "user" },
+		) => number;
+
+		const restored = restoreQueuedMessagesToEditor.call(ui, { abort: true, scope: "user" });
+
+		expect(restored).toBe(2);
+		expect(clearQueue).toHaveBeenCalledWith("user");
+		expect(ui.compactionQueuedMessages).toEqual([agentSteer, legacyFollowUp]);
+		expect(prependPromptsToEditor).toHaveBeenNthCalledWith(1, [
+			{ text: "queued human", origin: { kind: "human" } },
+			humanSteer,
+		]);
+		expect(prependPromptsToEditor).toHaveBeenNthCalledWith(2, [returnedHuman]);
+	});
+
 	test("preserves steering behavior when flushing into an active agent run", async () => {
 		const fakeThis = {
 			compactionQueuedMessages: [{ text: "change direction", mode: "steer" as const }],
@@ -354,7 +411,7 @@ describe("InteractiveMode compaction events", () => {
 
 		expect(fakeThis.session.prompt).toHaveBeenCalledWith(
 			"change direction",
-			expect.objectContaining({ streamingBehavior: "steer" }),
+			expect.objectContaining({ streamingBehavior: "steer", origin: { kind: "human" } }),
 		);
 		expect(fakeThis.compactionQueuedMessages).toEqual([]);
 		expect(fakeThis.showError).not.toHaveBeenCalled();

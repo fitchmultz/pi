@@ -52,8 +52,6 @@ describe("HarnessSettings", () => {
 			context,
 		);
 		assert.deepEqual(value, {
-			steeringMode: "all",
-			followUpMode: "all",
 			compaction: { reserveTokens: 1, keepRecentTokens: 2 },
 			restartLimit: 3,
 			retry: { maxRetries: 1 },
@@ -63,10 +61,10 @@ describe("HarnessSettings", () => {
 		]);
 	});
 
-	it("gives Pi Roam's queue modes and Durable's other defaults without a contribution; a plugin's own wins", () => {
-		assert.deepEqual(runSettings([], reporting().context), { steeringMode: "all", followUpMode: "all" });
-		const own = runSettings([entry<RunSettings>("queues", { steeringMode: "one-at-a-time" })], reporting().context);
-		assert.deepEqual(own, { steeringMode: "one-at-a-time", followUpMode: "all" });
+	it("leaves queue defaults to Durable and passes through explicit choices", () => {
+		assert.deepEqual(runSettings([], reporting().context), {});
+		const modes = { steeringMode: "one-at-a-time", followUpMode: "all" } as const;
+		assert.deepEqual(runSettings([entry<RunSettings>("queues", modes)], reporting().context), modes);
 	});
 	it("validates typed stream options and agent run policy defaults, dropping and reporting invalid entries", () => {
 		const valid = reporting();

@@ -11,6 +11,7 @@ import {
 	formatTruncatedResponseNotice,
 	type ImageContent,
 	type MediaContent,
+	type MessageOrigin,
 } from "@earendil-works/pi-ai";
 import { notifyCliReady } from "../cli/restart-protocol.ts";
 import type { QueuedPrompt } from "../core/agent-session.ts";
@@ -35,6 +36,8 @@ export interface PrintModeOptions {
 	initialImages?: ImageContent[];
 	/** Ordered media for the initial message, replacing initialImages. */
 	initialAttachments?: MediaContent[];
+	/** Origin for prompts sent by print mode. Defaults to `{ kind: "unknown" }`. */
+	origin?: MessageOrigin;
 }
 
 /**
@@ -43,10 +46,13 @@ export interface PrintModeOptions {
  */
 export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: PrintModeOptions): Promise<number> {
 	const { mode, messages = [], initialMessage, initialAttachments, initialImages } = options;
+	const defaultOrigin: MessageOrigin = options.origin ?? { kind: "unknown" };
 	const media = initialAttachments ?? initialImages;
 	let pending: QueuedPrompt[] = [
-		...(initialMessage || media?.length ? [{ text: initialMessage ?? "", ...promptAttachments(media) }] : []),
-		...messages.map((text) => ({ text })),
+		...(initialMessage || media?.length
+			? [{ text: initialMessage ?? "", ...promptAttachments(media), origin: defaultOrigin }]
+			: []),
+		...messages.map((text) => ({ text, origin: defaultOrigin })),
 	];
 	let restored = false;
 	let exitCode = 0;
@@ -186,10 +192,12 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		if (!restored || initialMessage || media?.length || messages.length) {
 			while (pending.length) {
 				while (session.workingSessionGate.reserved) await session.workingSessionGate.waitForRelease();
-				const { text, attachments, images } = pending.shift()!;
+				const { text, attachments, images, origin } = pending.shift()!;
 				const parts = attachments ?? images;
-				if (parts) await session.prompt(text, promptAttachments(parts));
-				else await session.prompt(text);
+				await session.prompt(text, {
+					...(parts ? promptAttachments(parts) : {}),
+					origin: origin ?? defaultOrigin,
+				});
 			}
 		}
 

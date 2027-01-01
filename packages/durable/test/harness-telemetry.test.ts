@@ -273,7 +273,7 @@ describe("Durable telemetry", () => {
 			const ctx = withTelemetry(caller, context);
 			const first = await root.submit({ type: "input", content: "first" }, ctx);
 			await reached.promise;
-			const second = await root.submit({ type: "input", content: "second" }, ctx);
+			const second = await root.submit({ type: "input", content: "second", whenBusy: "followUp" }, ctx);
 			expect((await second.status(ctx)).status).toBe("queued");
 			gate.resolve();
 			await first.wait(ctx);
@@ -318,8 +318,8 @@ describe("Durable telemetry", () => {
 		const { harness, root } = await openTracked(new MemoryStorage(), setup, telemetry);
 		const first = await root.submit({ type: "input", content: "first" }, context);
 		await reached.promise;
-		const second = await root.submit({ type: "input", content: "second" }, context);
-		const third = await root.submit({ type: "input", content: "third" }, context);
+		const second = await root.submit({ type: "input", content: "second", whenBusy: "followUp" }, context);
+		const third = await root.submit({ type: "input", content: "third", whenBusy: "followUp" }, context);
 		const secondTrace = (await second.status(context)).trace;
 		const thirdTrace = (await third.status(context)).trace;
 		gate.resolve();

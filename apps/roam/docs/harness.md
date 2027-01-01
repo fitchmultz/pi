@@ -286,7 +286,7 @@ is `chord`'s, never `hold`'s.
 
 The open harness (`SessionHarness`) gives the same objects (`objects`, `undefined` while no live pair is applied) and
 `ready(ctx)`, for work done as the agents outside a part. Its `submit(conversation, { text, requestId, author,
-whenBusy?, mentions?, entry? }, ctx)` (`whenBusy` Durable's: `steer`, or `followUp` when left out) takes the send's one
+whenBusy?, mentions?, entry? }, ctx)` (`whenBusy` is `steer` by default, or `followUp` to wait for the run to end) takes the send's one
 deadline (`READY_MS` from its start), waits for one `ready`, then calls `mentions(deadline, ctx)`: the mentions plugin expands a send's mentions there, as the agents, by that deadline
 (target §6, "Mentions"), each in a call scope of the session's worker of its own; a thing's mention opens the thing
 for the call with `getThing`, as a tool does (nothing is held for a mentionable kind). It answers the text to place
@@ -412,8 +412,9 @@ server: its `send` is `SessionHarness.submit` with the author the server code de
 
 A section is Durable's `{ key, render(input, ctx) }` (or `section(key, render)`), rendered before every request;
 `undefined` omits it. Durable sends only what changed since the last request, so the text must change only when its
-content does. The harness's own `senders` section follows code mode's: it tells the model that every user message
-starts with a sender block, and that a person's input may carry a `<chat>` block right after it (chat mode: what people
+content does. The harness's own `senders` section follows code mode's: it describes the sender block on Roam inputs
+and the `[pi:things]` label on request and elevation notices. Neither grants approval. A person's input may carry a
+`<chat>` block right after its sender block (chat mode: what people
 said to each other since the agent last heard, `OpenHarness.submit`'s `chat`; `sessions.md`, "Chat mode"). The mentions plugin's `mentions` section (an always-installed extension, `HarnessPlugins`)
 tells it how to read the `<mention>` blocks after an input's said text, and how to name a file, a person or a thing in
 its answers so the transcript draws its chip (target-api §18, "An answer's mentions"). The docs plugin's `identity`
@@ -465,7 +466,7 @@ slot's task id).
   gate that asks a person is therefore installed always (`HarnessPlugins`) and reads what is held at each pass.
 - Order is install order (code mode, the `HarnessPlugins` present at open, then the rest as added; image fitting last).
   Nothing reorders, so a gate can't count on running after an argument rewrite.
-- A throwing `beforeTool` blocks the call silently; any other throwing hook is reported and skipped.
+- A throwing `beforeTool` blocks the call silently; other throwing runtime hooks are reported and skipped.
 - Never `terminate` as a gate: it ends a run only when every call of the round asks for it.
 
 Hooks and sections in every conversation come from an always-installed extension: `self.contribute(HarnessPlugins,
@@ -473,9 +474,21 @@ Hooks and sections in every conversation come from an always-installed extension
 Pi Roam's own tools come through an agent tools kind ("Agent tools" above); the harness still installs tools an
 always-installed extension gives (test plugins, `walk__wait`). `HarnessSettings` gives Durable's
 run settings (`retry`, `compaction`, ...): each top-level field has one owner, a second is reported; `compaction`
-merges by subfield, each subfield having one owner. A field no plugin sets is Pi Roam's where it has one:
-`steeringMode` and `followUpMode` are `"all"` (queued steers join the run's next step together, queued follow-ups one
-next run: two subagents' reports are read in one turn), else Durable's default.
+merges by subfield, each subfield having one owner. With neither field set, Durable drains pending steers together in
+queue order (`steeringMode: "all"`) and runs one queued follow-up per turn (`followUpMode: "one-at-a-time"`).
+
+### Submission admission
+
+An extension installed through `HarnessPlugins` can define `onSubmissionAdmitted(admission, documents)` to update
+conversation documents in the same commit as a new input or continue, including queued inputs. Durable calls it in
+registry order even when the conversation does not select the extension's tools. It does not run for rejections,
+request ID retries, passive writes, or recovery. The callback receives `SubmissionAdmission` metadata, including a
+custom `InputEntry` if present, but not the message body. The entry's optional `origin` is trusted sender metadata
+for the model; it does not replace Roam's `InputAuthor` in the transcript.
+
+Read and update conversation drafts with `documents.doc(token)` (`SubmissionAdmissionDocuments`). Await that work
+inside the callback, and do not call the harness or perform external effects. A callback failure rolls back admission
+and its document changes together.
 
 ### Agent tools: every tool set switchable
 

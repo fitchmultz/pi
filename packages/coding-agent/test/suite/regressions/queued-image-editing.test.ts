@@ -340,9 +340,15 @@ describe("editing queued media prompts", () => {
 		]);
 		const ui = await openTerminal(h.session, h.tempDir, [audio]);
 		try {
-			expect(await delivered.promise).toEqual([{ type: "text", text: "" }, audio]);
+			expect(await delivered.promise).toEqual([
+				{ type: "text", text: "[unknown]" },
+				{ type: "text", text: "" },
+				audio,
+				{ type: "text", text: "[/unknown]" },
+			]);
 			await vi.waitFor(() => expect(ui.screen()).toContain("[audio]"));
 			expect(ui.screen()).not.toContain(audio.data);
+			expect(ui.screen()).not.toContain("[unknown]");
 		} finally {
 			await h.session.waitForIdle();
 			await ui.stop();
@@ -475,7 +481,7 @@ describe("editing queued media prompts", () => {
 
 	test("Alt+Up keeps the caption, the existing draft and the image when steering again", async () => {
 		const { session, key, release, delivered, draft } = await busyTerminal();
-		await session.sendUserMessage([{ type: "text", text: "diagram" }, image], { deliverAs: "steer" });
+		await session.steer("diagram", [image]);
 		key("draft");
 		key("\x1b[1;3A");
 		expect(draft()).toContain("[image #1]");
@@ -488,7 +494,7 @@ describe("editing queued media prompts", () => {
 
 	test("Escape restores an image-only follow-up for the next idle Enter", async () => {
 		const { session, key, release, delivered, draft } = await busyTerminal();
-		await session.sendUserMessage([image], { deliverAs: "followUp" });
+		await session.followUp("", [image]);
 		key("\x1b");
 		release();
 		await session.waitForIdle();
@@ -582,7 +588,7 @@ describe("editing queued media prompts", () => {
 
 	test("Backspace removes just one image and Alt+Enter queues the remaining one", async () => {
 		const { session, key, release, delivered, draft } = await busyTerminal();
-		await session.sendUserMessage([image, otherImage], { deliverAs: "followUp" });
+		await session.followUp("", [image, otherImage]);
 		key("\x1b[1;3A");
 		key("\x7f");
 		expect(draft().trim()).toBe("[image #1]");
@@ -590,5 +596,37 @@ describe("editing queued media prompts", () => {
 		await vi.waitFor(() => expect(session.getFollowUpMessages()).toEqual([""]));
 		release();
 		expect(await delivered).toEqual([{ type: "text", text: "" }, image]);
+	});
+
+	test("Alt+Up and Escape reclaim only human drafts while retaining queued nonhuman messages (PIF-494)", async () => {
+		const { session, key, release, draft } = await busyTerminal();
+		await session.sendUserMessage("peer report", {
+			deliverAs: "steer",
+			origin: { kind: "agent", name: "reviewer" },
+		});
+		await session.steer("human draft", [image]);
+		key("\x1b[1;3A");
+		expect(draft()).toContain("human draft");
+		expect(draft()).toContain("[image #1]");
+		expect(draft()).not.toContain("peer report");
+		expect(session.agent.getQueuedMessages().steering).toMatchObject([
+			{
+				role: "user",
+				content: [{ type: "text", text: "peer report" }],
+				origin: { kind: "agent", name: "reviewer" },
+			},
+		]);
+
+		key("\x1b");
+		release();
+		await session.waitForIdle();
+		expect(draft()).not.toContain("peer report");
+		expect(session.agent.getQueuedMessages().steering).toMatchObject([
+			{
+				role: "user",
+				content: [{ type: "text", text: "peer report" }],
+				origin: { kind: "agent", name: "reviewer" },
+			},
+		]);
 	});
 });

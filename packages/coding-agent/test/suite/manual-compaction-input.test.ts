@@ -1,8 +1,10 @@
+import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import type { AgentSession } from "../../src/core/agent-session.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../src/core/extensions/index.ts";
 import { createAgentSession } from "../../src/core/sdk.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
@@ -13,6 +15,34 @@ import { createTestInteractiveView } from "./ui-harness.ts";
 const TINY_PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==";
 
+async function savePausedInputSnapshot(
+	session: AgentSession,
+	file: string,
+	entries: "journal" | "inline",
+	legacy: boolean,
+) {
+	const hold = await session.acquireWorkingSession({ requireIdle: true, entries });
+	try {
+		expect(hold.sleepReady).toBe(true);
+		expect(Boolean(hold.state.journal)).toBe(entries === "journal");
+		hold.assertHeld();
+		if (legacy) {
+			// Older snapshots stored the same paused inputs without the sender field.
+			for (const input of hold.state.compactionInputs ?? []) {
+				if (input.kind === "user") {
+					delete input.options.origin;
+				} else {
+					delete input.payload.message.origin;
+				}
+			}
+		}
+		writeWorkingSession(file, hold.state);
+		hold.assertHeld();
+	} finally {
+		await hold.release();
+	}
+}
+
 describe("manual compaction input", () => {
 	const harnesses: Harness[] = [];
 	afterEach(() => {
@@ -21,24 +51,26 @@ describe("manual compaction input", () => {
 		}
 	});
 
-	it("keeps compaction_end prompts and follow-ups behind earlier held input", async () => {
+	it("keeps compaction_end steering in order in the first request and follow-ups separate (PIF-494)", async () => {
 		const harness = await createManualCompactionHarness();
-		let lastUserInFirstRequest: string | undefined;
+		let firstRequestTail: string[] = [];
 		harness.appendResponses([
 			(context) => {
-				lastUserInFirstRequest = getMessageText(context.messages.findLast((message) => message.role === "user"));
+				firstRequestTail = context.messages
+					.filter((message) => message.role === "user")
+					.slice(-2)
+					.map(getMessageText);
 				return fauxAssistantMessage("held response");
 			},
 			fauxAssistantMessage("first follow-up response"),
 			fauxAssistantMessage("second follow-up response"),
-			fauxAssistantMessage("third follow-up response"),
 		]);
 		const submissions: Promise<unknown>[] = [];
 		harness.session.subscribe((event) => {
 			if (event.type === "compaction_start") {
 				submissions.push(harness.session.prompt("held", { streamingBehavior: "followUp" }));
 			} else if (event.type === "compaction_end") {
-				submissions.push(harness.session.prompt("implicit follow-up"));
+				submissions.push(harness.session.prompt("implicit steer"));
 				submissions.push(harness.session.prompt("explicit follow-up", { streamingBehavior: "followUp" }));
 				submissions.push(harness.session.followUp("queued follow-up"));
 			}
@@ -47,16 +79,16 @@ describe("manual compaction input", () => {
 		await Promise.all(submissions);
 		await harness.session.waitForSettled();
 
-		expect(lastUserInFirstRequest).toBe("held");
+		expect(firstRequestTail).toEqual(["held", "implicit steer"]);
 		expect(getUserTexts(harness).slice(-4)).toEqual([
 			"held",
-			"implicit follow-up",
+			"implicit steer",
 			"explicit follow-up",
 			"queued follow-up",
 		]);
 	});
 
-	it("moves restored editor compaction input ahead of a new manual compaction submission", async () => {
+	it("keeps restored editor compaction input in order without assuming a human sender (PIF-494)", async () => {
 		const compacting = Promise.withResolvers<undefined>();
 		const releaseCompaction = Promise.withResolvers<undefined>();
 		const harness = await createManualCompactionHarness(undefined, async () => {
@@ -74,7 +106,7 @@ describe("manual compaction input", () => {
 					pendingUserInputs: [],
 					compactionQueuedMessages: [
 						{ text: "first restored", mode: "steer" },
-						{ text: "second restored", mode: "steer" },
+						{ text: "second restored", mode: "steer", origin: { kind: "human" } },
 					],
 					draft: "",
 					compactView: false,
@@ -97,6 +129,12 @@ describe("manual compaction input", () => {
 		await harness.session.waitForSettled();
 
 		expect(getUserTexts(harness).slice(-3)).toEqual(["first restored", "second restored", "new editor prompt"]);
+		expect(
+			harness.session.messages
+				.filter((message) => message.role === "user")
+				.slice(-3)
+				.map(({ origin }) => origin),
+		).toEqual([{ kind: "unknown" }, { kind: "human" }, { kind: "human" }]);
 		expect(harness.session.pendingMessageCount).toBe(0);
 	});
 
@@ -137,7 +175,9 @@ describe("manual compaction input", () => {
 		await compacting.promise;
 		releaseInput.resolve(undefined);
 		await pending;
-		expect(harness.session.getQueuedUserPrompts().followUp).toEqual([{ text: "prepared prompt", images: [] }]);
+		expect(harness.session.getQueuedUserPrompts().followUp).toEqual([
+			{ text: "prepared prompt", images: [], origin: { kind: "human" } },
+		]);
 		releaseCompaction.resolve(undefined);
 		await compact;
 		await harness.session.waitForSettled();
@@ -147,7 +187,7 @@ describe("manual compaction input", () => {
 		expect(getUserTexts(harness).at(-1)).toBe("prepared prompt");
 	});
 
-	it("rejects a prompt without a queue mode when manual compaction starts during input preparation", async () => {
+	it("rejects an idle-only prompt when manual compaction starts during input preparation", async () => {
 		const inInput = Promise.withResolvers<undefined>();
 		const inCompaction = Promise.withResolvers<undefined>();
 		const releaseInput = Promise.withResolvers<undefined>();
@@ -168,7 +208,7 @@ describe("manual compaction input", () => {
 		);
 		const { session } = harness;
 		const prompt = session
-			.prompt("unaccepted prompt")
+			.prompt("unaccepted prompt", { rejectWhenBusy: true })
 			.catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
 		await inInput.promise;
 		const compaction = session.compact();
@@ -271,7 +311,7 @@ describe("manual compaction input", () => {
 		releaseInput.resolve(undefined);
 		await harness.session.waitForSettled();
 
-		expect(editable.steering).toEqual([{ text: "editable caption", images: [image] }]);
+		expect(editable.steering).toEqual([{ text: "editable caption", images: [image], origin: { kind: "human" } }]);
 		expect(tui.view.defaultEditor.getText()).toBe("[image #1]\neditable caption");
 		expect(getUserTexts(harness)).not.toContain("editable caption");
 		expect(harness.faux.state.callCount).toBe(2);
@@ -300,8 +340,8 @@ describe("manual compaction input", () => {
 
 		expect(harness.faux.state.callCount).toBe(2);
 		expect(harness.session.getQueuedUserPrompts()).toEqual({
-			steering: [{ text: "unsent caption", images: [image] }],
-			followUp: [{ text: "unsent follow-up" }],
+			steering: [{ text: "unsent caption", images: [image], origin: { kind: "human" } }],
+			followUp: [{ text: "unsent follow-up", origin: { kind: "human" } }],
 		});
 		expect(harness.session.clearQueue("user")).toEqual({
 			steering: ["unsent caption"],
@@ -314,6 +354,8 @@ describe("manual compaction input", () => {
 		["mixed", "journal"],
 		["custom only", "inline"],
 		["failed preflight", "journal"],
+		["legacy mixed", "journal"],
+		["legacy failed preflight", "journal"],
 	] as const)("recovers paused %s input after saving a sleep snapshot (%s)", async (cause, entries) => {
 		const dir = mkdtempSync(join(realpathSync(tmpdir()), "pi-compaction-capture-"));
 		const enteredCompaction = Promise.withResolvers<undefined>();
@@ -325,16 +367,22 @@ describe("manual compaction input", () => {
 			display: true,
 			details: { taskId: 7 },
 			followUpKey: "report-7",
+			origin: { kind: "agent", name: "reviewer" } as const,
 		};
-		const inputSources: string[] = [];
+		const captionOrigin = { kind: "automation", name: "scheduler" } as const;
+		const inputRoutes: unknown[] = [];
+		const source = cause === "legacy mixed" ? "extension" : "rpc";
+		const captionRoute = [source, "steer", captionOrigin];
 		const hasUser = cause !== "custom only";
-		const failed = cause === "failed preflight";
+		const failed = cause.endsWith("failed preflight");
+		const legacy = cause.startsWith("legacy ");
+		const restoredCaptionOrigin = legacy ? { kind: source === "rpc" ? "client" : "extension" } : captionOrigin;
 		try {
 			const harness = await createManualCompactionHarness(
 				(pi) => {
 					pi.on("input", (event) => {
 						if (event.text === "held caption") {
-							inputSources.push(event.source);
+							inputRoutes.push([event.source, event.streamingBehavior, event.origin]);
 							return { action: "transform", text: "prepared caption", attachments: [image] };
 						}
 					});
@@ -348,9 +396,7 @@ describe("manual compaction input", () => {
 			const { session } = harness;
 			const provider = harness.getModel().provider;
 			const configuration = session.modelRuntime.getRegisteredProviderConfig(provider);
-			if (!configuration) {
-				throw new Error("Missing faux provider configuration");
-			}
+			assert(configuration, "Missing faux provider configuration");
 			const compact = session.compact().then(
 				() => "completed",
 				(error: unknown) => String(error),
@@ -358,8 +404,8 @@ describe("manual compaction input", () => {
 			await enteredCompaction.promise;
 			if (hasUser) {
 				await session.prompt("held caption", {
-					source: "rpc",
-					streamingBehavior: "steer",
+					source,
+					origin: captionOrigin,
 					attachments: failed ? undefined : [image],
 				});
 				await session.followUp("held follow-up");
@@ -377,22 +423,15 @@ describe("manual compaction input", () => {
 			await session.waitForSettled();
 			const pendingPrompts = session.getQueuedUserPrompts();
 			expect(pendingPrompts.steering).toEqual(
-				hasUser ? [{ text: failed ? "prepared caption" : "held caption", images: [image] }] : [],
+				hasUser
+					? [{ text: failed ? "prepared caption" : "held caption", images: [image], origin: captionOrigin }]
+					: [],
 			);
 			expect(session.hasPendingMessages).toBe(true);
-			expect(inputSources).toEqual(failed ? ["rpc"] : []);
+			expect(inputRoutes).toEqual(failed ? [captionRoute] : []);
 
 			const file = join(dir, "sleep.json");
-			const hold = await session.acquireWorkingSession({ requireIdle: true, entries });
-			try {
-				expect(hold.sleepReady).toBe(true);
-				expect(Boolean(hold.state.journal)).toBe(entries === "journal");
-				hold.assertHeld();
-				writeWorkingSession(file, hold.state);
-				hold.assertHeld();
-			} finally {
-				await hold.release();
-			}
+			await savePausedInputSnapshot(session, file, entries, legacy);
 			const { modelRuntime, resourceLoader } = session;
 			await session.dispose();
 			if (failed) {
@@ -403,14 +442,20 @@ describe("manual compaction input", () => {
 			try {
 				await restored.bindExtensions({});
 				expect(restored.hasPendingMessages).toBe(true);
-				expect(restored.getQueuedUserPrompts()).toEqual(pendingPrompts);
+				const expectedPrompts = legacy
+					? {
+							steering: pendingPrompts.steering.map((prompt) => ({ ...prompt, origin: restoredCaptionOrigin })),
+							followUp: pendingPrompts.followUp.map((prompt) => ({ ...prompt, origin: { kind: "unknown" } })),
+						}
+					: pendingPrompts;
+				expect(restored.getQueuedUserPrompts()).toEqual(expectedPrompts);
 				expect(harness.faux.state.callCount).toBe(2);
 				harness.setResponses(Array.from({ length: 8 }, () => fauxAssistantMessage("response")));
 				await restored.sendCustomMessage(
 					{ customType: "background", content: "unrelated wake", display: true },
 					{ triggerTurn: true },
 				);
-				expect(restored.getQueuedUserPrompts()).toEqual(pendingPrompts);
+				expect(restored.getQueuedUserPrompts()).toEqual(expectedPrompts);
 				expect(restored.messages.some((message) => getMessageText(message) === "held report")).toBe(false);
 				await restored.prompt("explicit prompt");
 				await restored.waitForSettled();
@@ -419,14 +464,22 @@ describe("manual compaction input", () => {
 					? ["unrelated wake", "explicit prompt", "prepared caption", "held follow-up", "held report"]
 					: ["unrelated wake", "explicit prompt", "held report"];
 				expect(restored.messages.map(getMessageText).filter((value) => expected.includes(value))).toEqual(expected);
-				expect(restored.messages.find((message) => getMessageText(message) === "held report")).toMatchObject(
-					report,
+				expect(restored.messages.find((message) => getMessageText(message) === "held report")).toMatchObject({
+					...report,
+					origin: legacy ? { kind: "unknown" } : report.origin,
+				});
+				const captions = restored.messages
+					.filter((message) => message.role === "user")
+					.filter((message) => getMessageText(message) === "prepared caption")
+					.map(({ content, origin }) => ({ content, origin }));
+				expect(captions).toEqual(
+					hasUser
+						? [{ content: [{ type: "text", text: "prepared caption" }, image], origin: restoredCaptionOrigin }]
+						: [],
 				);
-				const caption = restored.messages.find((message) => getMessageText(message) === "prepared caption");
-				expect(caption?.role === "user" ? caption.content : undefined).toEqual(
-					hasUser ? [{ type: "text", text: "prepared caption" }, image] : undefined,
+				expect(inputRoutes).toEqual(
+					hasUser ? [failed ? captionRoute : [source, "steer", restoredCaptionOrigin]] : [],
 				);
-				expect(inputSources).toEqual(hasUser ? ["rpc"] : []);
 				expect(restored.hasPendingMessages).toBe(false);
 			} finally {
 				await restored.dispose();
@@ -539,7 +592,7 @@ describe("manual compaction input", () => {
 			await harness.session.waitForSettled();
 
 			expect(queued.steering.map(({ text }) => text)).toEqual(["later editor prompt"]);
-			expect(requests[0]?.includes("earlier report") ?? false).toBe(action === "complete");
+			expect(requests[0]?.includes("[extension] earlier report [/extension]") ?? false).toBe(action === "complete");
 			expect(
 				harness.session.messages
 					.map(getMessageText)
@@ -600,13 +653,14 @@ describe("manual compaction input", () => {
 					triggerTurn: true,
 				},
 			);
-			expect(requests[0]).not.toContain("held report");
+			const attributedReport = "[extension] held report [/extension]";
+			expect(requests[0]).not.toContain(attributedReport);
 			if (action === "discard") {
 				harness.session.clearQueue();
 			}
 			await harness.session.prompt("explicit next prompt");
 			await harness.session.waitForSettled();
-			expect(requests[1]?.filter((text) => text === "held report")).toHaveLength(action === "recover" ? 1 : 0);
+			expect(requests[1]?.filter((text) => text === attributedReport)).toHaveLength(action === "recover" ? 1 : 0);
 			expect(harness.session.hasPendingMessages).toBe(false);
 			expect(pendingAfterStop).toBe(true);
 		},

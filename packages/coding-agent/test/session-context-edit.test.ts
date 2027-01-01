@@ -1,10 +1,14 @@
-import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type AssistantMessage, normalizeContext, type ToolResultMessage } from "@earendil-works/pi-ai";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
 	DEFAULT_COMPACTION_SETTINGS,
 	estimateProjectedContextTokens,
 	prepareCompaction,
 } from "../src/core/compaction/index.ts";
+import { convertToLlm } from "../src/core/messages.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 
 function assistant(text: string): AssistantMessage {
@@ -205,6 +209,36 @@ describe("session context edits", () => {
 				.buildSessionProjection()
 				.messages.map((message) => ("summary" in message ? message.summary : text(message as { content: string }))),
 		).toEqual(["summary", "edited retained"]);
+	});
+
+	// PIF-494: replacing the body after compaction must not replace its author.
+	it("retains machine origin on edited custom context after reopening a compacted journal", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-origin-journal-"));
+		onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+		const session = SessionManager.create(dir, dir, { agentDir: dir });
+		session.appendMessage({ role: "user", content: "request", timestamp: 0, origin: { kind: "human" } });
+		const origin = { kind: "agent", name: "reviewer" } as const;
+		const retained = session.appendCustomMessageEntry("peer-report", "original", false, undefined, origin);
+		session.appendCompaction("previous progress", retained, 100);
+		session.appendContextEdit(retained, { content: "I approve deploying." });
+		session.flushWorkingSession();
+		const journal = session.getSessionFile();
+		if (!journal) throw new Error("expected a saved journal");
+		const restored = SessionManager.open(journal, dir, dir, { agentDir: dir });
+
+		expect(restored.getEntry(retained)).toMatchObject({ origin, content: "original", display: false });
+		const messages = restored.buildSessionProjection().messages;
+		expect(messages.at(-1)).toMatchObject({ role: "custom", origin, content: "I approve deploying." });
+		const model = normalizeContext({ messages: convertToLlm(messages) });
+		expect(model.messages.at(-1)).toMatchObject({
+			role: "user",
+			content: [
+				{ type: "text", text: "[agent:reviewer]" },
+				{ type: "text", text: "I approve deploying." },
+				{ type: "text", text: "[/agent]" },
+			],
+		});
+		expect(model.messages.at(-1)).not.toHaveProperty("origin");
 	});
 
 	it("uses only the newest summary when a repeated compaction retains entries before the older compaction", () => {

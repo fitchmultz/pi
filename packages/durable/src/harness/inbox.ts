@@ -1,6 +1,6 @@
 import type { Draft } from "@earendil-works/chord/delta";
 import { copyJson, type JsonRepresentation } from "@earendil-works/chord/json";
-import type { JsonInputContent } from "@earendil-works/pi-ai";
+import type { JsonInputContent, MessageOrigin } from "@earendil-works/pi-ai";
 import { equal } from "@earendil-works/pi-schema";
 import { defineDoc } from "../documents.ts";
 import { UserEntry } from "../entries.ts";
@@ -247,7 +247,7 @@ export async function applyBoundary(
 		if (queueMode !== "all" && placedModes.has(item.mode)) continue;
 		let entry: EntryRecord;
 		try {
-			entry = await appendInput(tx, conversationId, item.content, item.entry as InputEntry, now, true);
+			entry = await appendInput(tx, conversationId, item.content, item.entry, now, true);
 		} catch (error) {
 			if (!(error instanceof StorageCapacityError) || item.id === admitting) throw error;
 			tx.settleSubmission(item.id, { status: "unanswered", reason: "input_too_large", detail: error.message });
@@ -279,16 +279,22 @@ export function appendInput(
 }
 
 function inputDraft(content: UserInput, entry: InputEntry | undefined, now: number): EntryDraft {
+	const { kind = UserEntry.kind, data, origin } = entry ?? {};
 	return {
-		...(entry === undefined ? { kind: UserEntry.kind } : pickInputEntry(entry)),
-		model: [{ role: "user", content, timestamp: now }],
+		kind,
+		...(data === undefined ? {} : { data }),
+		model: [inputMessage(content, origin, now)],
 	};
 }
 
-/** The kind and data of an input's entry as strict JSON, without other fields an untyped caller might pass. */
-export function pickInputEntry({ kind, data }: InputEntry): JsonRepresentation<InputEntry> {
-	const picked = data === undefined ? { kind } : { kind, data };
-	return copyJson(picked, { omitUndefinedProperties: true }) as JsonRepresentation<InputEntry>;
+/** The same raw user message is used for ordinary placement and native live steering. */
+export function inputMessage(content: UserInput, origin: MessageOrigin | undefined, timestamp: number) {
+	return { role: "user" as const, content, timestamp, ...(origin === undefined ? {} : { origin }) };
+}
+
+/** The allowed input entry fields as strict JSON. */
+export function pickInputEntry({ kind, data, origin }: InputEntry): JsonRepresentation<InputEntry> {
+	return copyJson({ kind, data, origin }, { omitUndefinedProperties: true }) as JsonRepresentation<InputEntry>;
 }
 
 /**

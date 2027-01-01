@@ -33,9 +33,9 @@ const root = await harness.root(context, { agent: { model: { provider: "faux", m
 
 const first = await root.submit({ type: "input", content: "First question" }, context);
 
-// While busy, input queues as a follow-up (the default) or a steer, and writes queue too.
-const followUp = await root.submit({ type: "input", content: "A follow-up" }, context);
-const steer = await root.submit({ type: "input", content: "A steer", whenBusy: "steer" }, context);
+// While busy, inputs steer by default; explicit follow-ups wait for the final boundary.
+const followUp = await root.submit({ type: "input", content: "A follow-up", whenBusy: "followUp" }, context);
+const steer = await root.submit({ type: "input", content: "A steer" }, context);
 const note = await root.submit({ type: "write", entry: { kind: "app.note", data: "noted while busy" } }, context);
 const withdrawn = await root.submit({ type: "input", content: "Never mind" }, context);
 // whenBusy: "reject" refuses instead of queueing.
@@ -51,8 +51,8 @@ console.log(
 	inbox?.items.map((item) => `${item.id} ${item.mode}`),
 );
 
-// The first answer ends the run at a final boundary: the write is placed first, then the steer and the
-// follow-up, which start the next run together.
+// The data-only note is already visible. The final boundary places the follow-up and steer in
+// submission order, and they start the next run together.
 release();
 const status = async (name: string, submission: Submission) => {
 	const record = await submission.wait(context);

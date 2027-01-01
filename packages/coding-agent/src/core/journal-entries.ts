@@ -1,6 +1,7 @@
 import { closeSync, openSync, readSync } from "node:fs";
 import { crc32 } from "node:zlib";
 import type { AssistantMessage, JsonObject, JsonValue, SystemMessage, ToolResultMessage } from "@earendil-works/pi-ai";
+import { isMessageOrigin, type MessageOrigin } from "@earendil-works/pi-ai/utils/message-origin";
 import { hasDeferredJournalImages } from "./journal-images.ts";
 import { isJournalRecord } from "./journal-record.ts";
 import { instructionChange } from "./scoped-instruction-entries.ts";
@@ -146,6 +147,19 @@ export class JournalEntryDecoder {
 	private readonly sources = new Map<string, SystemMessage>();
 
 	hydrate<T extends FileEntry>(entry: T): T {
+		const record: FileEntry = entry;
+		let envelope: { origin?: MessageOrigin } | undefined;
+		if (record.type === "custom_message") {
+			envelope = record;
+		} else if (record.type === "message" && record.message.role === "user") {
+			envelope = record.message;
+		}
+		if (envelope !== undefined) {
+			const origin: unknown = envelope.origin;
+			if (origin !== undefined && !isMessageOrigin(origin)) {
+				envelope.origin = { kind: "unknown" };
+			}
+		}
 		if (isCompaction(entry)) {
 			const stored: StoredCompaction = entry;
 			const { systemMessageRef, systemMessageTimestamp } = stored;

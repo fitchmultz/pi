@@ -547,19 +547,21 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			},
 			(context) => {
 				const index = context.messages.findIndex((message) =>
-					getMessageText(message).startsWith("Background commands finished:"),
+					getMessageText(message).startsWith("[job:background_command]\nBackground commands finished:"),
 				);
 				expect(context.messages.slice(index - 2, index).map((message) => message.role)).toEqual([
 					"toolResult",
 					"toolResult",
 				]);
 				expect(getMessageText(context.messages[index])).toContain('"exitCode":7');
+				expect(getMessageText(context.messages[index])).toMatch(/\n\[\/job\]$/);
 				return fauxAssistantMessage("Consumed");
 			},
 		]);
 		await h.session.prompt("Start");
 		expect(h.faux.state.callCount).toBe(3);
 		expect(notices(h)).toHaveLength(1);
+		expect(notices(h)[0]).toMatchObject({ origin: { kind: "job", name: "background_command" } });
 		await h.session.reload();
 		await delay(1100);
 		expect(notices(h)).toHaveLength(1);
@@ -585,10 +587,9 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			},
 			(context) => {
 				const text = getMessageText(context.messages.at(-1));
-				expect(text).toMatch(/^Background commands finished:\n/);
-				const [summary, outputTail] = text
-					.slice("Background commands finished:\n".length)
-					.split("\nOutput tail:\n");
+				const prefix = "[job:background_command]\nBackground commands finished:\n";
+				expect(text).toMatch(/^\[job:background_command\]\nBackground commands finished:\n/);
+				const [summary, outputTail] = text.slice(prefix.length, -"\n[/job]".length).split("\nOutput tail:\n");
 				excerpt = outputTail;
 				const job = jobFrom(h);
 				expect(JSON.parse(summary)).toEqual({
@@ -1357,7 +1358,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			fauxAssistantMessage(fauxToolCall("clock", { action: "sleep", seconds: 60 }), { stopReason: "toolUse" }),
 			(context) => {
 				sawNoticeInTurn = context.messages.some((message) =>
-					getMessageText(message).startsWith("Background commands finished:"),
+					getMessageText(message).startsWith("[job:background_command]\nBackground commands finished:"),
 				);
 				return fauxAssistantMessage("Handled completion");
 			},

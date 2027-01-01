@@ -14,6 +14,7 @@
 
 ### Added
 
+- Added optional [`MessageOrigin`](docs/message-types.md#messageorigin) (`origin?: { kind, name? }`) across `UserMessage`, `CustomMessage`, `CustomMessageEntry`, `prompt`/`steer`/`followUp`/`sendUserMessage`, RPC commands, and `ctx.inputOrigin`. Model requests project compact sender wrappers for nonhuman origins without altering saved messages, UI display, or unprefixed direct human input. TUI editor submits attribute `{ kind: "human" }`, programmatic `ctx.ui.runSlashCommand()` attributes `{ kind: "extension" }`, RPC defaults omitted origins to `{ kind: "client" }`, and CLI startup/print inputs default omitted origins to `{ kind: "unknown" }`.
 - Export `isSkippedAssistantTurn` from the SDK so transcript consumers can share Pi's provider replay rules.
 - Aborted `agent_settled` extension events report which custom messages Pi still holds, so extensions can recover withdrawn messages without duplicating retained ones.
 - Managed workers report their running Pi build and loaded Git package revisions immediately after restart, before the next prompt.
@@ -91,6 +92,7 @@
 
 ### Changed
 
+- Default `steeringMode` to `"all"` so queued steering messages drain together in FIFO order at the next steering boundary, while `followUpMode` keeps `"one-at-a-time"` and explicit settings, `Alt+Enter`, and queue editing stay intact. Omitting `streamingBehavior` or `deliverAs` while busy now defaults to queued steering across `prompt()`, RPC, and extension sends; pass `rejectWhenBusy: true` when idle-only behavior is required.
 - Aligned fork quality gates, documentation, and repository records with FitchHub Agentic Engineering Baseline `v1.8` and Strict Oxlint `v6.4` (`oxlint@1.100.0`, `.fitchhub/standards-record.json`, byte/line size caps, Tier 1 upstream diff guard, and SHA-pinned workflow verification).
 - Foreground `bash` and `powershell` searches default to 30 seconds and cap explicit timeouts at 60 seconds; builds and other commands keep their existing limits. Local `grep` and `find` searches default to 30 seconds (configurable with the SDK's `timeoutSeconds` option), stop the whole search process group on timeout, cancellation, or an early result limit, and explain how to narrow a timed-out search.
 - Split Linux X11 native clipboard prebuilds into separate glibc 2.28 and musl 1.2.5 binaries for `x64` and `arm64`, selecting the matching libc build automatically at runtime.

@@ -152,7 +152,9 @@ describe("whenIdle reject", () => {
 		);
 		expect(await steer.status(context)).toMatchObject({ type: "input", status: "queued" });
 		const inbox = await harness.snapshot(InboxDoc, root.id, context);
-		expect(inbox?.items).toEqual([{ id: steer.id, mode: "steer", content: "also this" }]);
+		expect(inbox?.items).toEqual([
+			{ id: steer.id, mode: "steer", content: "also this", entry: { kind: "pi.user", origin: { kind: "human" } } },
+		]);
 		expect((await harness.snapshot(LiveDoc, root.id, context))?.run?.inputs).toEqual([first.id]);
 		await harness.close(context);
 	});
@@ -224,7 +226,9 @@ describe("submit inside the caller's commit", () => {
 		expect(writes.some((write) => write.type === "entry" && write.value.kind === "app.sent")).toBe(true);
 		expect((await harness.snapshot(Sent, root.id, context))?.ids).toEqual([id]);
 		const inbox = await harness.snapshot(InboxDoc, root.id, context);
-		expect(inbox?.items).toEqual([{ id, mode: "steer", content: "steer" }]);
+		expect(inbox?.items).toEqual([
+			{ id, mode: "steer", content: "steer", entry: { kind: "pi.user", origin: { kind: "human" } } },
+		]);
 		expect((await harness.snapshot(LiveDoc, root.id, context))?.run?.inputs).toEqual([first.id]);
 		await harness.close(context);
 	});

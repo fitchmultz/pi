@@ -223,8 +223,8 @@ const agent = new Agent({
   // Transform context before convertToLlm (for pruning, compaction)
   transformContext: async (messages, signal) => pruneOldMessages(messages),
 
-  // Steering mode: "one-at-a-time" (default) or "all"
-  steeringMode: "one-at-a-time",
+  // Steering mode: "all" (default) or "one-at-a-time"
+  steeringMode: "all",
 
   // Follow-up mode: "one-at-a-time" (default) or "all"
   followUpMode: "one-at-a-time",
@@ -430,15 +430,15 @@ agent.clearFollowUpQueue();
 agent.clearAllQueues();
 ```
 
-Use `clearSteeringQueue()`, `clearFollowUpQueue()`, or `clearAllQueues()` to drop queued messages. To remove only messages with `role: "user"` from both queues and preserve the order of the others, use `clearQueuedUserMessages()`.
+Use `clearSteeringQueue()`, `clearFollowUpQueue()`, or `clearAllQueues()` to drop queued messages. `clearQueuedUserMessages()` removes messages with `role: "user"` from both queues and preserves the order of the others. Pass a predicate to remove only matching user messages.
 
 On eligible [GPT-6 WebSockets](../ai/README.md#openai-responses-websockets), `agent.steer()` can send user input during generation. `agent.submittedSteering` holds sent messages that are no longer editable. When the provider starts a continuation, the agent emits `message_end` for the prior response, the user message events, then `message_start` for the new response within the same turn.
 
 If your `Agent` uses `transformContext` or `onPayload`, steering stays queued unless `agent.canSteer` returns `true`. Allow live steering only when the update can use the current context and settings without running those hooks again.
 
-If live steering is unavailable or the provider needs local tool results, the agent delivers the queued messages after the current turn's tools finish. `"one-at-a-time"` sends one message per batch; `"all"` sends the whole queue.
+If live steering is unavailable or the provider needs local tool results, the agent delivers the queued messages after the current turn's tools finish. The default, `"all"`, sends the whole queue in order. Set `"one-at-a-time"` to send only the oldest message at each boundary.
 
-Follow-up messages are checked only when there are no more tool calls and no steering messages. If any are queued, they are injected and another turn runs.
+Follow-up messages are checked only when there are no more tool calls and no steering messages. The default, `"one-at-a-time"`, sends the oldest follow-up; `"all"` sends every queued follow-up.
 
 ## Custom Message Types
 

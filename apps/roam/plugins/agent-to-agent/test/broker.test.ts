@@ -1,6 +1,6 @@
 // The broker's accepted sends (`broker.ts`) on a real World, every session's `SessionControl` a stand-in recording each
 // send and answering it as the case says (placed, refused, its answer lost): a message's input (its request id
-// `a2a:<S>:<task>`, the agents' author, `followUp` by default and `steer` when asked); its grant written only once the
+// `a2a:<S>:<task>`, the agents' author, `steer` by default and `followUp` when asked); its grant written only once the
 // message was placed; a reply spending the pair's oldest grant and granting nothing back; a refused reply's grant back
 // (and one failing before it was sent), a lost reply's spent and its outcome unknown, also when seen again; a reply
 // seen again while it is placed reporting no success; a request seen again answering what it was, granting and spending
@@ -51,7 +51,7 @@ const owes = (from: SessionId, to: SessionId) =>
 	w.s.n.host.root(async (ctx) => (await ctx.get(A2AStore, {})).owes({ from, to }, ctx), context);
 
 describe("a message", () => {
-	it("goes as the agents' input: its request id a2a:<S>:<task>, their author, followUp unless it steers", async () => {
+	it("steers the receiving agent by default, keeping the caller's identity and explicit follow-up choice", async () => {
 		const { thing, sessions } = await network("Inputs", "S", "T");
 		const [s, t] = sessions as [SessionId, SessionId];
 		const name = await w.s.n.host.root(
@@ -60,11 +60,13 @@ describe("a message", () => {
 		);
 		assert.deepEqual(await send(s, thing, t, "41"), { as: "message" });
 		assert.deepEqual(await send(s, thing, t, "42", true), { as: "message" });
+		assert.deepEqual(await send(s, thing, t, "43", false), { as: "message" });
 		assert.deepEqual(
 			control.sends.map(({ session, input }) => [session, input.requestId, input.author, input.whenBusy]),
 			[
-				[t, `a2a:${s}:41`, { kind: "agent", session: s, name }, "followUp"],
+				[t, `a2a:${s}:41`, { kind: "agent", session: s, name }, "steer"],
 				[t, `a2a:${s}:42`, { kind: "agent", session: s, name }, "steer"],
+				[t, `a2a:${s}:43`, { kind: "agent", session: s, name }, "followUp"],
 			],
 		);
 	});

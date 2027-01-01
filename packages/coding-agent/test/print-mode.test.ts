@@ -154,9 +154,10 @@ describe("runPrintMode", () => {
 							},
 							{ type: "image", mimeType: "image/png", data: png },
 						],
+						origin: { kind: "unknown" },
 					},
 				],
-				["next"],
+				["next", { origin: { kind: "unknown" } }],
 			]);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -191,7 +192,7 @@ describe("runPrintMode", () => {
 		});
 
 		expect(exitCode).toBe(0);
-		expect(session.prompt).toHaveBeenCalledWith("Say done", { images });
+		expect(session.prompt).toHaveBeenCalledWith("Say done", { images, origin: { kind: "unknown" } });
 		expect(session.extensionRunner.emit).toHaveBeenCalledTimes(1);
 		expect(session.extensionRunner.emit).toHaveBeenCalledWith({ type: "session_shutdown", reason: "quit" });
 	});
@@ -206,9 +207,27 @@ describe("runPrintMode", () => {
 		});
 
 		expect(exitCode).toBe(0);
-		expect(session.prompt).toHaveBeenCalledWith("hello");
+		expect(session.prompt).toHaveBeenCalledWith("hello", { origin: { kind: "unknown" } });
 		expect(session.extensionRunner.emit).toHaveBeenCalledTimes(1);
 		expect(session.extensionRunner.emit).toHaveBeenCalledWith({ type: "session_shutdown", reason: "quit" });
+	});
+
+	it("forwards explicit print-mode origin and preserves restored buffer origin (PIF-494)", async () => {
+		const runtimeHost = createRuntimeHost(createAssistantMessage({ text: "done" }));
+		const { session } = runtimeHost;
+		session.bindWorkingSessionHost.mockImplementation((mode: WorkingSessionHost) => {
+			mode.restore([{ text: "restored", origin: { kind: "job", name: "nightly" } }]);
+		});
+
+		const exitCode = await runPrintMode(runtimeHost as unknown as Parameters<typeof runPrintMode>[0], {
+			mode: "text",
+			initialMessage: "fresh",
+			origin: { kind: "automation", name: "ci" },
+		});
+
+		expect(exitCode).toBe(0);
+		expect(session.prompt).toHaveBeenNthCalledWith(1, "restored", { origin: { kind: "job", name: "nightly" } });
+		expect(session.prompt).toHaveBeenNthCalledWith(2, "fresh", { origin: { kind: "automation", name: "ci" } });
 	});
 
 	it("emits session_shutdown and returns non-zero on assistant error", async () => {

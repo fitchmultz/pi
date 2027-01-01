@@ -27,7 +27,7 @@ import { copyWorkingSession, openWorkingSession, parseWorkingSession } from "../
 import { CustomEditor } from "../../src/modes/interactive/components/custom-editor.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { createTestResourceLoader } from "../utilities.ts";
-import { createHarness, createTestUiContext, type Harness } from "./harness.ts";
+import { createHarness, createTestUiContext, getMessageText, type Harness } from "./harness.ts";
 import { createHarnessPool, isRecord, readReflect } from "./working-session.test-support.ts";
 
 function deferred() {
@@ -92,10 +92,11 @@ function assertInteractiveWorkingSessionView(value: unknown): asserts value is I
 interface RestoredStartupView {
 	isInitialized: boolean;
 	restoredInputPaused: boolean;
-	pendingUserInputs: string[];
+	pendingUserInputs: unknown[];
 	chatContainer: { render: (width: number) => string[] };
 	rebindCurrentSession: () => Promise<void>;
 	showStatus: (message: string) => void;
+	submitUserInput: (input: unknown) => Promise<void>;
 }
 
 function assertRestoredStartupView(value: unknown): asserts value is RestoredStartupView {
@@ -107,7 +108,8 @@ function assertRestoredStartupView(value: unknown): asserts value is RestoredSta
 		!isRecord(value.chatContainer) ||
 		typeof value.chatContainer.render !== "function" ||
 		typeof value.rebindCurrentSession !== "function" ||
-		typeof value.showStatus !== "function"
+		typeof value.showStatus !== "function" ||
+		typeof value.submitUserInput !== "function"
 	) {
 		throw new Error("InteractiveMode instance did not expose expected restored startup view state");
 	}
@@ -119,7 +121,7 @@ describe("Native working sessions", () => {
 	const { harnesses, cleanup } = createHarnessPool();
 	afterEach(cleanup);
 
-	it("normalizes restored steering and follow-up images in place among audio (PIF-378, PIF-405)", async () => {
+	it("restores mixed origins and normalizes queued media in place (PIF-378, PIF-405, PIF-494)", async () => {
 		const h = await createHarness({ models: [{ id: "media", input: ["text", "image", "audio"] }] });
 		harnesses.push(h);
 		await h.session.bindExtensions({});
@@ -129,10 +131,22 @@ describe("Native working sessions", () => {
 			data: "Qk1OAAAAAAAAADYAAAAoAAAAAgAAAAMAAAABABgAAAAAABgAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AAD/AAAAAP8AAP8AAAAA/wAA/wAA",
 		};
 		const audio = { type: "audio" as const, mimeType: "audio/wav", data: "YXVk" };
+		const reportOrigin = { kind: "agent", name: "reviewer" } as const;
+		await h.session.sendCustomMessage({
+			customType: "review",
+			content: "persisted report",
+			display: true,
+			origin: reportOrigin,
+		});
 		await h.session.steer("steering", [audio, image, audio]);
 		await h.session.followUp("follow-up", [audio, image, audio]);
 		const hold = await h.session.acquireWorkingSession();
 		await hold.release();
+		expect(hold.state.entries.find((entry) => entry.type === "custom_message")).toMatchObject({
+			content: "persisted report",
+			origin: reportOrigin,
+		});
+		expect(hold.state.steering[0]).toMatchObject({ origin: { kind: "human" } });
 		const capture = async (session: Harness["session"]) => {
 			const requests: Array<Array<Extract<AgentMessage, { role: "user" }>["content"]>> = [];
 			h.setResponses(
@@ -145,6 +159,9 @@ describe("Native working sessions", () => {
 			return requests;
 		};
 		const live = await capture(h.session);
+		expect(live[0]?.map((content) => getMessageText({ content }))).toContain(
+			"[agent:reviewer] persisted report [/agent]",
+		);
 		const finalUserContents = live.at(-1) ?? [];
 		const isExactAudio = (block: (typeof finalUserContents)[number] extends string | Array<infer B> ? B : never) =>
 			block.type === "audio" &&
@@ -185,6 +202,41 @@ describe("Native working sessions", () => {
 		} finally {
 			await session.dispose();
 		}
+	});
+
+	it("gives queued legacy input unknown origin without losing a saved human sender (PIF-494)", async () => {
+		const h = await createHarness();
+		harnesses.push(h);
+		await h.session.steer("legacy steering");
+		await h.session.followUp("known human");
+		const hold = await h.session.acquireWorkingSession();
+		await hold.release();
+		const legacy = hold.state.steering.at(0);
+		if (legacy?.role !== "user") {
+			throw new Error("Expected saved steering");
+		}
+		expect(() =>
+			parseWorkingSession(
+				JSON.stringify({ ...hold.state, steering: [{ ...legacy, origin: { kind: "human", name: 1 } }] }),
+			),
+		).toThrow("steering[0].origin");
+		delete legacy.origin;
+		h.session.restoreWorkingSession(parseWorkingSession(JSON.stringify(hold.state)));
+
+		expect(h.session.getQueuedUserPrompts()).toEqual({
+			steering: [{ text: "legacy steering", images: [], origin: { kind: "unknown" } }],
+			followUp: [{ text: "known human", images: [], origin: { kind: "human" } }],
+		});
+		const request: string[] = [];
+		h.setResponses([
+			(context) => {
+				request.push(...context.messages.filter((message) => message.role === "user").map(getMessageText));
+				return fauxAssistantMessage("answered");
+			},
+			fauxAssistantMessage("done"),
+		]);
+		await h.session.prompt("start");
+		expect(request).toEqual(["start", "[unknown] legacy steering [/unknown]"]);
 	});
 
 	it("marks only the first start after restore and preserves the SDK host's event (PIF-362)", async () => {
@@ -354,6 +406,7 @@ describe("Native working sessions", () => {
 						{ type: "text", text: "first" },
 						{ type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
 					],
+					origin: { kind: "human" },
 					timestamp: 20,
 				},
 				{
@@ -362,6 +415,7 @@ describe("Native working sessions", () => {
 					content: "second",
 					display: false,
 					details: { opaque: [1, 2] },
+					origin: { kind: "extension" },
 					timestamp: 21,
 				},
 			];
@@ -373,9 +427,10 @@ describe("Native working sessions", () => {
 					content: "third",
 					display: true,
 					details: { owned: "extension" },
+					origin: { kind: "extension" },
 					timestamp: 22,
 				},
-				{ role: "user", content: "fourth", timestamp: 23 },
+				{ role: "user", content: "fourth", origin: { kind: "human" }, timestamp: 23 },
 			];
 			for (const message of steering) {
 				h.session.agent.steer(message);
@@ -440,6 +495,7 @@ describe("Native working sessions", () => {
 						content: "saved custom",
 						display: false,
 						details: { nested: ["kept"] },
+						origin: { kind: "extension" },
 						timestamp: 24,
 					},
 				];
@@ -812,7 +868,7 @@ describe("Native working sessions", () => {
 			const queued = await h.session.acquireWorkingSession();
 			expect(queued.state.mode).toMatchObject({
 				kind: "tui",
-				data: { pendingUserInputs: ["raw accepted input"], draft: "" },
+				data: { pendingUserInputs: [{ text: "raw accepted input", origin: { kind: "human" } }], draft: "" },
 			});
 			let delivered = false;
 			const input = mode.getUserInput().then((text) => {
@@ -842,7 +898,7 @@ describe("Native working sessions", () => {
 				const restored = await session.acquireWorkingSession();
 				expect(restored.state.mode).toMatchObject({
 					kind: "tui",
-					data: { pendingUserInputs: ["raw accepted input"], draft: "" },
+					data: { pendingUserInputs: [{ text: "raw accepted input", origin: { kind: "human" } }], draft: "" },
 				});
 				expect(h.faux.state.callCount).toBe(0);
 				await restored.release();
@@ -933,7 +989,7 @@ describe("Native working sessions", () => {
 			expect(hold.state.mode).toMatchObject({
 				kind: "tui",
 				data: {
-					pendingUserInputs: ["second startup input"],
+					pendingUserInputs: [{ text: "second startup input", origin: { kind: "unknown" } }],
 					compactView: true,
 					toolOutputExpanded: true,
 				},
@@ -960,7 +1016,10 @@ describe("Native working sessions", () => {
 			let restoredRunPromise: Promise<void> | undefined;
 			try {
 				await restoredView.rebindCurrentSession();
-				expect(restoredView.pendingUserInputs).toEqual(["third startup input", "second startup input"]);
+				expect(restoredView.pendingUserInputs).toEqual([
+					{ text: "third startup input", origin: { kind: "unknown" } },
+					{ text: "second startup input", origin: { kind: "unknown" } },
+				]);
 				expect(restoredView.restoredInputPaused).toBe(true);
 				restoredView.showStatus("restored activity detail");
 				const rendered = restoredView.chatContainer.render(80).join("\n");
@@ -985,11 +1044,21 @@ describe("Native working sessions", () => {
 				await vi.waitFor(() =>
 					expect(promptSpy).toHaveBeenCalledWith("third startup input", {
 						images: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+						origin: { kind: "unknown" },
 					}),
 				);
 				expect(promptSpy).toHaveBeenCalledTimes(1);
-				expect(restoredView.pendingUserInputs).toEqual(["second startup input"]);
+				expect(restoredView.pendingUserInputs).toEqual([
+					{ text: "second startup input", origin: { kind: "unknown" } },
+				]);
 				expect(restoredView.restoredInputPaused).toBe(true);
+
+				// Resuming restored startup input through the main loop must keep unknown origin, never promote to human.
+				restoredView.restoredInputPaused = false;
+				const resumed = await InteractiveMode.prototype.getUserInput.call(restoredMode, "prompt");
+				expect(resumed).toEqual({ text: "second startup input", origin: { kind: "unknown" } });
+				await restoredView.submitUserInput(resumed);
+				expect(promptSpy).toHaveBeenLastCalledWith("second startup input", { origin: { kind: "unknown" } });
 			} finally {
 				stopRestoredRequested = true;
 				releaseRestoredInput?.();

@@ -3,7 +3,7 @@ import { assert, describe, expect, it } from "vitest";
 import { streamSimple as streamMistral } from "../src/api/mistral-conversations.ts";
 import { streamSimple } from "../src/api/openai-completions.ts";
 import { buildBaseOptions } from "../src/api/simple-options.ts";
-import type { AssistantMessage, Model, SystemMessage, Tool, TranscriptContext, Usage } from "../src/types.ts";
+import type { AssistantMessage, Message, Model, SystemMessage, Tool, TranscriptContext, Usage } from "../src/types.ts";
 import {
 	budgetTranscript,
 	calculateReplayContextTokens,
@@ -57,6 +57,16 @@ const lookup: Tool = {
 	parameters: { type: "object", properties: {} },
 };
 const inline = { ...lookup, name: "inline" };
+
+it("charges sender attribution after a measured reply even with no budget replay", () => {
+	const messages: Message[] = [
+		createAssistant(1, 8_000),
+		{ role: "user", content: "ok", timestamp: 2, origin: { kind: "agent", name: "review agent" } },
+	];
+	const expected = { tokens: 8_010, usageTokens: 8_000, trailingTokens: 10, lastUsageIndex: 0 };
+	expect(estimateContextTokens(messages, model)).toEqual(expected);
+	expect(estimateContextTokens(normalizeContext({ messages }), model)).toEqual(expected);
+});
 
 function completionResponse(modelId: string, reasoning: string, outputTokens: number): Response {
 	const chunk = {
@@ -360,30 +370,33 @@ it("recovers the earlier measured Completions request when its tool list is rest
 		content: [{ type: "text", text: "Done." }],
 	};
 	const a2: AssistantMessage = { ...a1, timestamp: 6, usage: createUsage(14_802) };
-	const replay = (first: AssistantMessage, second: AssistantMessage) =>
-		normalizeContext({
-			messages: [
-				{ role: "system", content: "Initial.", toolsAdded: [original], timestamp: 1 },
-				{ role: "user", content: " cat".repeat(13_500), timestamp: 2 },
-				first,
-				{ role: "system", content: "", toolsAdded: [temporary], timestamp: 4 },
-				{ role: "user", content: "Next.", timestamp: 5 },
-				second,
-				{ role: "system", content: "", toolsAdded: [{ ...original }], timestamp: 7 },
-				{ role: "user", content: "Continue now.", timestamp: 8 },
-			],
-		});
+	const replay = (first: AssistantMessage, second: AssistantMessage): Message[] => [
+		{ role: "system", content: "Initial.", toolsAdded: [original], timestamp: 1 },
+		{ role: "user", content: " cat".repeat(13_500), timestamp: 2, origin: { kind: "automation" } },
+		first,
+		{ role: "system", content: "", toolsAdded: [temporary], timestamp: 4 },
+		{ role: "user", content: "Next.", timestamp: 5 },
+		second,
+		{ role: "system", content: "", toolsAdded: [{ ...original }], timestamp: 7 },
+		{ role: "user", content: "Continue now.", timestamp: 8 },
+	];
 	const staleA2 = { ...a2, contextUsage: "stale-prefix" } as const;
-	const neither = await captureBudgetRequest(target, replay({ ...a1, contextUsage: "stale-prefix" }, staleA2));
-	const earlier = await captureBudgetRequest(target, replay(a1, staleA2));
+	const neither = await captureBudgetRequest(
+		target,
+		normalizeContext({ messages: replay({ ...a1, contextUsage: "stale-prefix" }, staleA2) }),
+	);
+	const earlier = await captureBudgetRequest(target, normalizeContext({ messages: replay(a1, staleA2) }));
 	expect(neither.cap).toBe(1);
 	expect(earlier).toEqual({ ...neither, cap: 1494 });
-	const automatic = replay(a1, a2);
+	const raw = replay(a1, a2);
+	const automatic = normalizeContext({ messages: raw });
 	expect(await captureBudgetRequest(target, automatic)).toEqual(earlier);
 	expect(await captureBudgetRequest(target, automatic, 1234)).toEqual({ ...earlier, cap: 1234 });
-	expect(
-		estimateContextTokens(automatic, target, (source) => budgetTranscript(resolveTranscript(source, true), "none")),
-	).toEqual({ tokens: 14_410, usageTokens: 14_402, trailingTokens: 8, lastUsageIndex: 2 });
+	for (const context of [raw, automatic]) {
+		expect(
+			estimateContextTokens(context, target, (source) => budgetTranscript(resolveTranscript(source, true), "none")),
+		).toEqual({ tokens: 14_410, usageTokens: 14_402, trailingTokens: 8, lastUsageIndex: 2 });
+	}
 });
 
 it("does not recover an older Completions receipt whose inline tool moved to the top level", async () => {
