@@ -256,7 +256,7 @@ async function runLoop(
 	let lastCompletedTurn: PrepareNextTurnContext | undefined;
 	let receipts: ResultReceipt[] = [];
 	// Check for steering messages at start (user may have typed while waiting)
-	let pendingMessages: AgentMessage[] = (await config.getSteeringMessages?.()) || [];
+	let pendingMessages = signal?.aborted ? [] : ((await config.getSteeringMessages?.()) ?? []);
 
 	while (true) {
 		let preparedMessages: AgentMessage[] = [];

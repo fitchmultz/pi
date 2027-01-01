@@ -764,6 +764,31 @@ describe("Agent", () => {
 		expect(agent.state.messages).not.toContain(late);
 	});
 
+	it("keeps newly queued steering available when stopping during startup", async () => {
+		const late = createUserMessage("queued during startup");
+		const agent = new Agent({
+			streamFn: (_model, _context, options) =>
+				options?.signal?.aborted
+					? createErrorStream({ ...createTextAssistantMessage("aborted"), stopReason: "aborted" }, "aborted")
+					: createDoneStream(createTextAssistantMessage("done")),
+		});
+		const unsubscribe = agent.subscribe((event) => {
+			if (event.type !== "agent_start") return;
+			agent.steer(late);
+			agent.abort();
+		});
+
+		await agent.prompt("start");
+		unsubscribe();
+		expect(agent.getQueuedMessages().steering).toEqual([late]);
+		expect(agent.state.messages).not.toContain(late);
+
+		await agent.continue("queued");
+		expect(agent.getQueuedMessages().steering).toEqual([]);
+		expect(agent.state.messages).toContain(late);
+		expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+	});
+
 	it.each(["all", "one-at-a-time"] as const)(
 		"keeps a selected follow-up first with %s steering",
 		async (steeringMode) => {
