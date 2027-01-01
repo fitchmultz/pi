@@ -860,6 +860,38 @@ describe("Agent", () => {
 	});
 
 	it.each([
+		{ name: "all", mode: "all", abort: false, expected: [["owner", "startup"]] },
+		{ name: "one-at-a-time", mode: "one-at-a-time", abort: false, expected: [["owner"], ["owner", "startup"]] },
+		{ name: "aborted", mode: "all", abort: true, expected: [] },
+	] as const)(
+		"keeps $name steering order at queued continuation startup (PSA-328)",
+		async ({ mode, abort, expected }) => {
+			const requests: string[][] = [];
+			const record = createRecordingStreamFn(requests);
+			const startup = createUserMessage("startup");
+			const agent = new Agent({
+				steeringMode: mode,
+				initialState: { messages: [createTextAssistantMessage("previous turn")] },
+				streamFn: (model, context, options) =>
+					options?.signal?.aborted
+						? createErrorStream({ ...createTextAssistantMessage("aborted"), stopReason: "aborted" }, "aborted")
+						: record(model, context, options),
+			});
+			agent.steer(createUserMessage("owner"));
+			agent.subscribe((event) => {
+				if (event.type !== "agent_start") return;
+				agent.steer(startup);
+				if (abort) agent.abort();
+			});
+
+			await agent.continue("queued");
+
+			expect(requests).toEqual(expected);
+			expect(agent.getQueuedMessages().steering).toEqual(abort ? [startup] : []);
+		},
+	);
+
+	it.each([
 		{ mode: "one-at-a-time" as const, expectedRequests: 2 },
 		{ mode: "all" as const, expectedRequests: 1 },
 	])("polls $mode steering at continuation startup", async ({ mode, expectedRequests }) => {

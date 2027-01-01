@@ -154,7 +154,7 @@
 
 ### Fixed
 
-- Steering queued during auto-compaction reaches the first request after compaction in `"all"` mode, including compaction for a routed model or pending attachments. `"one-at-a-time"` retains its delivery order.
+- In `"all"` mode, steering queued during auto-compaction reaches the first request after compaction, including compaction for a routed model or pending attachments. When earlier steering starts a post-run continuation, steering queued at startup can join that request too. `"one-at-a-time"` retains its delivery order.
 - Extensions can type-check against current Node path definitions without importing browser-only image or Google SDK types.
 - Added POSIX parent-directory `fsync` to `atomicWriteFileSync` and `background_command` job persistence so renamed state files survive crashes cleanly.
 - Managed restart reconciles saved extension flags with the current definitions and launch overrides, preserves the current session if a handoff is canceled, and rolls back once if the replacement fails to start.

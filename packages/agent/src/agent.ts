@@ -617,7 +617,7 @@ export class Agent {
 	}
 
 	private createLoopConfig(initialQueue?: "steering" | "followUp"): Parameters<typeof runAgentLoop>[2] {
-		let skipInitialSteeringPoll = initialQueue === "steering";
+		let initialSteeringSelected = initialQueue === "steering";
 		return {
 			model: this._state.model,
 			reasoning: this._state.thinkingLevel === "off" ? undefined : this._state.thinkingLevel,
@@ -658,9 +658,10 @@ export class Agent {
 			transformContext: this.transformContext,
 			getApiKey: this.getApiKey,
 			getSteeringMessages: async () => {
-				if (skipInitialSteeringPoll) {
-					skipInitialSteeringPoll = false;
-					return [];
+				if (initialSteeringSelected) {
+					initialSteeringSelected = false;
+					// In all mode, include any steering queued by the awaited startup handlers.
+					if (this.steeringQueue.mode === "one-at-a-time" || this.signal?.aborted) return [];
 				}
 				return this.steeringQueue.drain();
 			},
