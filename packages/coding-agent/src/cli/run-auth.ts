@@ -44,6 +44,7 @@ async function runAuthLoginCommand(args: string[]): Promise<number> {
 			agentDir,
 			cwd,
 			getDeviceId: () => settingsManager.getOrCreateDeviceId(),
+			getDeviceIdAsync: (signal) => settingsManager.getOrCreateDeviceIdAsync(signal),
 			signal: controller.signal,
 		});
 	} finally {

@@ -1,9 +1,12 @@
+import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { Container, Text } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSession, AgentSessionEvent } from "../../../src/core/agent-session.ts";
 import { initTheme } from "../../../src/core/theme/theme.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
+import { createRuntimeForTest } from "../agent-session-runtime.test-support.ts";
 import { createHarness, createTestUiContext } from "../harness.ts";
 
 type LoadedResourcesResult<T> = { [K in keyof T]: T[K] } & { diagnostics: [] };
@@ -57,10 +60,10 @@ type ReloadCommandContext = {
 	session: {
 		isStreaming: boolean;
 		isCompacting: boolean;
-		reload: (options?: { beforeSessionStart?: () => void | Promise<void> }) => Promise<void>;
+		reload: AgentSession["reload"];
 		resourceLoader: { getThemes: () => { themes: [] } };
 		extensionRunner: unknown;
-		modelRegistry: { getError: () => string | undefined };
+		modelRuntime: { getError: () => string | undefined };
 	};
 	settingsManager: {
 		getHttpIdleTimeoutMs: () => number;
@@ -71,7 +74,7 @@ type ReloadCommandContext = {
 		getShowHardwareCursor: () => boolean;
 		getClearOnShrink: () => boolean;
 	};
-	keybindings: { reload: () => void };
+	keybindings: { reload: () => void; getLoadError: () => string | undefined };
 	customHeader?: unknown;
 	builtInHeader?: unknown;
 	editorContainer: Container;
@@ -85,6 +88,7 @@ type ReloadCommandContext = {
 	defaultEditor: { setPaddingX: (padding: number) => void; setAutocompleteMaxVisible: (maxVisible: number) => void };
 	themeController: { applyFromSettings: () => Promise<void> };
 	resetExtensionUI: () => void;
+	applyRuntimeSettings: () => void;
 	rebuildChatFromMessages: () => void;
 	setupAutocompleteProvider: () => void;
 	setupExtensionShortcuts: (runner: unknown) => void;
@@ -133,7 +137,7 @@ function createReloadCommandContext(overrides: ReloadCommandContextOverrides = {
 			extensionRunner: {
 				beginUIReload: (start: () => Promise<void>) => start(),
 			},
-			modelRegistry: { getError: () => undefined },
+			modelRuntime: { getError: () => undefined },
 			...overrides.session,
 		},
 		settingsManager: {
@@ -146,7 +150,7 @@ function createReloadCommandContext(overrides: ReloadCommandContextOverrides = {
 			getClearOnShrink: () => false,
 			...overrides.settingsManager,
 		},
-		keybindings: { reload: () => {}, ...overrides.keybindings },
+		keybindings: { reload: () => {}, getLoadError: () => undefined, ...overrides.keybindings },
 		editorContainer: Object.assign(new Container(), overrides.editorContainer),
 		ui: {
 			setFocus: () => {},
@@ -161,6 +165,7 @@ function createReloadCommandContext(overrides: ReloadCommandContextOverrides = {
 		customHeader: overrides.customHeader,
 		builtInHeader: overrides.builtInHeader,
 		resetExtensionUI: overrides.resetExtensionUI ?? (() => {}),
+		applyRuntimeSettings: overrides.applyRuntimeSettings ?? (() => {}),
 		rebuildChatFromMessages: overrides.rebuildChatFromMessages ?? (() => {}),
 		setupAutocompleteProvider: overrides.setupAutocompleteProvider ?? (() => {}),
 		setupExtensionShortcuts: overrides.setupExtensionShortcuts ?? (() => {}),
@@ -493,5 +498,89 @@ describe("regression #5943: session_start transient UI", () => {
 		await reloadPromise;
 
 		expect(focused).toBe(editor);
+	});
+
+	// PIF-492
+	it.each([false, true])("reports a failed settings write even if reload retirement is vetoed: %s", async (veto) => {
+		initTheme("dark", false);
+		const { runtime, tempDir } = await createRuntimeForTest(() => {}, { inMemory: true });
+		const { session } = runtime;
+		const settingsPath = join(tempDir, "settings.json");
+		mkdirSync(settingsPath);
+		session.settingsManager.setTheme("light");
+		await session.settingsManager.flush();
+		expect(session.settingsManager.drainErrors()).toMatchObject([{ path: settingsPath }]);
+		rmdirSync(settingsPath);
+		writeFileSync(settingsPath, '{"theme":"dark"}');
+
+		const showError = vi.fn();
+		const showWarning = vi.fn();
+		const showStatus = vi.fn();
+		const context = createReloadCommandContext({
+			session: {
+				reload: (options) =>
+					session.reload({
+						...options,
+						beforeRetire: () => {
+							if (veto) throw new Error("reload vetoed");
+							options?.beforeRetire?.();
+						},
+					}),
+			},
+			showError,
+			showWarning,
+			showStatus,
+		});
+		await interactiveModePrototype.reloadResources.call(context);
+		try {
+			expect(showWarning).toHaveBeenCalledExactlyOnceWith(
+				expect.stringContaining(`Could not save settings file ${settingsPath}`),
+			);
+			expect(session.settingsManager.getTheme()).toBe(veto ? "light" : "dark");
+			if (veto) expect(showError).toHaveBeenCalledWith("Reload failed: reload vetoed");
+			else expect(showStatus).toHaveBeenCalledWith(expect.stringContaining("Reloaded keybindings"));
+		} finally {
+			// Repair the fixture after a veto, so quitting it does not report the same unsaved edit.
+			await session.settingsManager.reload();
+		}
+	});
+
+	it("reports a failed settings edit made during reload shutdown and retains the edit", async () => {
+		initTheme("dark", false);
+		const { runtime, tempDir } = await createRuntimeForTest(
+			(pi) => {
+				pi.on("session_shutdown", ({ reason }) => {
+					if (reason === "reload") {
+						mkdirSync(join(tempDir, "settings.json"));
+						runtime.session.settingsManager.setTheme("light");
+					}
+				});
+			},
+			{ inMemory: true },
+		);
+		const { session } = runtime;
+		const settingsPath = join(tempDir, "settings.json");
+		const showWarning = vi.fn();
+		const showStatus = vi.fn();
+		const context = createReloadCommandContext({
+			session: { reload: (options) => session.reload(options) },
+			showWarning,
+			showStatus,
+		});
+
+		await interactiveModePrototype.reloadResources.call(context);
+		try {
+			expect(showStatus).toHaveBeenCalledWith(expect.stringContaining("Reloaded keybindings"));
+			expect(showWarning).toHaveBeenCalledExactlyOnceWith(
+				expect.stringContaining(`Could not save settings file ${settingsPath}`),
+			);
+			expect(session.settingsManager.getTheme()).toBe("light");
+		} finally {
+			rmdirSync(settingsPath);
+			session.settingsManager.setShowImages(false);
+			await session.settingsManager.flush();
+		}
+		expect(session.settingsManager.getTheme()).toBe("light");
+		expect(readFileSync(settingsPath, "utf8")).toContain('"theme": "light"');
 	});
 });

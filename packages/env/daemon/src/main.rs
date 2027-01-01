@@ -8,6 +8,7 @@ mod decode;
 mod errors;
 mod exec;
 mod file_wait;
+mod file_workers;
 mod frame;
 mod fs;
 mod http;
@@ -30,6 +31,9 @@ mod window;
 
 use errors::Failure;
 use exec::Control;
+#[cfg(test)]
+use file_workers::WORKERS;
+use file_workers::{Job, Kind as FileJobKind, Workers};
 use frame::{CANCEL, ERROR, Frame, REQUEST, RESULT};
 use output::Output;
 use serde_json::{Value, json};
@@ -39,7 +43,6 @@ use std::env;
 use std::fs::{File, ReadDir};
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -62,8 +65,6 @@ const FEATURES: &[&str] = &[
 /// The npm package version this daemon ships with (build.rs).
 const VERSION: &str = env!("PI_ENV_VERSION");
 const SCAN_CHUNK: usize = 64 * 1024;
-/// Threads for file operations; commands run on their own threads.
-const WORKERS: usize = 16;
 /// Open handles per connection, beyond which opening fails with `EMFILE`.
 const MAX_HANDLES: usize = 4096;
 /// Replies with larger payloads queue behind command output instead of going first.
@@ -96,8 +97,6 @@ enum Handle {
     Search(Arc<search::Search>),
     Staged(Arc<StagedWrite>),
 }
-
-type Job = Box<dyn FnOnce() + Send>;
 
 struct Server {
     output: Arc<Output>,
@@ -514,24 +513,6 @@ fn scan_lines(file: &File, path: &str, json: &Value, control: &Control) -> Resul
     }
 }
 
-fn start_workers() -> Sender<Job> {
-    let (jobs, queue) = mpsc::channel::<Job>();
-    let queue = Arc::new(Mutex::new(queue));
-    for _ in 0..WORKERS {
-        let queue: Arc<Mutex<Receiver<Job>>> = queue.clone();
-        thread::spawn(move || {
-            loop {
-                let job = queue.lock().unwrap().recv();
-                match job {
-                    Ok(job) => job(),
-                    Err(_) => return,
-                }
-            }
-        });
-    }
-    jobs
-}
-
 fn respond(
     server: &Server,
     id: u32,
@@ -564,7 +545,7 @@ fn respond(
 }
 
 /// Queue `job` behind the handle's earlier writes. One worker drains that handle, including on a stream.
-fn run_in_order(jobs: &Sender<Job>, handle: Arc<FileHandle>, job: Job) -> io::Result<()> {
+fn run_in_order(workers: &Arc<Workers>, handle: Arc<FileHandle>, job: Job) -> io::Result<()> {
     let mut serial = handle.serial.lock().unwrap();
     serial.jobs.push_back(job);
     if serial.running {
@@ -589,12 +570,12 @@ fn run_in_order(jobs: &Sender<Job>, handle: Arc<FileHandle>, job: Job) -> io::Re
             }
         }
     };
-    let result = if cfg!(unix) && handle.stream {
-        thread::Builder::new().spawn(drain).map(drop)
+    let kind = if cfg!(unix) && handle.stream {
+        FileJobKind::Stream
     } else {
-        jobs.send(Box::new(drain))
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "file pool closed"))
+        FileJobKind::Regular
     };
+    let result = workers.submit(kind, Box::new(drain));
     if result.is_err() {
         // Only the frame reader queues writes. If a drainer could not start, this is still the only job.
         let mut serial = handle.serial.lock().unwrap();
@@ -627,7 +608,7 @@ fn queue_file(
     server: &Arc<Server>,
     request: Frame,
     control: Arc<Control>,
-    jobs: &Sender<Job>,
+    workers: &Arc<Workers>,
     waits: &Arc<file_wait::Waits>,
 ) {
     let id = request.id;
@@ -642,8 +623,9 @@ fn queue_file(
     let serial = handle.filter(|_| op == Some("writeChunk"));
     let worker = server.clone();
     let waits = waits.clone();
+    let stream_workers = check_path.then(|| workers.clone());
     let run = move || {
-        if check_path {
+        if let Some(workers) = stream_workers {
             // Only a scheduling hint, not a substitute for open. Resolve symlinks here, away from the
             // frame reader. Even if the target changes before open, the real syscall remains cancellable.
             let staged = if request.json["op"].as_str() == Some("commit") {
@@ -659,9 +641,10 @@ fn queue_file(
                 .is_some_and(|path| std::fs::metadata(path).is_ok_and(|stat| fs::is_stream(&stat)))
             {
                 let isolated = worker.clone();
-                if let Err(error) = thread::Builder::new()
-                    .spawn(move || respond(&isolated, id, request, control, Some(&waits)))
-                {
+                if let Err(error) = workers.submit(
+                    FileJobKind::Stream,
+                    Box::new(move || respond(&isolated, id, request, control, Some(&waits))),
+                ) {
                     fail_file_worker(&worker, id, error);
                 }
                 return;
@@ -675,16 +658,15 @@ fn queue_file(
             (stream || check_path).then_some(&*waits),
         );
     };
-    if let Some(file) = serial {
-        if let Err(error) = run_in_order(jobs, file, Box::new(run)) {
-            fail_file_worker(server, id, error);
-        }
+    let result = if let Some(file) = serial {
+        run_in_order(workers, file, Box::new(run))
     } else if stream {
-        if let Err(error) = thread::Builder::new().spawn(run) {
-            fail_file_worker(server, id, error);
-        }
+        workers.submit(FileJobKind::Stream, Box::new(run))
     } else {
-        let _ = jobs.send(Box::new(run));
+        workers.submit(FileJobKind::Regular, Box::new(run))
+    };
+    if let Err(error) = result {
+        fail_file_worker(server, id, error);
     }
 }
 
@@ -712,21 +694,26 @@ fn uses_dedicated_thread(op: Option<&str>) -> bool {
 }
 
 fn serve_frames(server: &Arc<Server>, input: &mut dyn Read) -> io::Result<()> {
+    let workers = Workers::start()?;
     let waits = Arc::<file_wait::Waits>::default();
     #[cfg(unix)]
-    waits.start()?;
-    let result = serve_frames_with_waits(server, input, &waits);
+    let result = waits
+        .start()
+        .and_then(|()| serve_frames_with_waits(server, input, &workers, &waits));
+    #[cfg(not(unix))]
+    let result = serve_frames_with_waits(server, input, &workers, &waits);
     #[cfg(unix)]
     waits.close();
+    workers.close();
     result
 }
 
 fn serve_frames_with_waits(
     server: &Arc<Server>,
     input: &mut dyn Read,
+    workers: &Arc<Workers>,
     waits: &Arc<file_wait::Waits>,
 ) -> io::Result<()> {
-    let jobs = start_workers();
     while let Some(request) = frame::read_frame(input)? {
         match request.kind {
             REQUEST
@@ -790,7 +777,7 @@ fn serve_frames_with_waits(
                             .bulk(Frame::new(ERROR, id, failure.to_json()), None);
                     }
                 } else {
-                    queue_file(server, request, control, &jobs, waits);
+                    queue_file(server, request, control, workers, waits);
                 }
             }
             CANCEL => {

@@ -20,6 +20,7 @@ type PathCommand = "/export" | "/import";
 type InteractiveModePrototype = {
 	getPathCommandArgument(this: unknown, text: string, command: PathCommand): string | undefined;
 	handleImportCommand(this: ImportCommandContext, text: string): Promise<void>;
+	handleRuntimeReplacementError: ImportCommandContext["handleRuntimeReplacementError"];
 	switchToForkedSession: unknown;
 };
 
@@ -38,13 +39,27 @@ type ImportCommandContext = {
 	showExtensionConfirm: (title: string, message: string) => Promise<boolean>;
 	handleRuntimeSessionChange: () => Promise<void>;
 	renderCurrentSessionState: () => void;
-	handleFatalRuntimeError: (prefix: string, error: unknown) => Promise<never>;
+	handleRuntimeReplacementError: (prefix: string, error: unknown) => Promise<{ cancelled: true }>;
+	getCrashExtensionHint: () => undefined;
+	recordCrash: () => false;
+	stop: (output: "transcript") => Promise<never>;
 	promptForMissingSessionCwd: (error: unknown) => Promise<MissingSessionCwdChoice | undefined>;
 	switchToForkedSession?: unknown;
 	getPathCommandArgument: (text: string, command: PathCommand) => string | undefined;
 };
 
 const interactiveModePrototype = InteractiveMode.prototype as unknown as InteractiveModePrototype;
+
+function replacementErrorFixture() {
+	return {
+		handleRuntimeReplacementError: vi.fn(interactiveModePrototype.handleRuntimeReplacementError),
+		getCrashExtensionHint: () => undefined,
+		recordCrash: (): false => false,
+		stop: async () => {
+			throw new Error("unexpected fatal error");
+		},
+	};
+}
 
 describe("InteractiveMode /import parsing", () => {
 	it("strips quotes from /import path arguments", () => {
@@ -86,9 +101,7 @@ describe("InteractiveMode /import parsing", () => {
 			showExtensionConfirm,
 			handleRuntimeSessionChange: vi.fn(async () => {}),
 			renderCurrentSessionState: vi.fn(),
-			handleFatalRuntimeError: vi.fn(async () => {
-				throw new Error("unexpected fatal error");
-			}),
+			...replacementErrorFixture(),
 			promptForMissingSessionCwd: vi.fn(async () => undefined),
 			getPathCommandArgument: interactiveModePrototype.getPathCommandArgument,
 		};
@@ -118,9 +131,7 @@ describe("InteractiveMode /import parsing", () => {
 			showExtensionConfirm,
 			handleRuntimeSessionChange: vi.fn(async () => {}),
 			renderCurrentSessionState: vi.fn(),
-			handleFatalRuntimeError: vi.fn(async () => {
-				throw new Error("unexpected fatal error");
-			}),
+			...replacementErrorFixture(),
 			promptForMissingSessionCwd: vi.fn(async () => undefined),
 			getPathCommandArgument: interactiveModePrototype.getPathCommandArgument,
 		};
@@ -139,10 +150,6 @@ describe("InteractiveMode /import parsing", () => {
 		const showExtensionConfirm = vi.fn(async () => true);
 		const showStatus = vi.fn();
 		const showError = vi.fn();
-		const handleFatalRuntimeError = vi.fn(async () => {
-			throw new Error("unexpected fatal error");
-		});
-
 		const context: ImportCommandContext = {
 			clearStatusIndicator: vi.fn(),
 			runtimeHost: { importFromJsonl },
@@ -151,7 +158,7 @@ describe("InteractiveMode /import parsing", () => {
 			showExtensionConfirm,
 			handleRuntimeSessionChange: vi.fn(async () => {}),
 			renderCurrentSessionState: vi.fn(),
-			handleFatalRuntimeError,
+			...replacementErrorFixture(),
 			promptForMissingSessionCwd: vi.fn(async () => undefined),
 			getPathCommandArgument: interactiveModePrototype.getPathCommandArgument,
 		};
@@ -160,7 +167,7 @@ describe("InteractiveMode /import parsing", () => {
 
 		expect(showError).toHaveBeenCalledWith("Failed to import session: File not found: /tmp/missing-session.jsonl");
 		expect(showStatus).not.toHaveBeenCalled();
-		expect(handleFatalRuntimeError).not.toHaveBeenCalled();
+		expect(context.handleRuntimeReplacementError).not.toHaveBeenCalled();
 	});
 
 	describe("forking imported archives with a missing cwd", () => {
@@ -210,9 +217,7 @@ describe("InteractiveMode /import parsing", () => {
 					showExtensionConfirm: vi.fn(async () => true),
 					handleRuntimeSessionChange: vi.fn(async () => {}),
 					renderCurrentSessionState: vi.fn(),
-					handleFatalRuntimeError: vi.fn(async (_prefix: string, error: unknown) => {
-						throw error;
-					}),
+					...replacementErrorFixture(),
 					promptForMissingSessionCwd: vi.fn(async () => "fork" as const),
 					switchToForkedSession: interactiveModePrototype.switchToForkedSession,
 					getPathCommandArgument: interactiveModePrototype.getPathCommandArgument,
@@ -283,9 +288,7 @@ describe("InteractiveMode /import parsing", () => {
 					showExtensionConfirm: vi.fn(async () => true),
 					handleRuntimeSessionChange: vi.fn(async () => {}),
 					renderCurrentSessionState: vi.fn(),
-					handleFatalRuntimeError: vi.fn(async (_prefix: string, error: unknown) => {
-						throw error;
-					}),
+					...replacementErrorFixture(),
 					promptForMissingSessionCwd: vi.fn(async () => "fork" as const),
 					switchToForkedSession: interactiveModePrototype.switchToForkedSession,
 					getPathCommandArgument: interactiveModePrototype.getPathCommandArgument,

@@ -694,7 +694,9 @@ export class TaskScheduler {
 		// Check and register on the line so no terminal publication falls between them.
 		const found = await this.#session.readOnLine(async (storage) => {
 			if (this.#closing) throw closedError(this.#session);
-			if (await this.#region(() => this.#liveRecord(id) !== undefined)) {
+			const live = await this.#region(() => this.#liveRecord(id) !== undefined);
+			if (this.#closing) throw closedError(this.#session);
+			if (live) {
 				return { promise: this.#taskWaiters.add(id, context) };
 			}
 			const record = await storage.task(id, context);
@@ -1103,6 +1105,21 @@ export class TaskScheduler {
 	}
 
 	/**
+	 * Run a scheduler-owned commit (`#reconcile` or `#reserve`) only while the Harness stays open. `Session` rolls back
+	 * without admitting if close seals before writer admission; returns `false` when aborted by close.
+	 */
+	async #commitIfOpen(change: (tx: Transaction) => Promise<void>): Promise<boolean> {
+		if (this.#closing) return false;
+		try {
+			await this.#session.commitInternal(change, this.#context, { abortOnClose: true });
+			return true;
+		} catch (error) {
+			if (this.#closing) return false;
+			throw error;
+		}
+	}
+
+	/**
 	 * One commit that applies what committed records imply: abort marks below live owners with cancellation intent
 	 * (spec §5.4), `failFast` marks (spec §5.5), withdrawn queued inputs below cancelled owners, and the final terminal
 	 * record of every `completing` task whose ordinary owned work is gone. The durable records are the intent, so this
@@ -1112,29 +1129,30 @@ export class TaskScheduler {
 		this.#reconcileScheduled = false;
 		const work = this.#reconcileWork();
 		if (work) this.#reconcilingWork++;
+		let committed = false;
 		try {
-			await this.#session.commitInternal(async (tx) => {
-				if (this.#closing) return;
+			committed = await this.#commitIfOpen(async (tx) => {
 				// A cascade scans the queued inputs, which waits for every unpublished commit: a request made before the scan
 				// is covered by it, and none is published while the job holds the line after it.
 				const cascade = this.#cascadePending;
 				const queued = await this.#loadScopes(cascade);
 				if (cascade) this.#cascadePending = false;
 				const marks = await this.#marks();
-				for (const { record, reason } of marks.values()) tx.setTask(withAbortMark(record, reason));
 				const withdrawn = await this.#region(
 					() => queued.filter((id) => this.#belowCancelled({ kind: "conversation", conversation: id })),
 					this.#reloadScopes,
 				);
+				for (const { record, reason } of marks.values()) tx.setTask(withAbortMark(record, reason));
 				for (const id of withdrawn) await this.#withdrawInputs(tx, id);
 				await this.#finalize(tx);
-			}, this.#context);
+			});
 		} catch (error) {
 			// No extension code runs in this commit: a throw is a storage failure, a host callback, or a bug. None is fixed by
 			// running the pass again, so it fails the Session, which reports it.
 			this.#failSession(error);
 		}
 		if (work) this.#reconcilingWork--;
+		if (!committed || this.#closing) return;
 		this.#scheduleWake();
 		// Its commit's task changes were settled at their publication; a waiter that asked for this pass checks again, and
 		// what its chain loads resolved can make any scope idle.
@@ -1166,8 +1184,9 @@ export class TaskScheduler {
 		for (;;) {
 			const plan = await this.#region(() => this.#planMarks(ended), this.#reloadScopes);
 			if (plan.kind === "missing") {
-				for (const id of plan.missing)
+				for (const id of plan.missing) {
 					ended.set(id, (await this.#session.lineStorage.task(id, this.#context)) ?? null);
+				}
 				continue;
 			}
 			for (const id of plan.checked) this.#failFastChecks.delete(id);
@@ -2005,9 +2024,16 @@ export class TaskScheduler {
 		const reservations: Reservation[] = [];
 		const faulted: { readonly record: AnyTaskRecord; readonly message: string }[] = [];
 		let abandoned: TaskId[] = [];
+		const rollback = (): void => {
+			for (const { invocation } of reservations) {
+				this.#invocations.delete(invocation.taskId);
+				this.#runnable.add(invocation.taskId);
+				invocation.finish();
+			}
+		};
 		try {
-			await this.#session.commitInternal(async (tx) => {
-				if (!this.#enabled || this.#closing) return;
+			const committed = await this.#commitIfOpen(async (tx) => {
+				if (!this.#enabled) return;
 				if (this.#abandoned.size > 0) {
 					const ids = [...this.#abandoned];
 					const unmarked = await this.#region(() =>
@@ -2019,13 +2045,11 @@ export class TaskScheduler {
 								return owner === undefined || !this.#keepsAbandoned(owner);
 							}),
 					);
-					if (this.#closing) return;
 					for (const record of unmarked) tx.setTask(withAbortMark(record!, "restart"));
 					abandoned = ids;
 					return;
 				}
 				await this.#loadScopes(false);
-				if (this.#closing) return;
 				// Every pass picks up sleeps whose time has come: a pass started by any change may be the first to run after
 				// a deadline, and the wake it schedules no longer keeps a timer for a due sleep.
 				this.#wakeDue();
@@ -2040,8 +2064,8 @@ export class TaskScheduler {
 				let snapshot: RegistrySnapshot | undefined;
 				let publication = 0;
 				for (const { record, woke } of plan.ready) {
-					// Planning (or cleanup for the previous candidate) may have waited on the line while close sealed it.
-					if (this.#closing) break;
+					// Avoid running host settings/registry/migrate callbacks once close has sealed.
+					if (this.#closing) return;
 					const id = record.id;
 					const mode = record.abortRequested ? "abort" : "run";
 					// Work cut off `restartLimit` times in a row would run forever: an abort handler, or a phase of a kind that
@@ -2081,13 +2105,13 @@ export class TaskScheduler {
 					const invocation = this.#createInvocation(record, mode, installerOf(snapshot, resolution.task));
 					reservations.push({ invocation, task: resolution.task, snapshot, publication });
 				}
-			}, this.#context);
-		} catch (error) {
-			for (const { invocation } of reservations) {
-				this.#invocations.delete(invocation.taskId);
-				this.#runnable.add(invocation.taskId);
-				invocation.finish();
+			});
+			if (!committed) {
+				rollback();
+				return [];
 			}
+		} catch (error) {
+			rollback();
 			throw error;
 		}
 		for (const { record, message } of faulted) {

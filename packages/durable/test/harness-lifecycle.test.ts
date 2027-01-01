@@ -27,7 +27,8 @@ import {
 	type TaskId,
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { taskKey } from "../src/session/keys.ts";
 import type { SessionImpl } from "../src/session/session.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { commitWrites } from "../src/testing/commit-writes.ts";
@@ -650,6 +651,60 @@ describe("Harness close", () => {
 		expect(entries).toHaveLength(entryCount + 1);
 		expect(entries.at(-1)?.kind).toBe("blocker");
 		await closing;
+	});
+
+	// PIF-492
+	it("rejects waitForTask when close seals while waiting on an unpublished task commit", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "pi-durable-wait-close-"));
+		try {
+			const storage = await openNodeSqliteStorage(join(directory, "session.sqlite"));
+			const Pending = oneStep("test.wait-close-pending");
+			const { harness } = await openTasks(storage, [Pending]);
+			const root = await harness.root(context);
+			const id = await start(root, Pending);
+			const session = harness as unknown as SessionImpl;
+
+			const entered = deferred();
+			const release = deferred();
+			const commit = storage.commit.bind(storage);
+			storage.commit = async (...args) => {
+				storage.commit = commit;
+				entered.resolve();
+				await release.promise;
+				return commit(...args);
+			};
+
+			const updating = session.commitWith(async (tx) => {
+				const record = await tx.task(id);
+				if (record?.state.status !== "pending") throw new Error("expected pending task");
+				tx.setTask({ ...record, state: record.state, memos: { touched: true } });
+			}, context);
+			await Promise.race([entered.promise, updating]);
+
+			const hitTask = deferred();
+			let closing: Promise<void> | undefined;
+			const touch = session.touch.bind(session);
+			const probe = vi.spyOn(session, "touch").mockImplementation((key) => {
+				const gate = touch(key);
+				if (key === taskKey(id) && gate !== undefined) {
+					probe.mockRestore();
+					closing = harness.close(context);
+					hitTask.resolve();
+				}
+				return gate;
+			});
+
+			const waiting = harness.waitForTask(id, context);
+			try {
+				await hitTask.promise;
+			} finally {
+				release.resolve();
+				await Promise.all([updating, closing ?? harness.close(context)]);
+			}
+			await expect(waiting).rejects.toThrow("closed");
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
 	});
 });
 

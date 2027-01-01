@@ -4,6 +4,10 @@ This reference lists user-configurable settings, their types, defaults, and purp
 
 Add `"$schema": "https://pi.dev/schemas/settings.schema.json"` to `settings.json` for editor validation and completion.
 
+Pi merges edits into the current file and saves them atomically. Global and project saves proceed independently unless they resolve to the same file. Writers coordinate at `settings.json.lock` beside the resolved file, even across symlinks or different home directories. A new Pi process can recover this lock immediately after a writer is forcibly stopped.
+
+Older Pi versions that use a directory at `settings.json.lock` can still save, but Pi cannot tell whether an old lock directory belongs to a stopped process or a slow live writer. If a legacy writer was forcibly stopped and left an empty lock directory, remove that directory only after confirming the old writer has exited. Older Pi versions cannot recover a lock left by a newer writer; retry the save with the newer version.
+
 ## Model and thinking
 
 <a id="model-cycling"></a>

@@ -40,6 +40,7 @@ import { ModelRuntime } from "./core/model-runtime.ts";
 import { DefaultPackageManager } from "./core/package-manager.ts";
 import { type AppMode, resolveProjectTrusted } from "./core/project-trust.ts";
 import { DefaultResourceLoader, formatPackageInstallWarning, isBuiltinExtension } from "./core/resource-loader.ts";
+import { SettingsPersistenceError } from "./core/settings-diagnostics.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/trust-manager.ts";
 import { spawnProcess, spawnProcessSync, waitForChildProcess } from "./utils/child-process.ts";
@@ -1129,14 +1130,21 @@ export async function handleConfigCommand(
 		console.error(chalk.yellow(`Warning: ${warning}`));
 	}
 
-	await selectConfig({
-		resolvedPaths: { global: globalResolvedPaths, project: projectResolvedPaths },
-		settingsManager,
-		cwd,
-		agentDir,
-		writeScope: local ? "project" : "global",
-		projectModeAvailable: settingsManager.isProjectTrusted(),
-	});
+	try {
+		await selectConfig({
+			resolvedPaths: { global: globalResolvedPaths, project: projectResolvedPaths },
+			settingsManager,
+			cwd,
+			agentDir,
+			writeScope: local ? "project" : "global",
+			projectModeAvailable: settingsManager.isProjectTrusted(),
+		});
+	} catch (error) {
+		if (!(error instanceof SettingsPersistenceError)) throw error;
+		console.error(chalk.red(error.message));
+		process.exitCode = 1;
+		return true;
+	}
 
 	process.exit(0);
 }

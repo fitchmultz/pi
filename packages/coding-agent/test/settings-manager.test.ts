@@ -1,11 +1,11 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
-import lockfile from "proper-lockfile";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../src/core/http-dispatcher.ts";
 import { SETTINGS_DEFAULTS } from "../src/core/settings-defaults.ts";
 import { type Settings, SettingsManager } from "../src/core/settings-manager.ts";
+import { holdSettingsLock } from "./settings-lock-support.ts";
 
 describe("SettingsManager", () => {
 	const testDir = join(process.cwd(), "test-settings-tmp");
@@ -32,7 +32,7 @@ describe("SettingsManager", () => {
 		const path = join(agentDir, "settings.json");
 		writeFileSync(target, '{"theme":"dark"}');
 		symlinkSync(target, path);
-		const release = lockfile.lockSync(target);
+		const release = holdSettingsLock(target);
 		let manager: SettingsManager;
 		try {
 			manager = SettingsManager.create(projectDir, agentDir);

@@ -116,7 +116,7 @@ export const catalog = {
 		unknownKey: (key: string) => `${key}은(는) 키 이름이 아닙니다.`,
 		badPattern: "패턴이 정규 표현식이 아닙니다.",
 		noWindow: (name: string) => `이 세션에 ${name} 터미널이 없습니다.`,
-		interrupted: "다시 시작으로 이 호출이 중단되어 무엇을 했는지 알 수 없습니다.",
+		interrupted: "이 호출이 중단되었습니다. 어떤 작업이 수행되었는지 확인할 수 없습니다.",
 		toolsTitle: "터미널 도구",
 		toolsNote: "에이전트는 세션의 '터미널' 창에 보이는 것과 같은 터미널을 사용합니다.",
 		toolsHidden: "여기서 비활성화됨: 여기와 그 아래의 에이전트에게는 터미널 도구가 제공되지 않습니다.",

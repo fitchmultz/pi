@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo, createServer as createTcpServer, type Socket, type Server as TcpServer } from "node:net";
+import { setImmediate } from "node:timers/promises";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { Connection, isConnectionLost, RemoteError, type RemoteInfo } from "../src/connection.ts";
+import { Connection, isConnectionLost, type Json, RemoteError, type RemoteInfo } from "../src/connection.ts";
 import { type ConnectionFetch, connectionFetch, type MachineHttp, openHttp } from "../src/http.ts";
 import { daemon } from "./daemon.ts";
 
@@ -149,6 +151,222 @@ describe("openHttp", () => {
 		for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) text += chunk.value;
 		expect(text).toBe("data: first\n\ndata: second\n\n");
 	}, 20_000);
+
+	it("drains a whole upload frame before controls, then sends the next exchange", async () => {
+		const mib = 1024 * 1024;
+		const maxBody = 16 * mib - 64 * 1024;
+		const silent = Promise.withResolvers<void>();
+		const cancelled = Promise.withResolvers<void>();
+		const releaseUpload = Promise.withResolvers<void>();
+		const responseSize = 2 * mib;
+		const base = await serve((request, response) => {
+			if (request.url === "/silent") {
+				silent.resolve();
+				response.once("close", cancelled.resolve);
+				return;
+			}
+			if (request.url === "/stream") {
+				response.end(Buffer.alloc(responseSize, 3));
+				return;
+			}
+			const hash = createHash("sha256");
+			request.on("data", (chunk: Buffer) => hash.update(chunk));
+			request.once("end", () => {
+				const digest = hash.digest("hex");
+				if (request.url === "/active") {
+					void releaseUpload.promise.then(() => response.end(digest));
+				} else {
+					response.end(digest);
+				}
+			});
+		});
+		const { connection, http } = await open();
+		const held = Promise.withResolvers<void>();
+		const drain = Promise.withResolvers<void>();
+		const frames: string[] = [];
+		let remaining = 0;
+		const send = connection.request.bind(connection);
+		// Delay one real pipe acknowledgement. Record frame boundaries on the actual RemoteProcess writes.
+		const observe = vi.spyOn(connection, "request").mockImplementation(async (op, json, options) => {
+			const reply = send(op, json, options);
+			if (op !== "processWrite" || options?.payload === undefined) return reply;
+			const { buffer, byteOffset, byteLength } = options.payload;
+			if (remaining > 0) {
+				remaining -= byteLength;
+				expect(remaining).toBeGreaterThanOrEqual(0);
+				return reply;
+			}
+			const bytes = Buffer.from(buffer, byteOffset, byteLength);
+			const jsonEnd = 13 + bytes.readUInt32BE(9);
+			const frame = JSON.parse(bytes.toString("utf8", 13, jsonEnd)) as { url?: string; op?: string };
+			const path = frame.url === undefined ? undefined : new URL(frame.url).pathname;
+			frames.push(path ?? frame.op ?? `type:${bytes.readUInt8(4)}`);
+			remaining = bytes.readUInt32BE(0) + 4 - byteLength;
+			if (path === "/active") {
+				await reply;
+				held.resolve();
+				await drain.promise;
+			}
+			return reply;
+		});
+		const block = new Uint8Array(64 * 1024).map((_, i) => Math.floor(i / 256));
+		const post = (path: string, size: number, signal?: AbortSignal) => {
+			const body = new ReadableStream<Uint8Array>({
+				pull(controller) {
+					if (size === 0) {
+						controller.close();
+						return;
+					}
+					const chunk = block.subarray(0, Math.min(size, block.length));
+					size -= chunk.length;
+					controller.enqueue(chunk);
+				},
+			});
+			return http.fetch(`${base}${path}`, { method: "POST", body, signal, duplex: "half" } as RequestInit);
+		};
+		try {
+			const sentAbort = new AbortController();
+			const pending = rejection(http.fetch(`${base}/silent`, { signal: sentAbort.signal }));
+			await silent.promise;
+			const streaming = await http.fetch(`${base}/stream`);
+			const active = post("/active", maxBody);
+			await held.promise;
+			const waitingAbort = new AbortController();
+			const waiting = rejection(post("/cancel-before-send", 2 * mib, waitingAbort.signal));
+			const small = http.fetch(`${base}/small`);
+			await setImmediate(); // Body production and both exchanges have reached the writer.
+			waitingAbort.abort();
+			sentAbort.abort();
+			expect(await waiting).toBe(waitingAbort.signal.reason);
+			expect(await pending).toBe(sentAbort.signal.reason);
+			// Consume enough buffered data to request more credit while the upload's first chunk is held.
+			const reader = streaming.body!.getReader();
+			let received = 0;
+			while (received < mib / 4) received += (await reader.read()).value!.length;
+			await setImmediate();
+			expect(frames).toEqual(["/silent", "/stream", "/active"]);
+			drain.resolve();
+			expect(await (await small).text()).toBe(createHash("sha256").digest("hex"));
+			await cancelled.promise;
+			expect(frames).not.toContain("/cancel-before-send");
+			const afterUpload = frames.slice(3);
+			expect(afterUpload.slice(0, 2)).toEqual(["type:5", "httpCredit"]); // CANCEL, then credit.
+			expect(afterUpload.indexOf("/small")).toBeGreaterThan(1);
+			for (let part = await reader.read(); !part.done; part = await reader.read()) received += part.value.length;
+			expect(received).toBe(responseSize);
+			releaseUpload.resolve();
+			const hash = createHash("sha256");
+			for (let left = maxBody; left > 0; left -= block.length) hash.update(block.subarray(0, left));
+			expect(await (await active).text()).toBe(hash.digest("hex"));
+		} finally {
+			drain.resolve();
+			releaseUpload.resolve();
+			observe.mockRestore();
+		}
+	}, 20_000);
+
+	it("sends waiting requests in order while a response keeps granting credit", async () => {
+		const window = 1024 * 1024;
+		const size = 8 * window;
+		let read = 0;
+		const receivedAt = new Map<string | undefined, number>();
+		const base = await serve((request, response) => {
+			if (request.url === "/stream") {
+				response.end(Buffer.alloc(size, 3));
+			} else {
+				receivedAt.set(request.url, read);
+				response.end(request.url);
+			}
+		});
+		const { connection, http } = await open();
+		const firstCredit = Promise.withResolvers<void>();
+		const sent: string[] = [];
+		const send = connection.request.bind(connection);
+		let credit = window;
+		let wake: (() => void) | undefined;
+		let stopped = false;
+		const observe = vi.spyOn(connection, "request").mockImplementation(async (op, json, options) => {
+			const reply = send(op, json, options);
+			if (op !== "processWrite" || options?.payload === undefined) return reply;
+			const { buffer, byteOffset, byteLength } = options.payload;
+			const bytes = Buffer.from(buffer, byteOffset, byteLength);
+			const frame = JSON.parse(bytes.toString("utf8", 13, 13 + bytes.readUInt32BE(9))) as Json;
+			if (typeof frame.url === "string") sent.push(new URL(frame.url).pathname);
+			if (frame.op !== "httpCredit" || typeof frame.bytes !== "number") return reply;
+			credit += frame.bytes;
+			firstCredit.resolve();
+			const written = await reply;
+			// Like a slower return path for pipe ACKs: a consumed credit has let the peer produce more body
+			// bytes and the client queue another credit before the sender hears that the pipe write finished.
+			while (read < Math.min(credit, size) && !stopped) {
+				await new Promise<void>((resolve) => {
+					wake = resolve;
+				});
+			}
+			return written;
+		});
+		try {
+			const streaming = await http.fetch(`${base}/stream`);
+			const drain = (async () => {
+				for await (const chunk of streaming.body!) {
+					read += chunk.length;
+					wake?.();
+					wake = undefined;
+				}
+			})();
+			await firstCredit.promise;
+			const [one, two] = await Promise.all([http.fetch(`${base}/one`), http.fetch(`${base}/two`)]);
+			expect(await one.text()).toBe("/one");
+			expect(await two.text()).toBe("/two");
+			await drain;
+			expect(read).toBe(size);
+			expect(sent).toEqual(["/stream", "/one", "/two"]);
+			expect(receivedAt.get("/one")).toBeLessThan(size);
+			expect(receivedAt.get("/two")).toBeLessThan(size);
+		} finally {
+			stopped = true;
+			wake?.();
+			observe.mockRestore();
+		}
+	}, 20_000);
+
+	it.skipIf(process.platform === "win32")(
+		"closes both active and waiting requests when the pipe cannot drain",
+		async () => {
+			const base = await serve((_request, response) => response.end());
+			const { connection, http } = await open();
+			const program = await programPid(connection);
+			expect(program).toBeDefined();
+			const started = Promise.withResolvers<void>();
+			const send = connection.request.bind(connection);
+			let written = false;
+			const observe = vi.spyOn(connection, "request").mockImplementation(async (op, json, options) => {
+				const reply = send(op, json, options);
+				if (op !== "processWrite") return reply;
+				started.resolve();
+				const result = await reply;
+				written = true;
+				return result;
+			});
+			process.kill(program!, "SIGSTOP");
+			try {
+				const active = rejection(http.fetch(base, { method: "POST", body: new Uint8Array(2 * 1024 * 1024) }));
+				await started.promise;
+				const waiting = rejection(http.fetch(base));
+				await connection.request("lstat", { path: (await connection.info()).cwd });
+				expect(written).toBe(false);
+				http.close();
+				expect(await active).toMatchObject({ message: "Connection closed" });
+				expect(await waiting).toMatchObject({ message: "Connection closed" });
+				await http.ended;
+				expect(isConnectionLost(await rejection(http.fetch(base)))).toBe(true);
+			} finally {
+				http.close();
+				observe.mockRestore();
+			}
+		},
+		20_000,
+	);
 
 	it("follows redirects as init.redirect says", async () => {
 		const base = await serve((request, response) => {

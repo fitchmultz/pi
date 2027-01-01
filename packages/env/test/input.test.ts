@@ -76,6 +76,29 @@ it("stops sending queued and future automatic replies after a closed terminal re
 	expect(frames).toEqual(["first", "tracked write"]);
 });
 
+// #1035: The write error can arrive before the terminal's exit and final output.
+it.each([
+	new RemoteError({ code: "EBADF", message: "the terminal has ended" }),
+	new RemoteError({ code: "unknown", message: "pi-env connection lost", lost: true }),
+])("stops automatic replies when an ordinary write fails with $message", async (failure) => {
+	const blocked = Promise.withResolvers<undefined>();
+	const frames: string[] = [];
+	const input = new RemoteInput(async (bytes) => {
+		const value = Buffer.from(bytes).toString();
+		frames.push(value);
+		if (value === "first") {
+			await blocked.promise;
+		}
+	});
+	const writing = input.write("first");
+	input.reply(Buffer.from("queued"));
+	blocked.reject(failure);
+	await expect(writing).rejects.toBe(failure);
+	input.reply(Buffer.from("later"));
+	await input.write("tracked write");
+	expect(frames).toEqual(["first", "tracked write"]);
+});
+
 it("process input waits for the pipe, not the daemon, and EOF follows every byte", async () => {
 	await fixture(async (connection, cwd) => {
 		const gate = join(cwd, "read");

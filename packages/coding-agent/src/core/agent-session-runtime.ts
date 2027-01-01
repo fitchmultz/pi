@@ -24,6 +24,7 @@ import {
 	writeExportStream,
 } from "./session-export.ts";
 import { activeSessionBranch, SessionManager, SessionParentCycleError } from "./session-manager.ts";
+import { formatSettingsWriteError, requireSettingsWrites } from "./settings-diagnostics.ts";
 import { SessionLifecycle } from "./working-session.ts";
 
 /** Only failures caught before retirement can be reported as a cancelled switch. */
@@ -153,6 +154,8 @@ export class AgentSessionRuntime {
 	private readonly reportedDiagnosticKeys = new Set<string>();
 	/** Pending and failed cleanups of retired runtimes, joined at exit. */
 	private readonly retiredCleanups = new Set<Promise<void>>();
+	/** Writes from shutdown handlers can fail after it is too late to cancel a replacement. */
+	private readonly retiredSettingsDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
 	private finalization?: (session: AgentSession) => Promise<void>;
 	private strictFinalization = false;
 
@@ -219,12 +222,13 @@ export class AgentSessionRuntime {
 	 * on every replacement.
 	 */
 	takeUnreportedDiagnostics(): AgentSessionRuntimeDiagnostic[] {
-		return this.state.parts.diagnostics.filter((diagnostic) => {
+		const current = this.state.parts.diagnostics.filter((diagnostic) => {
 			const key = `${diagnostic.type}\0${diagnostic.message}`;
 			if (this.reportedDiagnosticKeys.has(key)) return false;
 			this.reportedDiagnosticKeys.add(key);
 			return true;
 		});
+		return [...current, ...this.retiredSettingsDiagnostics.splice(0)];
 	}
 
 	setRebindSession(rebindSession?: (session: AgentSession) => Promise<void>): void {
@@ -277,6 +281,13 @@ export class AgentSessionRuntime {
 		return { cancelled: result?.cancel === true };
 	}
 
+	private async checkSettingsBeforeReplacement(): Promise<void> {
+		if (this.state.kind === "live") {
+			// Check before creating a destination journal or cancelling the outgoing runner's UI.
+			await raceWithAbortSignal(requireSettingsWrites(this.session.settingsManager), this.lifecycle.exitSignal);
+		}
+	}
+
 	private async teardownCurrent(reason: SessionShutdownEvent["reason"], targetSessionFile?: string): Promise<void> {
 		const { kind, parts } = this.state;
 		const { session } = parts;
@@ -294,8 +305,9 @@ export class AgentSessionRuntime {
 		this.beforeSessionInvalidate?.();
 		this.trackRetirement(session.dispose());
 		this.state = { kind: "tornDown", parts };
-		// A replacement reads settings from disk. A previous write can still be waiting for its lock.
-		await session.settingsManager.flush();
+		for (const error of await session.settingsManager.flushWrites()) {
+			this.retiredSettingsDiagnostics.push({ type: "warning", message: formatSettingsWriteError(error) });
+		}
 	}
 
 	private trackRetirement(cleanup: Promise<void> | void): void {
@@ -366,6 +378,7 @@ export class AgentSessionRuntime {
 			{ agentDir: this.services.agentDir },
 		);
 		validateResumeTarget(sessionManager, this.cwd);
+		await this.checkSettingsBeforeReplacement();
 		await this.teardownCurrent("resume", sessionManager.getSessionFile());
 		this.apply(
 			await this.createRuntime({
@@ -398,6 +411,7 @@ export class AgentSessionRuntime {
 			return beforeResult;
 		}
 
+		await this.checkSettingsBeforeReplacement();
 		const previousSessionFile = this.session.sessionFile;
 		const sessionDir = this.session.sessionManager.getCustomSessionDir();
 		const sessionManager = this.session.sessionManager.isPersisted()
@@ -467,6 +481,7 @@ export class AgentSessionRuntime {
 			selectedText = extractUserMessageText(selectedEntry.message.content);
 		}
 
+		await this.checkSettingsBeforeReplacement();
 		const previousSessionFile = this.session.sessionFile;
 		if (this.session.sessionManager.isPersisted()) {
 			const currentSessionFile = this.session.sessionFile;
@@ -582,6 +597,7 @@ export class AgentSessionRuntime {
 			return beforeResult;
 		}
 
+		await this.checkSettingsBeforeReplacement();
 		const previousSessionFile = this.session.sessionFile;
 		if (!sourceAlreadyStored) {
 			mkdirSync(sessionDir, { recursive: true });
@@ -694,7 +710,11 @@ export class AgentSessionRuntime {
 		}
 		const { modelRuntime, ownsModelRuntime } = parts.services;
 		const cleanup = ownsModelRuntime ? modelRuntime.dispose() : modelRuntime.settleCredentialWrites();
-		const settling = settleRuntimeCleanup(parts.session.settingsManager.flush(), cleanup, ...this.retiredCleanups);
+		const settling = settleRuntimeCleanup(
+			requireSettingsWrites(parts.session.settingsManager),
+			cleanup,
+			...this.retiredCleanups,
+		);
 		this.retiredCleanups.clear();
 		await settling;
 	}

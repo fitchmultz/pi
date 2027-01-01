@@ -30,6 +30,9 @@ import {
 /** Output a socket may hold unsent at most: a page that reads none of it is cut off (it reconnects to a snapshot). */
 const MAX_BACKLOG = 8 * 1024 * 1024;
 
+/** The legacy typing backlog. One full WebSocket paste may wait beside it, regardless of this byte budget. */
+const LEGACY_INPUT_BYTES = 64 * 1024;
+
 /** One page attached to a terminal. */
 export class Viewer implements ViewerSink {
 	readonly #socket: WebSocketHandle;
@@ -42,6 +45,8 @@ export class Viewer implements ViewerSink {
 	#behind = false;
 	#inputAck = false;
 	#writing = false;
+	#legacyBytes = 0;
+	#legacyPaste = false;
 	readonly #inputLife = new AbortController();
 	#ping: ReturnType<typeof setInterval> | undefined;
 
@@ -69,7 +74,7 @@ export class Viewer implements ViewerSink {
 	}
 
 	get uses(): boolean {
-		return this.#access === "use" && this.#open();
+		return this.#access === "use" && this.#open() && !this.#inputLife.signal.aborted;
 	}
 
 	/** Detaches from the terminal: no more output. Once. */
@@ -127,6 +132,12 @@ export class Viewer implements ViewerSink {
 		this.#socket.close(CLOSE_RESTART, "restart");
 	}
 
+	inputInterrupted(): void {
+		if (!this.uses) return;
+		this.stop();
+		this.#socket.close(CLOSE_RESTART, "input interrupted");
+	}
+
 	/** Unacknowledged output after the latest snapshot. */
 	#lag(): number {
 		return this.#sent - Math.max(this.#acked, this.#snapshotEnd);
@@ -136,21 +147,29 @@ export class Viewer implements ViewerSink {
 		if (!this.#open()) return;
 		if (binary) {
 			if (this.#access !== "use") return;
-			if (!this.#inputAck) {
-				void this.#terminal.input(this, data).catch(() => {});
-				return;
-			}
-			if (this.#writing || data.length > INPUT_CHUNK) {
+			const confirming = this.#inputAck;
+			if (confirming && (this.#writing || data.length > INPUT_CHUNK)) {
+				this.stop();
 				this.#socket.close(1002, "input exceeds credit");
 				return;
 			}
-			this.#writing = true;
-			void this.#terminal.input(this, data, this.#inputLife.signal).then(
+			let dispatch: (() => void) | undefined;
+			if (confirming) this.#writing = true;
+			else if (data.length === 0) return;
+			else {
+				dispatch = this.#reserveLegacyInput(data.length);
+				if (dispatch === undefined) {
+					this.inputInterrupted();
+					return;
+				}
+			}
+			void this.#terminal.input(this, data, this.#inputLife.signal, dispatch).then(
 				() => {
+					if (!confirming) return;
 					this.#writing = false;
 					this.#send({ type: "inputAck" });
 				},
-				() => this.#socket.close(CLOSE_RESTART, "input interrupted"),
+				() => this.inputInterrupted(),
 			);
 			return;
 		}
@@ -169,6 +188,22 @@ export class Viewer implements ViewerSink {
 		}
 		this.#acked = Math.min(this.#sent, this.#acked + checked.bytes);
 		if (this.#behind && this.#lag() <= OUTPUT_WINDOW / 4) this.resync();
+	}
+
+	/** Reserves waiting space, released at dispatch. Pausing the socket would also hide output acks and peer close. */
+	#reserveLegacyInput(bytes: number): (() => void) | undefined {
+		if (bytes > LEGACY_INPUT_BYTES) {
+			if (this.#legacyPaste) return undefined;
+			this.#legacyPaste = true;
+			return () => {
+				this.#legacyPaste = false;
+			};
+		}
+		if (this.#legacyBytes + bytes > LEGACY_INPUT_BYTES) return undefined;
+		this.#legacyBytes += bytes;
+		return () => {
+			this.#legacyBytes -= bytes;
+		};
 	}
 
 	#send(message: ServerMessage): void {

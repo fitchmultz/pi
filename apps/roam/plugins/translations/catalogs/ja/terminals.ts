@@ -116,7 +116,7 @@ export const catalog = {
 		unknownKey: (key: string) => `${key}はキー名ではありません。`,
 		badPattern: "パターンが正規表現ではありません。",
 		noWindow: (name: string) => `このセッションにターミナル${name}はありません。`,
-		interrupted: "再起動によりこの呼び出しが中断されました。何が実行されたかは不明です。",
+		interrupted: "この呼び出しは中断されました。処理結果を確認できませんでした。",
 		toolsTitle: "ターミナルツール",
 		toolsNote: "エージェントは、セッションの「ターミナル」ペインに表示されるのと同じターミナルを使用します。",
 		toolsHidden: "ここでは無効：ここと下位のエージェントにはターミナルツールが提供されません。",

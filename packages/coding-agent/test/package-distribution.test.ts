@@ -398,8 +398,9 @@ describe("package distribution entrypoints", () => {
 		);
 		symlinkSync(packageDir, join(hostDir, "node_modules", "@earendil-works", "pi-coding-agent"), "dir");
 
-		// 1. Verify virtual/pi-ai-providers-openai.js evaluates without loading virtual/pi-ai-providers-all.js
+		// 1. Verify the OpenAI shim does not load providers/all and only expands its catalog on demand.
 		const openaiShimUrl = pathToFileURL(resolve(packageDir, "dist/bundle/virtual/pi-ai-providers-openai.js")).href;
+		const openaiProviderUrl = pathToFileURL(resolve(packageDir, "../ai/dist/providers/openai.js")).href;
 		const providersAllShimPath = resolve(packageDir, "dist/bundle/virtual/pi-ai-providers-all.js");
 		const shimIsolationScript = join(hostDir, "check-openai-shim.mjs");
 		writeFileSync(
@@ -407,7 +408,13 @@ describe("package distribution entrypoints", () => {
 			[
 				'import assert from "node:assert/strict";',
 				'import { readFileSync } from "node:fs";',
-				'import { registerHooks } from "node:module";',
+				'import { registerHooks, syncBuiltinESMExports } from "node:module";',
+				'import zlib from "node:zlib";',
+				`const catalog = readFileSync(new URL("./data/openai.json", ${JSON.stringify(openaiProviderUrl)}));`,
+				"const inflate = zlib.inflateRawSync;",
+				"let catalogLoads = 0;",
+				"zlib.inflateRawSync = (...args) => { const raw = inflate(...args); if (raw.equals(catalog)) catalogLoads++; return raw; };",
+				"syncBuiltinESMExports();",
 				"const loadedUrls = [];",
 				"registerHooks({ load(url, ctx, nextLoad) { loadedUrls.push(url); return nextLoad(url, ctx); } });",
 				`const mod = await import(${JSON.stringify(openaiShimUrl)});`,
@@ -415,6 +422,14 @@ describe("package distribution entrypoints", () => {
 				'assert.equal(loadedUrls.some((u) => u.includes("pi-ai-providers-all")), false);',
 				'assert.equal(loadedUrls.some((u) => u.includes("models.generated")), false);',
 				`assert.equal(readFileSync(${JSON.stringify(providersAllShimPath)}, "utf8").includes("builtinProviders"), true);`,
+				"assert.equal(catalogLoads, 0);",
+				`const unbundled = await import(${JSON.stringify(openaiProviderUrl)});`,
+				"const expectedModels = unbundled.openaiProvider().getAllModels();",
+				"assert.ok(expectedModels.length > 0);",
+				"assert.deepEqual(mod.openaiProvider().getAllModels(), expectedModels);",
+				"assert.equal(catalogLoads, 1);",
+				"assert.deepEqual(mod.openaiProvider().getAllModels(), expectedModels);",
+				"assert.equal(catalogLoads, 1);",
 			].join("\n"),
 		);
 		execFileSync(process.execPath, [shimIsolationScript], {

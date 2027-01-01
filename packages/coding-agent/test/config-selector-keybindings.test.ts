@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getKeybindings, setKeybindings } from "@earendil-works/pi-tui";
@@ -67,5 +67,24 @@ describe("selectConfig keybindings", () => {
 
 		expect(getKeybindings().getKeys("tui.select.down")).toContain("ctrl+n");
 		expect(getKeybindings().getKeys("tui.select.up")).toContain("ctrl+p");
+	});
+
+	it("reports a failed settings write on close instead of resolving as saved", async () => {
+		agentDir = mkdtempSync(join(tmpdir(), "pi-config-keys-"));
+		const settingsManager = SettingsManager.create(agentDir, agentDir);
+		const settingsPath = join(agentDir, "settings.json");
+		mkdirSync(settingsPath);
+		settingsManager.setExtensionPaths(["-fixture"]);
+
+		await expect(
+			selectConfig({
+				resolvedPaths: {} as never,
+				settingsManager,
+				cwd: agentDir,
+				agentDir,
+				writeScope: "global",
+				projectModeAvailable: false,
+			}),
+		).rejects.toThrow(`Could not save settings file ${settingsPath}`);
 	});
 });

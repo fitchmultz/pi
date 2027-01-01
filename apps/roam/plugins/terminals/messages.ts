@@ -147,7 +147,7 @@ export const messages = terminalsPlugin.messages({
 		unknownKey: (key: string) => `${key} is no key name.`,
 		badPattern: "The pattern is no regular expression.",
 		noWindow: (name: string) => `There is no terminal ${name} in this session.`,
-		interrupted: "A restart cut this call off: what it did is unknown.",
+		interrupted: "This call was interrupted. Its effect couldn't be confirmed.",
 		// Its tools kind's title in Settings (`switchesPage`).
 		toolsTitle: "Terminal tools",
 		// Its tools kind's Settings (`switchesPage`): the note, what hiding it means, a row per switch.

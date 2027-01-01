@@ -63,10 +63,12 @@ the request finishes with `aborted` and the program keeps running.
 
 ## Scheduling
 
-File operations run on a fixed pool of worker threads; `exec`, `pty`, `ptyAttach`, `process`, `watch`, `jobStart`,
+Regular file operations share up to 16 workers; `exec`, `pty`, `ptyAttach`, `process`, `watch`, `jobStart`,
 `jobAttach`, `jobInfo`, `jobList`, `jobLog`, `jobCancel`, and `jobRemove` run on their own threads.
-On Unix, blocking operations on FIFOs and other stream files also run outside the file pool. A FIFO still waits
-for its peer at open, even through a symbolic link. That wait does not delay unrelated file operations.
+On Unix, blocking operations on FIFOs and other stream files reuse idle file workers. The daemon starts more
+workers on demand and reserves one worker for regular operations, so streams alone cannot consume all available
+capacity if the host refuses to start more threads. No worker is dedicated to an idle handle. A FIFO still waits
+for its peer at open, even through a symbolic link.
 `ptyWrite`, `ptyResize`, `ptyForeground`, `processWrite` and `processCloseStdin` reach their target from the thread
 that reads frames, so keystrokes and protocol messages never swap. With [input acknowledgements](#input-acknowledgements),
 the input writer sends the reply, without blocking the reader or unrelated requests. Chunk writes to one handle run in

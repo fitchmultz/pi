@@ -8,9 +8,11 @@ import { createModels } from "@earendil-works/pi-ai";
 import {
 	createRegistry,
 	defineDoc,
+	defineExtension,
 	defineTask,
 	defineTool,
 	Harness,
+	LiveDoc,
 	MemoryStorage,
 	type Registry,
 	type Storage,
@@ -21,8 +23,11 @@ import {
 import { obj } from "@earendil-works/pi-schema";
 import { NOOP_TELEMETRY_CONTEXT, type TelemetryContext } from "@earendil-works/pi-telemetry";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { taskKey } from "../src/session/keys.ts";
+import { addressId } from "../src/documents.ts";
+import { ToolTask } from "../src/harness/tool.ts";
+import { ALL_KEYS, documentKey, ownedKey, taskKey } from "../src/session/keys.ts";
 import type { SessionImpl } from "../src/session/session.ts";
+import type { Transaction } from "../src/session/transaction.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { addTask, addTool } from "./harness-support.ts";
 import { ControlledStorage, context, flush } from "./session-support.ts";
@@ -135,6 +140,776 @@ function holdNextCommit(storage: Storage, failFollowing?: Error) {
 }
 
 describe("task recovery", () => {
+	// PIF-492
+	it.each(["conversation", "task"] as const)(
+		"does not fault or report a restart-limited task when close seals during reservation termination (%s)",
+		async (ownedKind) => {
+			const path = await sqlitePath();
+			let runs = 0;
+			const CutOff = defineTask<null, Step, string>({
+				name: "test.close-during-cutoff-terminate",
+				version: 1,
+				initial: () => ({ phase: "run" }),
+				phases: {
+					run: async (_task, runtime, ctx) => {
+						runs++;
+						await runtime.commit(() => completed("ran"), ctx);
+					},
+				},
+				abort: async () => {},
+			});
+			const Child = defineTask<null, Step, null>({
+				name: "test.close-during-cutoff-child",
+				version: 1,
+				initial: () => ({ phase: "run" }),
+				phases: { run: async (_task, runtime, ctx) => runtime.commit(() => completed(null), ctx) },
+				abort: async () => {},
+			});
+			const first = await openTasks(await openNodeSqliteStorage(path), [CutOff, Child]);
+			const parentId = await createIn(first.harness, CutOff);
+			await (first.harness as unknown as SessionImpl).commitWith(async (tx) => {
+				const record = await tx.task(parentId);
+				assert(record?.state.status === "pending");
+				tx.setTask({ ...record, restarts: 5 });
+			}, context);
+			await first.harness.close(context);
+
+			const storage = await openNodeSqliteStorage(path);
+			const { harness, infos } = await openTasks(storage, [CutOff, Child]);
+			const root = await harness.root(context);
+			const session = harness as unknown as SessionImpl;
+			const held = holdNextCommit(storage);
+			const conflicting =
+				ownedKind === "conversation"
+					? harness.createConversation({ ownership: { kind: "task", taskId: parentId } }, context)
+					: root.commit(
+							(tx) => tx.createTask(Child, null, { ownership: { kind: "task", taskId: parentId } }),
+							context,
+						);
+			let closing: Promise<void> | undefined;
+			try {
+				await Promise.race([held.entered, conflicting]);
+				const hitOwned = deferred();
+				const touch = session.touch.bind(session);
+				const probe = vi.spyOn(session, "touch").mockImplementation((key) => {
+					const gate = touch(key);
+					if (key === ownedKey(parentId) && gate !== undefined) {
+						probe.mockRestore();
+						closing = harness.close(context);
+						hitOwned.resolve();
+					}
+					return gate;
+				});
+				harness.resume();
+				await hitOwned.promise;
+			} finally {
+				held.release();
+				await Promise.all([conflicting, closing ?? harness.close(context)]);
+			}
+
+			expect(infos).toEqual([]);
+			const disk = await openNodeSqliteStorage(path);
+			try {
+				expect(await disk.task(parentId, context)).toMatchObject({
+					restarts: 5,
+					state: { status: "pending", checkpoint: { phase: "run" } },
+				});
+			} finally {
+				await disk.close(context);
+			}
+
+			// Reopening with a higher restart limit still runs the task because close did not fault it.
+			const reopened = await openTasks(await openNodeSqliteStorage(path), [CutOff, Child], {
+				settings: { restartLimit: 6 },
+			});
+			try {
+				reopened.harness.resume();
+				expect((await reopened.harness.waitForTask(parentId, context)).state.outcome).toEqual({
+					status: "completed",
+					result: "ran",
+				});
+				expect(runs).toBe(1);
+			} finally {
+				await reopened.harness.close(context);
+			}
+		},
+	);
+
+	// PIF-492
+	it("does not admit an orphan reservation when close seals in the microtask after membershipKeys resolves", async () => {
+		const path = await sqlitePath();
+		const Orphan = versioned(1, "orphan");
+		const storage = await openNodeSqliteStorage(path);
+		const { harness, registry } = await openTasks(storage, []);
+		const ext = defineExtension({ name: "orphan-ext", tasks: [Orphan] });
+		registry.install(ext);
+		const taskId = await createIn(harness, Orphan);
+		await harness.abortTask(taskId, context);
+		registry.uninstall(ext);
+		await harness.inspect(context);
+
+		const committedBatches: unknown[] = [];
+		const originalCommit = storage.commit.bind(storage);
+		storage.commit = async (batches, receive, ctx) => {
+			for (const batch of batches) committedBatches.push(batch);
+			return originalCommit(batches, receive, ctx);
+		};
+
+		type MembershipHost = {
+			membershipKeys(tx: Transaction): readonly string[] | Promise<readonly string[]>;
+		};
+		const host = harness as unknown as MembershipHost;
+		const originalMembership = host.membershipKeys.bind(host);
+		const sealed = deferred();
+		let closing: Promise<void> | undefined;
+		host.membershipKeys = (tx) => {
+			const keys = originalMembership(tx);
+			if (keys instanceof Promise && closing === undefined) {
+				host.membershipKeys = originalMembership;
+				void keys.then(() => {
+					closing = harness.close(context);
+					sealed.resolve();
+				});
+			}
+			return keys;
+		};
+
+		try {
+			harness.resume();
+			await sealed.promise;
+		} finally {
+			await (closing ?? harness.close(context));
+		}
+
+		expect(committedBatches).toEqual([]);
+		const disk = await openNodeSqliteStorage(path);
+		try {
+			expect(await disk.task(taskId, context)).toMatchObject({
+				abortRequested: true,
+				state: { status: "pending" },
+			});
+		} finally {
+			await disk.close(context);
+		}
+	});
+
+	// PIF-492
+	it("rolls back a restart-limited built-in tool fault and slot cleanup when close seals during settleOutcome", async () => {
+		const path = await sqlitePath();
+		const first = await openTasks(await openNodeSqliteStorage(path), []);
+		const root1 = await first.harness.root(context);
+		const assistant = await root1.commit((tx) => tx.appendEntry(root1.id, { kind: "test.assistant" }), context);
+		const toolId = await root1.commit(
+			(tx) =>
+				tx.createTask(
+					ToolTask,
+					{ kind: "model", assistant: assistant.id, callId: "call-1" },
+					{ ownership: { kind: "conversation" } },
+				),
+			context,
+		);
+		await (first.harness as unknown as SessionImpl).commitWith(async (tx) => {
+			const record = await tx.task(toolId);
+			assert(record?.state.status === "pending");
+			tx.setTask({ ...record, abortRequested: true, restarts: 5 });
+			const live = await tx.doc(LiveDoc, root1.id);
+			live.tools = [{ callId: "call-1", name: "echo", status: "running", taskId: toolId }];
+		}, context);
+		await first.harness.close(context);
+
+		const storage = await openNodeSqliteStorage(path);
+		const { harness, infos } = await openTasks(storage, []);
+		const root = await harness.root(context);
+		const session = harness as unknown as SessionImpl;
+		const liveKey = documentKey(
+			addressId({ kind: "pi.live", scope: { kind: "conversation", conversationId: root.id } }),
+		);
+		const held = holdNextCommit(storage);
+		const touchLive = root.commit(async (tx) => {
+			const live = await tx.doc(LiveDoc, root.id);
+			live.tools = [{ callId: "call-1", name: "echo", status: "running", taskId: toolId, output: "busy" }];
+		}, context);
+		let closing: Promise<void> | undefined;
+		try {
+			await Promise.race([held.entered, touchLive]);
+			const hitLive = deferred();
+			const touch = session.touch.bind(session);
+			const probe = vi.spyOn(session, "touch").mockImplementation((key) => {
+				const gate = touch(key);
+				if (key === liveKey && gate !== undefined) {
+					probe.mockRestore();
+					closing = harness.close(context);
+					hitLive.resolve();
+				}
+				return gate;
+			});
+			harness.resume();
+			await hitLive.promise;
+		} finally {
+			held.release();
+			await Promise.all([touchLive, closing ?? harness.close(context)]);
+		}
+
+		expect(infos).toEqual([]);
+		const disk = await openNodeSqliteStorage(path);
+		try {
+			expect(await disk.task(toolId, context)).toMatchObject({
+				abortRequested: true,
+				restarts: 5,
+				state: { status: "pending" },
+			});
+		} finally {
+			await disk.close(context);
+		}
+
+		const reopened = await openTasks(await openNodeSqliteStorage(path), []);
+		try {
+			const liveBefore = await reopened.harness.snapshot(LiveDoc, root.id, context);
+			expect(liveBefore?.tools?.[0]?.status).toBe("running");
+			reopened.harness.resume();
+			expect((await reopened.harness.waitForTask(toolId, context)).state.outcome).toMatchObject({
+				status: "faulted",
+				error: { detail: { reason: "restart_limit" } },
+			});
+			const liveAfter = await reopened.harness.snapshot(LiveDoc, root.id, context);
+			expect(liveAfter?.tools?.[0]?.status).toBe("done");
+		} finally {
+			await reopened.harness.close(context);
+		}
+	});
+
+	// PIF-492
+	it("rolls back partial finalize writes when close seals during settleOutcome", async () => {
+		const Parent = defineTask<null, Step, null>({
+			name: "test.reconcile-rollback-parent",
+			version: 1,
+			initial: () => ({ phase: "run" }),
+			phases: { run: async () => {} },
+			abort: async (_task, runtime, ctx) => runtime.commit(() => abortedWith("parent"), ctx),
+		});
+		const Child = defineTask<null, Step, null>({
+			name: "test.reconcile-rollback-child",
+			version: 1,
+			initial: () => ({ phase: "run" }),
+			phases: { run: async () => {} },
+			abort: async (_task, runtime, ctx) => runtime.commit(() => abortedWith("child"), ctx),
+		});
+
+		const path1 = await sqlitePath();
+		const storage1 = await openNodeSqliteStorage(path1);
+		const first = await openTasks(storage1, [Parent, Child]);
+		const root1 = await first.harness.root(context);
+		const assistant = await root1.commit((tx) => tx.appendEntry(root1.id, { kind: "test.assistant" }), context);
+		const t1 = await root1.commit(
+			(tx) =>
+				tx.createTask(
+					ToolTask,
+					{ kind: "model", assistant: assistant.id, callId: "call-fin" },
+					{ ownership: { kind: "conversation" } },
+				),
+			context,
+		);
+		const t2 = await root1.commit(
+			(tx) => tx.createTask(Parent, null, { ownership: { kind: "conversation" } }),
+			context,
+		);
+		const c1 = await root1.commit(
+			(tx) => tx.createTask(Child, null, { ownership: { kind: "task", taskId: t1 } }),
+			context,
+		);
+		const c2 = await root1.commit(
+			(tx) => tx.createTask(Child, null, { ownership: { kind: "task", taskId: t2 } }),
+			context,
+		);
+		const session1 = first.harness as unknown as SessionImpl;
+		await session1.commitWith(async (tx) => {
+			const r1 = await tx.task(t1);
+			const r2 = await tx.task(t2);
+			assert(r1 && r2);
+			const { memos: _m1, ...rest1 } = r1;
+			const { memos: _m2, ...rest2 } = r2;
+			tx.setTask({
+				...rest1,
+				state: { status: "completing", outcome: { status: "faulted", error: { message: "cut" } } },
+			});
+			tx.setTask({
+				...rest2,
+				state: { status: "completing", outcome: { status: "completed", result: null } },
+			});
+			const live = await tx.doc(LiveDoc, root1.id);
+			live.tools = [{ callId: "call-fin", name: "echo", status: "running", taskId: t1 }];
+		}, context);
+		// Let the cascade reconcile from t1's held fault finish before ending c1 and c2.
+		await first.harness.inspect(context);
+
+		const liveKey = documentKey(
+			addressId({ kind: "pi.live", scope: { kind: "conversation", conversationId: root1.id } }),
+		);
+		const hitLive = deferred();
+		let closing1: Promise<void> | undefined;
+		let touchLive: Promise<unknown> | undefined;
+		let held1: ReturnType<typeof holdNextCommit> | undefined;
+		let armed1 = false;
+		const touch1 = session1.touch.bind(session1);
+		const probe1 = vi.spyOn(session1, "touch").mockImplementation((key) => {
+			const gate = touch1(key);
+			if (armed1 && key === liveKey && gate !== undefined) {
+				probe1.mockRestore();
+				closing1 = first.harness.close(context);
+				hitLive.resolve();
+			}
+			return gate;
+		});
+		const unsub1 = session1.followCommits((pub) => {
+			if (
+				pub.kind === "stored" &&
+				pub.changes.some(
+					(change) => change.type === "task" && change.value.id === c1 && change.value.state.status === "terminal",
+				)
+			) {
+				unsub1();
+				held1 = holdNextCommit(storage1);
+				touchLive = session1.commitWith(async (tx) => {
+					const live = await tx.doc(LiveDoc, root1.id);
+					live.tools = [{ callId: "call-fin", name: "echo", status: "running", taskId: t1, output: "busy" }];
+				}, context);
+				armed1 = true;
+			}
+		});
+		try {
+			await session1.commitWith(async (tx) => {
+				const records = [await tx.task(c1), await tx.task(c2)];
+				for (const record of records) {
+					assert(record);
+					const { memos: _memos, ...rest } = record;
+					tx.setTask({ ...rest, state: { status: "terminal", outcome: { status: "completed", result: null } } });
+				}
+			}, context);
+			await hitLive.promise;
+		} finally {
+			held1?.release();
+			await Promise.all([touchLive, closing1 ?? first.harness.close(context)]);
+		}
+
+		const disk1 = await openNodeSqliteStorage(path1);
+		try {
+			expect((await disk1.task(t1, context))?.state.status).toBe("completing");
+			expect((await disk1.task(t2, context))?.state.status).toBe("completing");
+		} finally {
+			await disk1.close(context);
+		}
+		const viewer1 = await Harness.open(
+			await openNodeSqliteStorage(path1),
+			{ models: createModels(), registry: createRegistry(), readOnly: true },
+			context,
+		);
+		try {
+			expect((await viewer1.snapshot(LiveDoc, root1.id, context))?.tools?.[0]?.status).toBe("running");
+		} finally {
+			await viewer1.close(context);
+		}
+		const reopen1 = await openTasks(await openNodeSqliteStorage(path1), [Parent, Child]);
+		try {
+			expect((await reopen1.harness.waitForTask(t1, context)).state.outcome).toEqual({
+				status: "faulted",
+				error: { message: "cut" },
+			});
+			expect((await reopen1.harness.waitForTask(t2, context)).state.outcome).toEqual({
+				status: "completed",
+				result: null,
+			});
+			expect((await reopen1.harness.snapshot(LiveDoc, root1.id, context))?.tools?.[0]?.status).toBe("done");
+		} finally {
+			await reopen1.harness.close(context);
+		}
+	});
+
+	// PIF-492
+	it.each(["cold-inbox", "settle-submission"] as const)(
+		"rolls back reconcile inbox withdrawal when close seals during %s",
+		async (phase) => {
+			const Parent = defineTask<null, Step, null>({
+				name: "test.reconcile-withdraw-parent",
+				version: 1,
+				initial: () => ({ phase: "run" }),
+				phases: { run: async (_task, runtime) => aborted(runtime.signal) },
+				abort: async (_task, runtime, ctx) => runtime.commit(() => abortedWith("parent"), ctx),
+			});
+			const Child = defineTask<null, Step, null>({
+				name: "test.reconcile-withdraw-child",
+				version: 1,
+				initial: () => ({ phase: "run" }),
+				phases: { run: async (_task, runtime) => aborted(runtime.signal) },
+				abort: async (_task, runtime, ctx) => runtime.commit(() => abortedWith("child"), ctx),
+			});
+
+			const path2 = await sqlitePath();
+			const seed = await openTasks(await openNodeSqliteStorage(path2), [Parent, Child]);
+			const rootSeed = await seed.harness.root(context);
+			const parent2 = await rootSeed.commit(
+				(tx) => tx.createTask(Parent, null, { ownership: { kind: "conversation" } }),
+				context,
+			);
+			const child2 = await rootSeed.commit(
+				(tx) => tx.createTask(Child, null, { ownership: { kind: "task", taskId: parent2 } }),
+				context,
+			);
+			const ownedConv = await seed.harness.createConversation(
+				{ ownership: { kind: "task", taskId: parent2 } },
+				context,
+			);
+			await ownedConv.commit(async (tx) => {
+				(await tx.doc(LiveDoc, ownedConv.id)).run = { taskId: child2, inputs: [], turns: 0 };
+			}, context);
+			const queuedInput = await ownedConv.submit({ type: "input", content: "queued" }, context);
+			expect((await queuedInput.status(context)).status).toBe("queued");
+			if (phase === "settle-submission") await seed.harness.abortTask(child2, context);
+			await seed.harness.close(context);
+
+			const storage2 = await openNodeSqliteStorage(path2);
+			const waitEntered = deferred();
+			const releaseWait = deferred();
+			let closing2: Promise<void> | undefined;
+			const second = await openTasks(storage2, [Parent, Child]);
+			// Let open()'s initial reconcile finish so abortTask(parent2) drives one cascade pass.
+			await second.harness.inspect(context);
+			if (phase === "cold-inbox") {
+				const originalFind = storage2.findDocument.bind(storage2);
+				storage2.findDocument = async (address, at, ctx) => {
+					if (
+						address.kind === "pi.inbox" &&
+						address.scope.kind === "conversation" &&
+						address.scope.conversationId === ownedConv.id
+					) {
+						storage2.findDocument = originalFind;
+						closing2 = second.harness.close(context);
+						waitEntered.resolve();
+						await releaseWait.promise;
+					}
+					return originalFind(address, at, ctx);
+				};
+			} else {
+				// Pre-marked child leaves a withdrawal-only commit (NO_KEYS) that reads the submission in tx.settleSuccess().
+				const originalSubmission = storage2.submission.bind(storage2);
+				storage2.submission = async (id, ctx) => {
+					if (id === queuedInput.id) {
+						storage2.submission = originalSubmission;
+						closing2 = second.harness.close(context);
+						waitEntered.resolve();
+						await releaseWait.promise;
+					}
+					return originalSubmission(id, ctx);
+				};
+			}
+			try {
+				await second.harness.abortTask(parent2, context);
+				await waitEntered.promise;
+			} finally {
+				releaseWait.resolve();
+				await (closing2 ?? second.harness.close(context));
+			}
+
+			const disk2 = await openNodeSqliteStorage(path2);
+			try {
+				expect((await disk2.task(child2, context))?.abortRequested).toBe(phase === "settle-submission");
+				expect((await disk2.submission(queuedInput.id, context))?.status).toBe("queued");
+			} finally {
+				await disk2.close(context);
+			}
+			const reopen2 = await openTasks(await openNodeSqliteStorage(path2), [Parent, Child]);
+			try {
+				reopen2.harness.resume();
+				expect((await reopen2.harness.waitForTask(child2, context)).state.outcome).toEqual(
+					abortedWith("child").outcome,
+				);
+				expect((await reopen2.harness.waitForTask(parent2, context)).state.outcome).toEqual(
+					abortedWith("parent").outcome,
+				);
+				const diskAfter = await openNodeSqliteStorage(path2);
+				try {
+					expect(await diskAfter.submission(queuedInput.id, context)).toMatchObject({
+						status: "unanswered",
+						reason: "aborted",
+					});
+				} finally {
+					await diskAfter.close(context);
+				}
+			} finally {
+				await reopen2.harness.close(context);
+			}
+		},
+	);
+
+	// PIF-492
+	it("does not cascade abort marks or finalize completing tasks when close seals during reconcile waits", async () => {
+		const path = await sqlitePath();
+		const Parent = defineTask<null, Step, null>({
+			name: "test.reconcile-close-parent",
+			version: 1,
+			initial: () => ({ phase: "run" }),
+			phases: { run: async () => {} },
+			abort: async (_task, runtime, ctx) => runtime.commit(() => abortedWith("parent"), ctx),
+		});
+		const Child = defineTask<null, Step, null>({
+			name: "test.reconcile-close-child",
+			version: 1,
+			initial: () => ({ phase: "run" }),
+			phases: { run: async () => {} },
+			abort: async (_task, runtime, ctx) => runtime.commit(() => abortedWith("child"), ctx),
+		});
+
+		// Part 1: close seals while #reconcile waits on ALL_KEYS during cascade scope loading.
+		const storage1 = await openNodeSqliteStorage(path);
+		const first = await openTasks(storage1, [Parent, Child]);
+		const root1 = await first.harness.root(context);
+		const p1 = await root1.commit(
+			(tx) => tx.createTask(Parent, null, { ownership: { kind: "conversation" } }),
+			context,
+		);
+		const c1 = await root1.commit(
+			(tx) => tx.createTask(Child, null, { ownership: { kind: "task", taskId: p1 } }),
+			context,
+		);
+		const session1 = first.harness as unknown as SessionImpl;
+		const hitAll = deferred();
+		let closing1: Promise<void> | undefined;
+		let unrelated: Promise<unknown> | undefined;
+		let held1: ReturnType<typeof holdNextCommit> | undefined;
+		let armed1 = false;
+		const touch1 = session1.touch.bind(session1);
+		const probe1 = vi.spyOn(session1, "touch").mockImplementation((key) => {
+			const gate = touch1(key);
+			if (armed1 && key === ALL_KEYS && gate !== undefined) {
+				probe1.mockRestore();
+				closing1 = first.harness.close(context);
+				hitAll.resolve();
+			}
+			return gate;
+		});
+		const unsub1 = session1.followCommits((pub) => {
+			if (
+				pub.kind === "stored" &&
+				pub.changes.some(
+					(change) => change.type === "task" && change.value.id === p1 && change.value.abortRequested,
+				)
+			) {
+				unsub1();
+				held1 = holdNextCommit(storage1);
+				unrelated = root1.commit((tx) => tx.appendEntry(root1.id, { kind: "unrelated" }), context);
+				armed1 = true;
+			}
+		});
+		try {
+			await first.harness.abortTask(p1, context);
+			await hitAll.promise;
+		} finally {
+			held1?.release();
+			await Promise.all([unrelated, closing1 ?? first.harness.close(context)]);
+		}
+		const disk1 = await openNodeSqliteStorage(path);
+		try {
+			expect((await disk1.task(c1, context))?.abortRequested).toBe(false);
+		} finally {
+			await disk1.close(context);
+		}
+
+		// Part 2: close seals while #finalize waits on owned:<parent> for a completing parent.
+		const path2 = await sqlitePath();
+		const storage2 = await openNodeSqliteStorage(path2);
+		const second = await openTasks(storage2, [Parent, Child]);
+		const root2 = await second.harness.root(context);
+		const p2 = await root2.commit(
+			(tx) => tx.createTask(Parent, null, { ownership: { kind: "conversation" } }),
+			context,
+		);
+		const c2a = await root2.commit(
+			(tx) => tx.createTask(Child, null, { ownership: { kind: "task", taskId: p2 } }),
+			context,
+		);
+		const c2b = await root2.commit(
+			(tx) => tx.createTask(Child, null, { ownership: { kind: "task", taskId: p2 } }),
+			context,
+		);
+		const session2 = second.harness as unknown as SessionImpl;
+		await session2.commitWith(async (tx) => {
+			const record = await tx.task(p2);
+			assert(record);
+			const { memos: _memos, ...rest } = record;
+			tx.setTask({ ...rest, state: { status: "completing", outcome: { status: "completed", result: null } } });
+		}, context);
+
+		const hitOwned = deferred();
+		let closing2: Promise<void> | undefined;
+		let endC2b: Promise<unknown> | undefined;
+		let held2: ReturnType<typeof holdNextCommit> | undefined;
+		let armed2 = false;
+		const touch2 = session2.touch.bind(session2);
+		const probe2 = vi.spyOn(session2, "touch").mockImplementation((key) => {
+			const gate = touch2(key);
+			if (armed2 && key === ownedKey(p2) && gate !== undefined) {
+				probe2.mockRestore();
+				closing2 = second.harness.close(context);
+				hitOwned.resolve();
+			}
+			return gate;
+		});
+		const unsub2 = session2.followCommits((pub) => {
+			if (
+				pub.kind === "stored" &&
+				pub.changes.some(
+					(change) =>
+						change.type === "task" && change.value.id === c2a && change.value.state.status === "terminal",
+				)
+			) {
+				unsub2();
+				held2 = holdNextCommit(storage2);
+				endC2b = session2.commitWith(async (tx) => {
+					const record = await tx.task(c2b);
+					assert(record);
+					const { memos: _memos, ...rest } = record;
+					tx.setTask({ ...rest, state: { status: "terminal", outcome: { status: "completed", result: null } } });
+				}, context);
+				armed2 = true;
+			}
+		});
+		try {
+			await session2.commitWith(async (tx) => {
+				const record = await tx.task(c2a);
+				assert(record);
+				const { memos: _memos, ...rest } = record;
+				tx.setTask({ ...rest, state: { status: "terminal", outcome: { status: "completed", result: null } } });
+			}, context);
+			await hitOwned.promise;
+		} finally {
+			held2?.release();
+			await Promise.all([endC2b, closing2 ?? second.harness.close(context)]);
+		}
+		const disk2 = await openNodeSqliteStorage(path2);
+		try {
+			expect((await disk2.task(p2, context))?.state.status).toBe("completing");
+		} finally {
+			await disk2.close(context);
+		}
+
+		// Reopen still recovers both: cascade aborts c1 and finalization completes p2.
+		const reopen1 = await openTasks(await openNodeSqliteStorage(path), [Parent, Child]);
+		try {
+			reopen1.harness.resume();
+			expect((await reopen1.harness.waitForTask(c1, context)).state.outcome).toEqual(abortedWith("child").outcome);
+			expect((await reopen1.harness.waitForTask(p1, context)).state.outcome).toEqual(abortedWith("parent").outcome);
+		} finally {
+			await reopen1.harness.close(context);
+		}
+		const reopen2 = await openTasks(await openNodeSqliteStorage(path2), [Parent, Child]);
+		try {
+			expect((await reopen2.harness.waitForTask(p2, context)).state.outcome).toEqual({
+				status: "completed",
+				result: null,
+			});
+		} finally {
+			await reopen2.harness.close(context);
+		}
+	});
+
+	// PIF-492
+	it("settles already-admitted orphan and completion commits when close seals during owned-work waits", async () => {
+		// Control 1: caller-admitted abortTask() on a blocked task must still orphan it.
+		const path1 = await sqlitePath();
+		const Ghost = versioned(1, "ghost");
+		const storage1 = await openNodeSqliteStorage(path1);
+		const first = await openTasks(storage1, []);
+		const ghostId = await createIn(first.harness, Ghost);
+		const session1 = first.harness as unknown as SessionImpl;
+		const held1 = holdNextCommit(storage1);
+		const conv1 = first.harness.createConversation({ ownership: { kind: "task", taskId: ghostId } }, context);
+		let closing1: Promise<void> | undefined;
+		let aborting: Promise<"marked" | "terminal"> | undefined;
+		try {
+			await Promise.race([held1.entered, conv1]);
+			const hitOwned1 = deferred();
+			const touch1 = session1.touch.bind(session1);
+			const probe1 = vi.spyOn(session1, "touch").mockImplementation((key) => {
+				const gate = touch1(key);
+				if (key === ownedKey(ghostId) && gate !== undefined) {
+					probe1.mockRestore();
+					closing1 = first.harness.close(context);
+					hitOwned1.resolve();
+				}
+				return gate;
+			});
+			aborting = first.harness.abortTask(ghostId, context);
+			await hitOwned1.promise;
+		} finally {
+			held1.release();
+			await Promise.all([conv1, closing1 ?? first.harness.close(context)]);
+		}
+		expect(await aborting).toBe("marked");
+		const disk1 = await openNodeSqliteStorage(path1);
+		try {
+			expect((await disk1.task(ghostId, context))?.state).toEqual({
+				status: "terminal",
+				outcome: { status: "orphaned", reason: "missing_task" },
+			});
+		} finally {
+			await disk1.close(context);
+		}
+
+		// Control 2: already-admitted runtime.commit(() => completed(...)) must not lose terminal state.
+		const path2 = await sqlitePath();
+		const reached = deferred();
+		const proceed = deferred();
+		const Finisher = defineTask<null, Step, string>({
+			name: "test.close-preserves-completed",
+			version: 1,
+			initial: () => ({ phase: "run" }),
+			phases: {
+				run: async (_task, runtime, ctx) => {
+					reached.resolve();
+					await proceed.promise;
+					await runtime.commit(() => completed("done"), ctx);
+				},
+			},
+			abort: async () => {},
+		});
+		const storage2 = await openNodeSqliteStorage(path2);
+		const second = await openTasks(storage2, [Finisher]);
+		const finishId = await createIn(second.harness, Finisher);
+		second.harness.resume();
+		await reached.promise;
+		const session2 = second.harness as unknown as SessionImpl;
+		const held2 = holdNextCommit(storage2);
+		const conv2 = second.harness.createConversation({ ownership: { kind: "task", taskId: finishId } }, context);
+		let closing2: Promise<void> | undefined;
+		try {
+			await Promise.race([held2.entered, conv2]);
+			const hitOwned2 = deferred();
+			const touch2 = session2.touch.bind(session2);
+			const probe2 = vi.spyOn(session2, "touch").mockImplementation((key) => {
+				const gate = touch2(key);
+				if (key === ownedKey(finishId) && gate !== undefined) {
+					probe2.mockRestore();
+					closing2 = second.harness.close(context);
+					hitOwned2.resolve();
+				}
+				return gate;
+			});
+			proceed.resolve();
+			await hitOwned2.promise;
+		} finally {
+			held2.release();
+			await Promise.all([conv2, closing2 ?? second.harness.close(context)]);
+		}
+		const disk2 = await openNodeSqliteStorage(path2);
+		try {
+			expect((await disk2.task(finishId, context))?.state).toEqual({
+				status: "terminal",
+				outcome: { status: "completed", result: "done" },
+			});
+		} finally {
+			await disk2.close(context);
+		}
+	});
+
 	// PIF-490
 	it.each(["with", "without"] as const)(
 		"does not spend the restart budget when close seals a reservation %s a preceding SQLite commit",

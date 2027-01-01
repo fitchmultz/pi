@@ -55,3 +55,5 @@
 - Compaction and meters account for edits and the selected API's tool layout, including inline changes. They reuse measurements only when the accounting model matches and the measured prefix still applies. Recorded usage and replay rules are unchanged.
 - With all-message steering, Durable includes eligible queued corrections and peer messages in the first request after a blocking summary.
 - Durable closes without charging a task restart when shutdown overlaps its reservation. Pending work stays available on reopen, even after repeated graceful shutdowns (PIF-490).
+- Composite reads queued before `close()`, including `context()`, `usage()`, and agent resolution, now finish before storage closes even when waiting behind an earlier commit, while reads already past their initial step only finish the lookup in flight.
+- Closing during pending task commits or scheduler checks now rejects `waitForTask()` instead of hanging, prevents late task fault reports, and skips interrupted reservation and reconciliation writes so pending work can resume on reopen while in-progress task commits still settle.

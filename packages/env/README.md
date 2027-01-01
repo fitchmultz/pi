@@ -113,7 +113,9 @@ in order, but their data stays buffered by the SDK until sent. `await server.clo
 writes. A failed write may already have delivered a prefix. Older daemons and older kept terminal holders report
 delivery to their queue instead (see [input acknowledgements](docs/protocol.md#input-acknowledgements)).
 Emulators can call `terminal.reply(bytes)` from synchronous callbacks: adjacent replies are batched in input order
-without a completion promise, and unsent replies are discarded when the attachment ends.
+without a completion promise. They can accumulate while a program isn't reading. Output must keep flowing: a
+program can write its remaining output before it starts reading replies. Unsent replies are discarded when input
+ends or the attachment closes.
 
 `connectionFetch(connection, options)` returns a standard `fetch` whose requests leave from the connection's machine,
 so servers only it reaches (its `localhost`, a VPN it is in) answer ([docs/http.md](docs/http.md)): the operating
