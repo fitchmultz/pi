@@ -96,10 +96,12 @@ it("opens the committed text the transcript holds without a read, reuses its tab
 		await screen.findByRole("tab", { name: title });
 	}
 	assert.deepEqual(reads(page), [], "no tab read an entry the transcript holds");
-	await probe.stopped({ text: "" }, context);
+	await probe.interrupted({ text: "" }, context);
+	const interrupted = await screen.findByText("Answer interrupted");
+	assert.ok(interrupted.closest("[data-transcript-marker=interrupted]") !== null);
+	assert.ok(interrupted.closest("[data-transcript-marker]")?.querySelector("button") === null);
 	await probe.compaction({ step: "start" }, context);
 	await screen.findByText("Compacting context…");
-	assert.ok(document.querySelector("[data-transcript-marker=stopped] button") === null);
 	assert.equal(screen.getAllByRole("button", { name: SUMMARY_BUTTON }).length, 2);
 	await probe.compaction({ step: "end" }, context);
 	await waitFor(() => assert.equal(screen.getAllByRole("button", { name: SUMMARY_BUTTON }).length, 3));

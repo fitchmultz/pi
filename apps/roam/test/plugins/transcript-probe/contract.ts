@@ -168,9 +168,11 @@ export const TranscriptProbe = transcriptProbePlugin.remote("writer", {
 		 * generation owns ends.
 		 */
 		compaction: method(obj({ step: oneOf("start", "end"), task: opt(int({ min: 1 })) })),
-		/** Appends an answer stopped while it was written: `text` so far, its stop reason `aborted`. */
+		/** Ends a stopped run with its partial answer. */
 		stopped: method(obj({ text: str() })),
-		/** Appends an answer that failed (its stop reason `error`) with `error` as its message. */
+		/** Appends a cut-off answer without confirming a Stop. */
+		interrupted: method(obj({ text: str() })),
+		/** Ends a failed run with its model error. */
 		failed: method(obj({ error: str() })),
 		/** Appends a probe note (the probe's own entry kind) and an entry of a kind nothing draws. */
 		note: method(obj({ from: str(), text: str() })),

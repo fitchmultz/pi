@@ -2,11 +2,21 @@
 // open harness (`writes.ts`), and its model, which answers only once its run is aborted or `letAnswer` lets it.
 
 import { allow, awaitWithContext, constant, defineFacet, type Provider, until } from "@earendil-works/pi-roam/v1";
-import { fauxAssistantMessage, fauxProvider, type SimpleStreamOptions } from "@earendil-works/pi-roam/v1/worker";
-import { type OpenHarness, SessionHarness, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import {
+	defineExtension,
+	fauxAssistantMessage,
+	fauxProvider,
+	type SimpleStreamOptions,
+} from "@earendil-works/pi-roam/v1/worker";
+import {
+	HarnessPlugins,
+	type OpenHarness,
+	SessionHarness,
+	thingHarness,
+} from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
 import { PROBE_PROVIDER, ProbeProvider, ProbeSteering, TranscriptProbe } from "./contract.ts";
-import { probeClock, probeWrites } from "./writes.ts";
+import { probeClock, probeWrites, RunOutcome } from "./writes.ts";
 
 export default defineFacet((host, self) => {
 	// Its model's code: a faux provider whose answer waits until its run is aborted (a test's Stop) or the probe's
@@ -33,6 +43,7 @@ export default defineFacet((host, self) => {
 			options?.signal?.addEventListener("abort", stop, { once: true });
 		});
 	thingHarness(self, ProbeProvider);
+	self.contribute(HarnessPlugins, [defineExtension({ name: "transcript-probe.outcomes", tasks: [RunOutcome] })]);
 	self.contribute(ModelProviderCode, [
 		{
 			kind: ProbeProvider.name,

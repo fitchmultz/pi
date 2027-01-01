@@ -739,15 +739,19 @@ describe("the transcript", () => {
 		await w.write.failed({ error: "providers: OpenAI needs a sign-in again." }, context);
 		await w.write.failed({ error: "the provider said no" }, context);
 		w.show();
-		await waitFor(() =>
-			assert.ok(
-				[...document.querySelectorAll<HTMLElement>('[data-notice="negative"]')].some((row) =>
-					row.textContent?.includes("OpenAI needed a sign-in again."),
-				),
-				"the historical failure keeps its cause",
-			),
+		const summary = await present("[data-answer-diagnostics] summary");
+		assert.equal(summary.textContent, "Answer attempt details");
+		await w.page.user.click(summary);
+		const history = await present("[data-answer-diagnostics][open]");
+		assert.ok(
+			history.textContent?.includes("OpenAI needed a sign-in again."),
+			"the historical failure keeps its cause",
 		);
 		assert.ok(!document.body.textContent?.includes("Sign in to OpenAI again."), "no imperative sign-in command");
+		assert.ok(history.querySelector("[data-notice-action]") === null, "no recovery action on the old run");
+		const terminal = await present('[data-transcript] [data-notice="negative"]');
+		assert.ok(terminal.textContent?.includes("the provider said no"), "the latest failure stays visible");
+		assert.equal(document.querySelectorAll('[data-transcript] [data-notice="negative"]').length, 1);
 	});
 
 	it("keeps a written draft across a failure and Retry without sending it", async () => {
@@ -865,10 +869,9 @@ describe("the transcript", () => {
 
 	it("keeps a failed answer's recovery reachable when idle with a queued follow-up", async () => {
 		const w = await world();
-		await w.write.failed({ error: "the provider said no" }, context);
 		await w.write.busy({ on: true }, context);
 		await w.write.queue({ text: "next up", from: w.reader }, context);
-		await w.write.busy({ on: false }, context);
+		await w.write.failed({ error: "the provider said no" }, context);
 		w.show();
 		const notice = await present('[data-transcript] [data-notice="negative"]');
 		await waitFor(() =>
