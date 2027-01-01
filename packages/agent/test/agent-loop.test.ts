@@ -2,7 +2,7 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type Me
 import { describe, expect, it } from "vitest";
 import { agentLoop, agentLoopContinue } from "../src/agent-loop.ts";
 import { setDefaultStreamFn } from "../src/index.ts";
-import type { AgentContext, AgentLoopConfig, AgentMessage } from "../src/types.ts";
+import type { AgentContext, AgentLoopConfig, AgentMessage, PrepareRequestContext, StreamFn } from "../src/types.ts";
 import {
 	collectLoopStream,
 	createDoneStream,
@@ -38,6 +38,46 @@ describe("default stream function compatibility", () => {
 		}
 	});
 });
+
+it.each(["agentLoop", "agentLoopContinue"] as const)(
+	"%s preserves the original config and its prototype hooks",
+	async (entry) => {
+		const model = fauxProvider().getModel();
+		const replacement = { ...model, id: "replacement" };
+		class Config implements AgentLoopConfig {
+			model = model;
+			#prepareCalls = 0;
+
+			prepareRequest({ context }: PrepareRequestContext) {
+				this.#prepareCalls++;
+				return { context, model: replacement, thinkingLevel: "low" as const };
+			}
+
+			convertToLlm(messages: AgentMessage[]) {
+				if (this.#prepareCalls !== 1) throw new Error("Expected preparation on the original config");
+				return identityConverter(messages);
+			}
+		}
+		const prompt = createUserMessage("Hello");
+		const config = new Config();
+		const requests: unknown[] = [];
+		const streamFn: StreamFn = (model, context, options) => {
+			requests.push({ model: model.id, messages: context.messages, reasoning: options?.reasoning });
+			return createDoneStream(createTextAssistantMessage("Response"));
+		};
+		const stream =
+			entry === "agentLoop"
+				? agentLoop([prompt], { messages: [], tools: [] }, config, undefined, streamFn)
+				: agentLoopContinue({ messages: [prompt], tools: [] }, config, undefined, streamFn);
+
+		expect((await stream.result()).at(-1)).toMatchObject({
+			role: "assistant",
+			stopReason: "stop",
+			thinkingLevel: "low",
+		});
+		expect(requests).toEqual([{ model: "replacement", messages: [prompt], reasoning: "low" }]);
+	},
+);
 
 describe("agentLoop with AgentMessage", () => {
 	it("should emit events with AgentMessage types", async () => {

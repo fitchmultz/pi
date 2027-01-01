@@ -25,6 +25,7 @@ import type {
 	AgentEvent,
 	AgentLoopConfig,
 	AgentMessage,
+	AgentRequestUpdate,
 	AgentTool,
 	AgentToolCall,
 	AgentToolCallOutcome,
@@ -42,6 +43,12 @@ interface AgentRunConfig extends AgentLoopConfig {
 	/** Resolve the steering batch eligible for a preparation boundary without consuming it. */
 	steeringForSlot?: (slot: "first" | "additional") => { peek(): AgentMessage[]; drain(): AgentMessage[] } | undefined;
 	setPendingRequestInput?: (input: PendingRequestInput | undefined) => void;
+}
+
+interface RequestState {
+	model: AgentLoopConfig["model"];
+	reasoning: AgentLoopConfig["reasoning"];
+	renewPersistentDeadline: AgentLoopConfig["renewPersistentDeadline"];
 }
 
 async function withPendingRequestInput<T>(
@@ -228,14 +235,24 @@ export async function runAgentLoopContinue(
 async function runLoop(
 	initialContext: AgentContext,
 	newMessages: AgentMessage[],
-	initialConfig: AgentRunConfig,
+	config: AgentRunConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
 ): Promise<void> {
 	let currentContext = initialContext;
-	const { initialQueue, steeringForSlot, setPendingRequestInput, ...loopConfig } = initialConfig;
-	let config = loopConfig;
+	const { initialQueue, steeringForSlot, setPendingRequestInput } = config;
+	// Keep the caller's config as the receiver for hooks; only request state changes during a run.
+	const request: RequestState = {
+		model: config.model,
+		reasoning: config.reasoning,
+		renewPersistentDeadline: config.renewPersistentDeadline,
+	};
+	const applyRequestUpdate = ({ context, model, thinkingLevel }: AgentRequestUpdate) => {
+		currentContext = context ?? currentContext;
+		request.model = model ?? request.model;
+		if (thinkingLevel !== undefined) request.reasoning = thinkingLevel === "off" ? undefined : thinkingLevel;
+	};
 	let lastCompletedTurn: PrepareNextTurnContext | undefined;
 	let receipts: ResultReceipt[] = [];
 	// Check for steering messages at start (user may have typed while waiting)
@@ -252,18 +269,8 @@ async function runLoop(
 				() => config.prepareNextTurn?.(turn),
 			);
 			if (nextTurnSnapshot) {
-				currentContext = nextTurnSnapshot.context ?? currentContext;
+				applyRequestUpdate(nextTurnSnapshot);
 				preparedMessages = nextTurnSnapshot.messages ?? [];
-				config = {
-					...config,
-					model: nextTurnSnapshot.model ?? config.model,
-					reasoning:
-						nextTurnSnapshot.thinkingLevel === undefined
-							? config.reasoning
-							: nextTurnSnapshot.thinkingLevel === "off"
-								? undefined
-								: nextTurnSnapshot.thinkingLevel,
-				};
 			}
 			// Preparation can wait on compaction. Join late steering to the selected
 			// input in all mode, without spending a second one-at-a-time slot.
@@ -301,37 +308,26 @@ async function runLoop(
 				config.prepareRequest?.(
 					{
 						context: currentContext,
-						model: config.model,
-						thinkingLevel: config.reasoning ?? "off",
+						model: request.model,
+						thinkingLevel: request.reasoning ?? "off",
 					},
 					signal,
 				),
 		);
-		if (requestUpdate) {
-			currentContext = requestUpdate.context ?? currentContext;
-			config = {
-				...config,
-				model: requestUpdate.model ?? config.model,
-				reasoning:
-					requestUpdate.thinkingLevel === undefined
-						? config.reasoning
-						: requestUpdate.thinkingLevel === "off"
-							? undefined
-							: requestUpdate.thinkingLevel,
-			};
-		}
+		if (requestUpdate) applyRequestUpdate(requestUpdate);
 
 		// Stream assistant response
 		const { message, submittedToolResults } = await streamAssistantResponse(
 			currentContext,
 			newMessages,
 			config,
+			request,
 			signal,
 			emit,
 			streamFunction,
 			receipts,
 		);
-		if (config.renewPersistentDeadline) config = { ...config, renewPersistentDeadline: false };
+		if (request.renewPersistentDeadline) request.renewPersistentDeadline = false;
 
 		if (message.stopReason === "error" || message.stopReason === "aborted") {
 			lastCompletedTurn = {
@@ -469,7 +465,8 @@ interface ResultReceipt {
 async function streamAssistantResponse(
 	context: AgentContext,
 	newMessages: AgentMessage[],
-	config: AgentLoopConfig,
+	config: AgentRunConfig,
+	{ model, reasoning, renewPersistentDeadline: renewal }: RequestState,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
@@ -483,25 +480,28 @@ async function streamAssistantResponse(
 	const llmContext = normalizeContext({ messages: await config.convertToLlm(messages) });
 
 	// Resolve API key (important for expiring tokens)
-	const resolvedApiKey =
-		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
+	const resolvedApiKey = (config.getApiKey ? await config.getApiKey(model.provider) : undefined) || config.apiKey;
 
 	const {
 		getSteering,
 		getPersistentOptions,
 		persistent: requested,
-		renewPersistentDeadline: renewal,
+		renewPersistentDeadline: _renewPersistentDeadline,
 		resolveNativeTool: _resolveNativeTool,
+		initialQueue: _initialQueue,
+		steeringForSlot: _steeringForSlot,
+		setPendingRequestInput: _setPendingRequestInput,
 		...options
 	} = config;
-	const live = getPersistentOptions?.(config.model, context, llmContext);
-	const persistent = (live?.persistent ?? requested) && supportsPersistentMode(config.model);
+	options.model = model;
+	const live = getPersistentOptions?.(model, context, llmContext);
+	const persistent = (live?.persistent ?? requested) && supportsPersistentMode(model);
 	const renewPersistentDeadline = live?.renewPersistentDeadline ?? renewal;
 	const prepare = persistent && (live?.preparePersistent ?? options.preparePersistent);
 	const requestAbort = prepare || getSteering || options.steering ? new AbortController() : undefined;
 	const requestSignal =
 		requestAbort && signal ? AbortSignal.any([signal, requestAbort.signal]) : (requestAbort?.signal ?? signal);
-	const queue = getSteering?.(config.model, requestSignal!);
+	const queue = getSteering?.(model, requestSignal!);
 	let prepared = !prepare;
 	const requirePrepared = () => {
 		if (!prepared)
@@ -532,7 +532,7 @@ async function streamAssistantResponse(
 	const finish = async (message: AssistantMessage) => {
 		if (message.stopReason !== "error" && message.stopReason !== "aborted") requirePrepared();
 		Object.assign(message, {
-			thinkingLevel: config.reasoning ?? "off",
+			thinkingLevel: reasoning ?? "off",
 			...(persistent ? { persistent: true } : {}),
 		});
 		if (started) {
@@ -546,8 +546,9 @@ async function streamAssistantResponse(
 	};
 
 	try {
-		const response = await streamFunction(config.model, llmContext, {
+		const response = await streamFunction(model, llmContext, {
 			...options,
+			reasoning,
 			...(queue ? { steering: queue.steering } : {}),
 			...(persistent ? { persistent: true, reasoning: undefined, renewPersistentDeadline } : {}),
 			preparePersistent: prepare
