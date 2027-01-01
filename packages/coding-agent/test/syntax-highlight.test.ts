@@ -168,6 +168,12 @@ describe("theme syntax highlighting", () => {
 		expect(lines[1]).toBe(`${theme.getFgAnsi("toolDiffAdded")}+new\x1b[39m`);
 	});
 
+	it("colors Bash options separately from quoted arguments", () => {
+		const [line] = highlightCode("grep --color=auto '--literal' demo.txt", "bash");
+		expect(line).toContain(theme.fg("syntaxVariable", "--color"));
+		expect(line).toContain(theme.fg("syntaxString", "'--literal'"));
+	});
+
 	it("keeps cli-highlight default styled scopes mapped to theme styles", () => {
 		expect(highlightCode("const re = /foo+/gi;", "javascript")[0]).toContain(
 			`${theme.getFgAnsi("syntaxString")}/foo+/gi\x1b[39m`,

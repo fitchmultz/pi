@@ -39,10 +39,6 @@ export function renderShellCommand(
 		// Never mix a grammar's SGR with literal terminal sequences in the source.
 		return theme.fg("toolTitle", stripAnsi(command).replaceAll("\x1b", "").replaceAll("\u009b", ""));
 	}
-	// Highlight.js 11.12's Bash grammar is quadratic on long word runs. Bound the parse, not the display.
-	if (command.length > 16_384 || /(?:^|[\r\n])[^\r\n]{2049}/.test(command)) {
-		return theme.fg("toolTitle", command);
-	}
 	return highlighter.highlight(command.replace(/\r\n?/g, "\n"), language).join("\n");
 }
 

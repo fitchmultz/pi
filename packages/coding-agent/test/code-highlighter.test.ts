@@ -57,7 +57,8 @@ describe("CodeHighlighter", () => {
 	});
 
 	it("restarts a streaming fence at a verified statement, not inside a comment or template literal", () => {
-		const markdown = new Markdown("", 1, 0, getMarkdownTheme());
+		let streaming = true;
+		const markdown = new Markdown("", 1, 0, getMarkdownTheme(), undefined, { isStreaming: () => streaming });
 		const parse = vi.spyOn(hljs, "highlight");
 		let source = "```ts\nconst first = 'keep';\nconst second = 2;\nlet";
 		for (const chunk of [
@@ -76,6 +77,9 @@ describe("CodeHighlighter", () => {
 			"\nvalue</T>;",
 			"\n```",
 		]) {
+			if (chunk === "\n```") {
+				streaming = false;
+			}
 			source += chunk;
 			parse.mockClear();
 			markdown.setText(source);

@@ -96,6 +96,7 @@
 
 - The fullscreen `Latest` button appears above the editor while you read earlier messages, leaving transcript text unobscured.
 - Shell tool calls and interactive `!` and `!!` commands show syntax highlighting. `read` highlights leading YAML metadata in Markdown files separately from the body.
+- Long commands and pasted scripts keep their syntax colors. Terminal highlighting now distinguishes Bash options from quoted arguments and recognizes generic TypeScript functions.
 - Compact Codemode cards summarize nested calls and surface active or failed calls first. Expanded cards show call arguments and errors separately from script output.
 - The footer shows only the final name in structured account model, router, and deployment IDs, including the destination of a virtual model.
 - Default `steeringMode` to `"all"` so queued steering messages drain together in FIFO order at the next steering boundary, while `followUpMode` keeps `"one-at-a-time"` and explicit settings, `Alt+Enter`, and queue editing stay intact. Omitting `streamingBehavior` or `deliverAs` while busy now defaults to queued steering across `prompt()`, RPC, and extension sends; pass `rejectWhenBusy: true` when idle-only behavior is required.
