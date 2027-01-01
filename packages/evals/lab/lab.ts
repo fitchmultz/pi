@@ -3,16 +3,9 @@
 // See README.md.
 
 import { spawn } from "node:child_process";
-import {
-	createWriteStream,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -182,24 +175,24 @@ async function runOnce(
 	const eventsPath = join(dir, `run-${index}.jsonl`);
 	const started = performance.now();
 	try {
-		await new Promise<void>((done, reject) => {
-			const child = spawn(pi, piArgs, {
-				cwd,
-				env,
-				// pi -p reads piped stdin as part of the prompt and would wait for it to end.
-				stdio: ["ignore", "pipe", "pipe"],
-			});
-			const out = createWriteStream(eventsPath);
-			const err = createWriteStream(join(dir, `run-${index}.err`));
-			child.stdout.pipe(out);
-			child.stderr.pipe(err);
-			child.once("error", (error) => {
-				out.destroy();
-				err.destroy();
-				reject(error);
-			});
-			child.once("close", () => done());
-		});
+		// Child close doesn't wait for parent-side file streams to open or finish writing.
+		const events = await open(eventsPath, "w");
+		try {
+			const errors = await open(join(dir, `run-${index}.err`), "w");
+			try {
+				const child = spawn(pi, piArgs, {
+					cwd,
+					env,
+					// pi -p reads piped stdin as part of the prompt and would wait for it to end.
+					stdio: ["ignore", events.fd, errors.fd],
+				});
+				await once(child, "close");
+			} finally {
+				await errors.close();
+			}
+		} finally {
+			await events.close();
+		}
 	} finally {
 		rmSync(cwd, { recursive: true, force: true });
 	}
