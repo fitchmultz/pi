@@ -1,5 +1,5 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall, type VideoContent } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionContext } from "../../src/core/extensions/index.ts";
@@ -40,7 +40,7 @@ describe("AgentSession virtual models", () => {
 		const requests: ModelRouteRequest[] = [];
 		const harness = await createHarness({
 			...options,
-			models: [
+			models: options.models ?? [
 				{ id: "small", contextWindow: 1000 },
 				{ id: "large", contextWindow: 50_000, maxTokens: 4000, reasoning: true },
 			],
@@ -54,6 +54,7 @@ describe("AgentSession virtual models", () => {
 						name: "Auto",
 						thinkingLevels: ["low", "high"],
 						contextWindow: 1000,
+						input: ["text", "image", "video"],
 						route(request, ctx) {
 							requests.push(request);
 							return route(request, ctx);
@@ -337,7 +338,8 @@ describe("AgentSession virtual models", () => {
 		"admits compaction steering before routed dispatch ($mode, earlier=$earlier; PSA-328)",
 		async ({ mode, earlier }) => {
 			const before = "steering before routing";
-			const late = "correction during routed compaction";
+			const late = "report during routed compaction";
+			let pending: string[] | undefined;
 			const route: Route = (request, ctx) =>
 				request.previous?.model.id === "large"
 					? { model: ctx.modelRegistry.find("faux", "small")!, thinkingLevel: "off" }
@@ -354,8 +356,12 @@ describe("AgentSession virtual models", () => {
 						pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
 							compaction: { summary: "compacted", firstKeptEntryId, tokensBefore },
 						}));
-						pi.on("session_compact", async () => {
-							await harness.session.prompt(late, { streamingBehavior: "steer" });
+						pi.on("session_compact", async (event) => {
+							await pi.sendMessage(
+								{ customType: "report", content: late, display: false },
+								{ deliverAs: "steer" },
+							);
+							pending = event.pendingMessages?.map(getMessageText);
 						});
 					},
 				],
@@ -378,13 +384,80 @@ describe("AgentSession virtual models", () => {
 
 			const oneAtATime = mode === "one-at-a-time";
 			expect(harness.eventsOfType("compaction_end")).toHaveLength(1);
+			expect(pending).toEqual(oneAtATime ? [] : [late]);
 			expect(inputs.map((texts) => texts.filter((text) => text === before || text === late))).toEqual(
 				oneAtATime ? [[before], [before, late]] : [earlier ? [before, late] : [late]],
 			);
 			expect(requests).toHaveLength(oneAtATime ? 3 : 2);
-			expect(models).toEqual(oneAtATime ? ["small", "large"] : ["small"]);
+			expect(models).toEqual(oneAtATime ? ["small", "small"] : ["small"]);
 		},
 	);
+
+	it("routes a late preflight clip as user input and saves only the final route state (PSA-329)", async () => {
+		const clip: VideoContent = { type: "video", data: "dmlkZW8=", mimeType: "video/mp4", durationSec: 1 };
+		const route: Route = (request, ctx) => {
+			const hasClip = request.messages.some(
+				(message) =>
+					message.role === "user" &&
+					typeof message.content !== "string" &&
+					message.content.some((part) => part.type === "video"),
+			);
+			const small = request.reason === "continuation" && !hasClip;
+			return {
+				model: ctx.modelRegistry.find("faux", small ? "small" : "large")!,
+				thinkingLevel: "off",
+				state: { phase: hasClip ? "media" : small ? "preflight" : "initial" },
+			};
+		};
+		const { harness, requests, reasons } = await createRoutedHarness(route, {
+			models: [
+				{ id: "small", contextWindow: 1000, input: ["text"] },
+				{ id: "large", contextWindow: 50_000, input: ["text", "video"] },
+			],
+			settings: { compaction: { keepRecentTokens: 1, reserveTokens: 0 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
+						compaction: { summary: "compacted", firstKeptEntryId, tokensBefore },
+					}));
+					pi.on("session_compact", async () => {
+						await harness.session.prompt("Also inspect this clip", {
+							streamingBehavior: "steer",
+							attachments: [clip],
+						});
+					});
+				},
+			],
+		});
+		let dispatched = "";
+		let attachment: unknown;
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("echo", { text: "hi" }), { stopReason: "toolUse" }),
+			(context, _options, _state, model) => {
+				dispatched = model.id;
+				attachment = context.messages.findLast((message) => message.role === "user")?.content;
+				return fauxAssistantMessage("done");
+			},
+		]);
+
+		await harness.session.prompt("x".repeat(8000));
+
+		expect(harness.eventsOfType("compaction_end")).toHaveLength(1);
+		expect(reasons()).toEqual(["user", "continuation", "user"]);
+		expect(requests.slice(1).map((request) => request.state)).toEqual([{ phase: "initial" }, { phase: "initial" }]);
+		expect(
+			harness.sessionManager
+				.getBranch()
+				.flatMap((entry) =>
+					entry.type === "custom" && entry.customType === VIRTUAL_MODEL_STATE_ENTRY ? [entry.data] : [],
+				),
+		).toEqual([
+			{ provider: "router", modelId: "auto", state: { phase: "initial" } },
+			{ provider: "router", modelId: "auto", state: { phase: "media" } },
+		]);
+		expect(dispatched).toBe("large");
+		expect(attachment).toContainEqual(clip);
+	});
 
 	it("projects the session once per request under a virtual selection", async () => {
 		const { harness } = await createRoutedHarness();

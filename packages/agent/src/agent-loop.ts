@@ -29,6 +29,7 @@ import type {
 	AgentToolCall,
 	AgentToolCallOutcome,
 	AgentToolResult,
+	PendingRequestInput,
 	PrepareNextTurnContext,
 	StreamFn,
 } from "./types.ts";
@@ -37,9 +38,23 @@ export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
 
 interface AgentRunConfig extends AgentLoopConfig {
 	/** The initial prompt is already a selected queue batch, rather than a new user prompt. */
-	initialQueuedInput?: boolean;
-	/** Admit steering at a preparation boundary using the native queue's current mode. */
-	catchUpSteering?: (slot: "first" | "additional") => AgentMessage[] | undefined;
+	initialQueue?: "steering" | "followUp";
+	/** Resolve the steering batch eligible for a preparation boundary without consuming it. */
+	steeringForSlot?: (slot: "first" | "additional") => { peek(): AgentMessage[]; drain(): AgentMessage[] } | undefined;
+	setPendingRequestInput?: (input: PendingRequestInput | undefined) => void;
+}
+
+async function withPendingRequestInput<T>(
+	setInput: AgentRunConfig["setPendingRequestInput"],
+	input: PendingRequestInput,
+	run: () => T | Promise<T>,
+): Promise<T> {
+	setInput?.(input);
+	try {
+		return await run();
+	} finally {
+		setInput?.(undefined);
+	}
 }
 
 /**
@@ -157,7 +172,17 @@ export async function runAgentLoop(
 		messages: [...context.messages, ...initialMessages],
 	};
 
-	await emit({ type: "agent_start" });
+	await withPendingRequestInput(
+		config.setPendingRequestInput,
+		{
+			kind: "preview",
+			peek: () => [
+				...initialMessages,
+				...(config.steeringForSlot?.(config.initialQueue === "steering" ? "additional" : "first")?.peek() ?? []),
+			],
+		},
+		() => emit({ type: "agent_start" }),
+	);
 	await emit({ type: "turn_start" });
 	for (const message of initialMessages) {
 		await emit({ type: "message_start", message });
@@ -186,7 +211,11 @@ export async function runAgentLoopContinue(
 	const newMessages: AgentMessage[] = [];
 	const currentContext: AgentContext = { ...context };
 
-	await emit({ type: "agent_start" });
+	await withPendingRequestInput(
+		config.setPendingRequestInput,
+		{ kind: "preview", peek: () => config.steeringForSlot?.("first")?.peek() ?? [] },
+		() => emit({ type: "agent_start" }),
+	);
 	await emit({ type: "turn_start" });
 
 	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
@@ -205,7 +234,7 @@ async function runLoop(
 	streamFunction: StreamFn,
 ): Promise<void> {
 	let currentContext = initialContext;
-	const { initialQueuedInput, catchUpSteering, ...loopConfig } = initialConfig;
+	const { initialQueue, steeringForSlot, setPendingRequestInput, ...loopConfig } = initialConfig;
 	let config = loopConfig;
 	let lastCompletedTurn: PrepareNextTurnContext | undefined;
 	let receipts: ResultReceipt[] = [];
@@ -215,7 +244,13 @@ async function runLoop(
 	while (true) {
 		let preparedMessages: AgentMessage[] = [];
 		if (lastCompletedTurn) {
-			const nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
+			const turn = lastCompletedTurn;
+			const slot = pendingMessages.length === 0 ? "first" : "additional";
+			const nextTurnSnapshot = await withPendingRequestInput(
+				setPendingRequestInput,
+				{ kind: "preview", peek: () => [...pendingMessages, ...(steeringForSlot?.(slot)?.peek() ?? [])] },
+				() => config.prepareNextTurn?.(turn),
+			);
 			if (nextTurnSnapshot) {
 				currentContext = nextTurnSnapshot.context ?? currentContext;
 				preparedMessages = nextTurnSnapshot.messages ?? [];
@@ -232,11 +267,13 @@ async function runLoop(
 			}
 			// Preparation can wait on compaction. Join late steering to the selected
 			// input in all mode, without spending a second one-at-a-time slot.
-			if (pendingMessages.length === 0) {
-				pendingMessages = (await config.getSteeringMessages?.()) || [];
-			} else if (config.prepareNextTurn && !signal?.aborted) {
-				const additional = catchUpSteering?.("additional");
-				if (additional) pendingMessages = pendingMessages.concat(additional);
+			if (!signal?.aborted) {
+				if (pendingMessages.length === 0) {
+					pendingMessages = (await config.getSteeringMessages?.()) || [];
+				} else if (config.prepareNextTurn) {
+					const additional = steeringForSlot?.("additional")?.drain();
+					if (additional) pendingMessages = pendingMessages.concat(additional);
+				}
 			}
 			await emit({ type: "turn_start" });
 		}
@@ -245,25 +282,31 @@ async function runLoop(
 		for (const message of declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages])) {
 			await appendInput(message, currentContext, newMessages, emit);
 		}
-		const queuedInputSelected = pendingMessages.length > 0 || (!lastCompletedTurn && initialQueuedInput);
+		const queuedInputSelected = pendingMessages.length > 0 || (!lastCompletedTurn && initialQueue !== undefined);
 		pendingMessages = [];
 
-		let requestUpdate = await config.prepareRequest?.(
+		const slot = queuedInputSelected ? "additional" : "first";
+		const requestUpdate = await withPendingRequestInput(
+			setPendingRequestInput,
 			{
-				context: currentContext,
-				model: config.model,
-				thinkingLevel: config.reasoning ?? "off",
+				kind: "preflight",
+				peek: () => steeringForSlot?.(slot)?.peek() ?? [],
+				admit: async () => {
+					const steering = !signal?.aborted ? (steeringForSlot?.(slot)?.drain() ?? []) : [];
+					for (const message of steering) await appendInput(message, currentContext, newMessages, emit);
+					return steering;
+				},
 			},
-			signal,
+			() =>
+				config.prepareRequest?.(
+					{
+						context: currentContext,
+						model: config.model,
+						thinkingLevel: config.reasoning ?? "off",
+					},
+					signal,
+				),
 		);
-		if (requestUpdate?.finishAfterCompaction) {
-			if (!signal?.aborted) {
-				const steering = catchUpSteering?.(queuedInputSelected ? "additional" : "first");
-				for (const message of steering ?? []) await appendInput(message, currentContext, newMessages, emit);
-			}
-			const { finishAfterCompaction, ...overrides } = requestUpdate;
-			requestUpdate = { ...(await finishAfterCompaction()), ...overrides };
-		}
 		if (requestUpdate) {
 			currentContext = requestUpdate.context ?? currentContext;
 			config = {

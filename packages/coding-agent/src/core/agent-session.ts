@@ -123,6 +123,7 @@ import { captureHtmlSession, loadHtmlExport } from "./export-html.lazy.ts";
 import { compatibleFlagValues, registeredFlagTypes } from "./extensions/flags.ts";
 import {
 	type AgentActivityOutcome,
+	type AgentStartEvent,
 	type BackgroundToolMessageDetails,
 	type BackgroundToolResult,
 	type BoundaryContextPreview,
@@ -145,6 +146,7 @@ import {
 	type SessionBeforeCompactResult,
 	type SessionBeforeTreeResult,
 	type SessionBoundaryDraft,
+	type SessionCompactEvent,
 	type SessionCompactFailedEvent,
 	type SessionStartEvent,
 	type ShutdownHandler,
@@ -2066,14 +2068,17 @@ export class AgentSession {
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
 			const tooLarge =
 				"Pending media and instructions exceed the fresh context window. Switch to a larger-context model or use /tree to retry with a shorter clip, lower fps or lower resolution.";
-			const preflight = async (catalog: Model<Api>) => {
+			const selectRequestModel = async (catalog: Model<Api>) => {
 				this._requestModel = { catalog, selection };
 				// Ordinary turns have already refreshed before checking compaction. A redirect,
 				// virtual route, or retry can select a different physical API at this point.
 				if ((catalog !== this.model || failed) && usesGoogleApiSelection(catalog)) {
 					await this._refreshGoogleApi(catalog, signal);
 				}
-				const target = this._limitsModel() ?? catalog;
+				return this._limitsModel() ?? catalog;
+			};
+			const preflight = async (catalog: Model<Api>) => {
+				const target = await selectRequestModel(catalog);
 				if (target.contextWindow <= 0 || !this.settingsManager.getCompactionEnabled()) return;
 				const pending = pendingMediaTurn(projection, target, this._hiddenDeclarations);
 				if (!pending && !isVirtualModel(model)) {
@@ -2096,57 +2101,56 @@ export class AgentSession {
 				return { target, hasQueuedInputAfterCompaction };
 			};
 			const virtual = isVirtualModel(model);
-			let requestModel = model;
-			let requestThinking = thinkingLevel;
-
-			if (virtual) {
-				// Only messages the user wrote start a turn; extension messages can follow them.
-				const lastResponse = context.messages.findLastIndex((message) => message.role === "assistant");
-				const userTurn = context.messages.slice(lastResponse + 1).some((message) => message.role === "user");
-				const state = getVirtualModelState(
-					this.sessionManager.getBranch({ images: "defer" }),
-					model.provider,
-					model.id,
-				);
-				const route = await this._modelRuntime.resolveModel(model, convertToLlm(context.messages), {
+			const state = virtual
+				? getVirtualModelState(this.sessionManager.getBranch({ images: "defer" }), model.provider, model.id)
+				: undefined;
+			const resolveRoute = (userTurn: boolean) =>
+				this._modelRuntime.resolveModel(model, convertToLlm(context.messages), {
 					reason: failed ? "retry" : userTurn ? "user" : "continuation",
 					thinkingLevel,
 					signal,
 					failed,
 					state,
 				});
-				if (route.state !== undefined && route.state !== state) {
-					const data: VirtualModelStateData = { provider: model.provider, modelId: model.id, state: route.state };
-					const entry = this.sessionManager.getEntry(
-						this.sessionManager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, data),
-					);
-					if (entry) this._emit({ type: "entry_appended", entry });
-				}
-				requestModel = route.model;
-				requestThinking = route.thinkingLevel;
-			}
-
-			const finish = () => ({
-				...previous,
-				context: virtual ? this._projectRoutedModelPrompt(context, model, requestModel) : context,
-				model: requestModel,
-				thinkingLevel: requestThinking,
-			});
-			const compaction = await preflight(requestModel);
-			if (!compaction) return finish();
-			const { target, hasQueuedInputAfterCompaction } = compaction;
-			const finishAfterCompaction = async () => {
-				// Journal late steering before rebuilding and checking the request against the same physical model.
+			// Only messages the user wrote start a turn; extension messages can follow them.
+			const lastResponse = virtual ? context.messages.findLastIndex((message) => message.role === "assistant") : -1;
+			let route = virtual
+				? await resolveRoute(context.messages.slice(lastResponse + 1).some((message) => message.role === "user"))
+				: undefined;
+			const compaction = await preflight(route?.model ?? model);
+			if (compaction) {
+				const steering = compaction.hasQueuedInputAfterCompaction
+					? await this.agent.admitPendingRequestSteering()
+					: [];
+				// Journal late steering before rebuilding the request. A new user message may
+				// need a different physical model; only the final route updates router state.
 				({ previous, context, projection } = await prepare());
+				let target = compaction.target;
+				if (route && steering.some((message) => message.role === "user")) {
+					const preflightModel = route.model;
+					route = await resolveRoute(true);
+					if (route.model !== preflightModel) target = await selectRequestModel(route.model);
+				}
 				const pending = pendingMediaTurn(projection, target, this._hiddenDeclarations);
 				if (pending) {
 					const projected = estimateProjectedContextTokens(projection, this._hiddenDeclarations, target).tokens;
 					const variableTokens = pending.tokens - pending.knownTokens;
 					if (projected - variableTokens > target.contextWindow) throw new Error(tooLarge);
 				}
-				return finish();
+			}
+			if (route?.state !== undefined && route.state !== state) {
+				const data: VirtualModelStateData = { provider: model.provider, modelId: model.id, state: route.state };
+				const entry = this.sessionManager.getEntry(
+					this.sessionManager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, data),
+				);
+				if (entry) this._emit({ type: "entry_appended", entry });
+			}
+			return {
+				...previous,
+				context: route ? this._projectRoutedModelPrompt(context, model, route.model) : context,
+				model: route?.model ?? model,
+				thinkingLevel: route?.thinkingLevel ?? thinkingLevel,
 			};
-			return hasQueuedInputAfterCompaction ? { finishAfterCompaction } : await finishAfterCompaction();
 		};
 	}
 
@@ -2510,13 +2514,27 @@ export class AgentSession {
 		if (entry?.type !== "compaction") throw new Error("Completed compaction is missing from the session branch");
 		// Publish in journal order. Hooks can append visible entries before compaction_end releases queued prompts.
 		this._emit({ type: "entry_appended", entry });
-		await this._extensionRunner.emit({
+		await this._emitWithPendingRequestInput({
 			type: "session_compact",
 			compactionEntry: entry,
 			fromExtension,
 			reason,
 			willRetry,
 		});
+	}
+
+	private async _emitWithPendingRequestInput(event: AgentStartEvent | SessionCompactEvent): Promise<void> {
+		let agent: Agent | undefined = this.agent;
+		try {
+			await this._extensionRunner.emit({
+				...event,
+				get pendingMessages() {
+					return agent?.peekPendingRequestInput();
+				},
+			});
+		} finally {
+			agent = undefined;
+		}
 	}
 
 	private async _emitSessionCompactFailed(event: Omit<SessionCompactFailedEvent, "type">): Promise<void> {
@@ -2830,7 +2848,7 @@ export class AgentSession {
 	private async _emitExtensionEvent(event: AgentEvent): Promise<void> {
 		if (event.type === "agent_start") {
 			this._turnIndex = 0;
-			await this._extensionRunner.emit({ type: "agent_start" });
+			await this._emitWithPendingRequestInput({ type: "agent_start" });
 		} else if (event.type === "agent_end") {
 			await this._extensionRunner.emit({ type: "agent_end", messages: event.messages });
 		} else if (event.type === "turn_start") {

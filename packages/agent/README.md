@@ -131,7 +131,7 @@ agent.prepareRequest = async ({ context }) => ({
 });
 ```
 
-Ordinary `prepareRequest` work does not poll queues. Steering queued while it runs waits for the next normal steering poll. If Fitch Pi's coding agent commits automatic compaction while preparing a request, it can admit late steering before rebuilding the request on the same model.
+Ordinary `prepareRequest` work does not poll queues. Steering queued while it runs waits for the next normal steering poll. If Fitch Pi's coding agent commits automatic compaction while preparing a request, it can admit late steering before rebuilding the request. When the new input comes from the user, a selected virtual model can choose a new physical model for that request.
 
 `finishTurn` runs after the assistant and all tool results are finalized, but before `turn_end`. It runs for normal, error, and aborted responses:
 

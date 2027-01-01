@@ -333,6 +333,13 @@ describe("media compaction", () => {
 				],
 			});
 			try {
+				const prepareRequest = harness.session.agent.prepareRequest;
+				expect(prepareRequest).toBeDefined();
+				harness.session.agent.prepareRequest = async (request, signal) => {
+					const update = await prepareRequest?.(request, signal);
+					const context = update?.context ?? request.context;
+					return { ...update, context: { ...context, messages: context.messages.slice() } };
+				};
 				let delivered: Message[] = [];
 				harness.setResponses([
 					fauxAssistantMessage("old answer"),

@@ -29,6 +29,7 @@ import type {
 	BeforeToolCallContext,
 	BeforeToolCallResult,
 	FinishTurn,
+	PendingRequestInput,
 	PrepareNextTurnContext,
 	PrepareRequest,
 	QueueMode,
@@ -237,6 +238,7 @@ export class Agent {
 	private readonly listeners = new Set<(event: AgentEvent, signal: AbortSignal) => Promise<void> | void>();
 	private readonly steeringQueue: PendingMessageQueue;
 	private readonly followUpQueue: PendingMessageQueue;
+	private pendingRequestInput?: PendingRequestInput;
 	private steeringWakeup?: AbortController;
 	private steeringRevision = 0;
 	private readonly submissions = new Map<
@@ -480,6 +482,19 @@ export class Agent {
 		return { steering: this.steeringQueue.snapshot(), followUp: this.followUpQueue.snapshot() };
 	}
 
+	/** @internal Read the next unjournaled input during an awaited startup or preparation callback. */
+	peekPendingRequestInput(): readonly AgentMessage[] | undefined {
+		return this.signal?.aborted ? undefined : this.pendingRequestInput?.peek();
+	}
+
+	/** @internal Admit late steering once after automatic request-preflight compaction commits. */
+	async admitPendingRequestSteering(): Promise<readonly AgentMessage[]> {
+		const input = this.pendingRequestInput;
+		if (input?.kind !== "preflight") return [];
+		this.pendingRequestInput = undefined;
+		return await input.admit();
+	}
+
 	restoreQueuedMessages(queues: { steering: AgentMessage[]; followUp: AgentMessage[] }): void {
 		this.beforeMutation?.();
 		if (this.activeRun) throw new Error("Cannot restore queues during an active run");
@@ -665,11 +680,14 @@ export class Agent {
 				}
 				return this.steeringQueue.drain();
 			},
-			initialQueuedInput: initialQueue !== undefined,
-			catchUpSteering: (slot) =>
+			initialQueue,
+			steeringForSlot: (slot) =>
 				(slot === "first" || this.steeringQueue.mode === "all") && this.steeringQueue.hasItems()
-					? this.steeringQueue.drain()
+					? this.steeringQueue
 					: undefined,
+			setPendingRequestInput: (input) => {
+				this.pendingRequestInput = input;
+			},
 			getFollowUpMessages: async () => this.followUpQueue.drain(),
 		};
 	}

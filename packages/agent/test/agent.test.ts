@@ -740,6 +740,30 @@ describe("Agent", () => {
 		expect(sawAbortSignal).toBe(true);
 	});
 
+	it("keeps steering queued when stopping during next-turn preparation", async () => {
+		const late = createUserMessage("queued during compaction");
+		const agent = new Agent({
+			initialState: { tools: [createTool("noop")] },
+			steeringMode: "all",
+			prepareNextTurn: () => {
+				agent.steer(late);
+				agent.abort();
+			},
+			streamFn: (_model, _context, options) =>
+				options?.signal?.aborted
+					? createErrorStream({ ...createTextAssistantMessage("aborted"), stopReason: "aborted" }, "aborted")
+					: createDoneStream(
+							createAssistantToolUseMessage([{ type: "toolCall", id: "tool-1", name: "noop", arguments: {} }]),
+							"toolUse",
+						),
+		});
+
+		await agent.prompt("start");
+
+		expect(agent.getQueuedMessages().steering).toEqual([late]);
+		expect(agent.state.messages).not.toContain(late);
+	});
+
 	it.each(["all", "one-at-a-time"] as const)(
 		"keeps a selected follow-up first with %s steering",
 		async (steeringMode) => {

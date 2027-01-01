@@ -594,6 +594,8 @@ pi.on("session_compact_failed", async (event, ctx) => {
 });
 ```
 
+In Fitch Pi, `session_compact` exposes `event.pendingMessages?: readonly AgentMessage[]` when the agent loop is already preparing the next request. It previews input selected for that request that is not yet in the session journal. It can include a selected follow-up and eligible steering, but excludes input already journaled and follow-ups still waiting their turn. Read it during the handler. `undefined` means there is no active preview; `[]` means no unjournaled input is selected.
+
 #### session_before_tree / session_tree
 
 Fired on `/tree` navigation. See [Sessions](sessions.md) for tree navigation concepts.
@@ -741,6 +743,8 @@ Inside `before_agent_start`, `event.systemPrompt` and `ctx.getSystemPrompt()` bo
 #### agent_start / agent_end / agent_before_settle / agent_settled
 
 `agent_start` fires when a low-level agent run begins. `agent_end` fires when that run ends, but Pi may still auto-retry, auto-compact and retry, or continue with queued follow-up messages. `agent_before_settle` is the final actionable boundary: it can append session entries and request one continuation. `agent_settled` is final and notification-only; use it for status integrations that need to know Pi will not continue running automatically.
+
+In Fitch Pi, `agent_start` exposes the same optional `event.pendingMessages` preview for the startup batch and eligible steering. Read the latest preview inside the handler: earlier handlers may have queued more input. Use it in place of older pending-input estimates, not in addition to them.
 
 ```typescript
 pi.on("agent_start", async (_event, ctx) => {});

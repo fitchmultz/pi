@@ -988,6 +988,8 @@ export interface SessionCompactEvent {
 	type: "session_compact";
 	compactionEntry: CompactionEntry;
 	fromExtension: boolean;
+	/** Unjournaled input selected for the next request, when already preparing it. Read during the handler. */
+	readonly pendingMessages?: readonly AgentMessage[];
 	/** What triggered the compaction: manual /compact, the context threshold, or context overflow recovery */
 	reason: "manual" | "threshold" | "overflow";
 	/** True when the aborted turn is retried after this compaction (overflow recovery) */
@@ -1179,6 +1181,8 @@ export type BeforeAgentStartEvent = BeforeAgentStartUserEvent | BeforeAgentStart
 /** Fired when an agent loop starts */
 export interface AgentStartEvent {
 	type: "agent_start";
+	/** Unjournaled startup input and eligible steering. Read during the handler. */
+	readonly pendingMessages?: readonly AgentMessage[];
 }
 
 /** Fired when an agent loop ends */
