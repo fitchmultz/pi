@@ -1,5 +1,6 @@
 // Live Darwin path registrations and their logical invalidations.
 import { createHook } from "node:async_hooks";
+import { once } from "node:events";
 import {
 	appendFileSync,
 	chmodSync,
@@ -12,6 +13,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -55,6 +57,155 @@ async function changesAtCheckpoint(barrier: string, changed: string[]): Promise<
 }
 
 describe.skipIf(!DARWIN_PATH_WATCH_AVAILABLE)("Darwin path topology", () => {
+	it("observes an existing UNIX socket as a direct edge without reporting sibling writes", () =>
+		withGuard(async (root, guard, changed, uncertain) => {
+			const socket = join(root, "s");
+			const barrier = join(root, "b");
+			writeFileSync(barrier, "");
+			const server = createServer();
+			try {
+				await once(server.listen(socket), "listening");
+				guard.sync([socket, barrier]);
+				writeFileSync(join(root, "sibling"), "");
+				expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set());
+				expect(uncertain).toEqual([]);
+
+				await once(server.close(), "close");
+				expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([socket]));
+				guard.sync([socket, barrier]);
+				await once(server.listen(socket), "listening");
+				expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set([socket]));
+				guard.sync([socket, barrier]);
+				writeFileSync(join(root, "another sibling"), "");
+				expect(await changesAtCheckpoint(barrier, changed)).toEqual(new Set());
+				expect(uncertain).toEqual([]);
+			} finally {
+				if (server.listening) {
+					await once(server.close(), "close");
+				}
+			}
+		}));
+
+	it("does not keep a registration when an init hook closes its opener and arms a peer", () =>
+		withGuard(async (root, opener, changed) => {
+			const file = join(root, "file");
+			writeFileSync(file, "");
+			const registered = new Set<number>();
+			const seen: string[] = [];
+			const peer = new DarwinPathWatcher(
+				(paths) => seen.push(...paths),
+				(error) => {
+					throw error;
+				},
+			);
+			const hook = createHook({
+				init(id, type) {
+					if (type !== "DarwinPathWatch") {
+						return;
+					}
+					registered.add(id);
+					if (registered.size === 1) {
+						opener.close();
+						peer.sync([file]);
+					}
+				},
+				destroy(id) {
+					registered.delete(id);
+				},
+			}).enable();
+			try {
+				opener.sync([file]);
+				appendFileSync(file, "peer only");
+				await waitFor(() => expect(seen).toEqual([file]));
+				expect(changed).toEqual([]);
+				peer.close();
+				await waitFor(() => expect(registered.size).toBe(0));
+			} finally {
+				hook.disable();
+				peer.close();
+			}
+		}));
+
+	it.skipIf(process.getuid?.() === 0)("revalidates access for a subscriber joining after chmod", () =>
+		withGuard(async (root, guard, changed) => {
+			const file = join(root, "file");
+			writeFileSync(file, "");
+			guard.sync([file]);
+			const peer = new DarwinPathWatcher(
+				() => {},
+				(error) => {
+					throw error;
+				},
+			);
+			try {
+				chmodSync(file, 0);
+				expect(() => peer.sync([file])).toThrow(expect.objectContaining({ code: "EACCES" }));
+				chmodSync(file, 0o600);
+				peer.sync([file]);
+				appendFileSync(file, "original coverage survives");
+				await waitFor(() => expect(changed).toEqual([file]));
+			} finally {
+				peer.close();
+			}
+		}),
+	);
+
+	it.skipIf(process.getuid?.() === 0).each(["Microtask", "Timeout"])(
+		"keeps the routes installed by a reentrant %s init hook",
+		(resource) =>
+			withGuard(async (root, checkpoint, changed) => {
+				const file = join(root, "file");
+				const other = join(root, "other");
+				const barrier = join(root, "barrier");
+				for (const path of [file, other, barrier]) {
+					writeFileSync(path, "");
+				}
+				checkpoint.sync([barrier]);
+				const seen: string[] = [];
+				const guard = new DarwinPathWatcher(
+					(paths) => seen.push(...paths),
+					(error) => {
+						throw error;
+					},
+					"best-effort-files",
+				);
+				if (resource === "Timeout") {
+					chmodSync(file, 0);
+				} else {
+					guard.sync([file]);
+					const replacement = join(root, "replacement");
+					writeFileSync(replacement, "replacement");
+					renameSync(replacement, file);
+				}
+				let initialized: number | undefined;
+				let destroyed = false;
+				const hook = createHook({
+					init(id, type) {
+						if (type === resource && initialized === undefined) {
+							initialized = id;
+							guard.sync([other]);
+						}
+					},
+					destroy(id) {
+						if (id === initialized) {
+							destroyed = true;
+						}
+					},
+				}).enable();
+				try {
+					guard.sync([file]);
+					expect(initialized).toBeDefined();
+					appendFileSync(other, "still covered");
+					await changesAtCheckpoint(barrier, changed);
+					expect(seen).toEqual([other]);
+					await waitFor(() => expect(destroyed).toBe(true));
+				} finally {
+					hook.disable();
+					guard.close();
+				}
+			}),
+	);
+
 	it("reports direct entries through an alias without routing changes to other roles on the same vnode", () =>
 		withGuard(async (root, guard, changed) => {
 			const dir = join(root, "actual");

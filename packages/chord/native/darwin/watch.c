@@ -27,6 +27,7 @@ struct binding {
 struct queue {
     binding *owner;
     uv_poll_t *poll;
+    napi_async_context context;
     int fd;
     uint64_t cookie;
     size_t capacity;
@@ -42,8 +43,6 @@ struct registration {
     uint64_t cookie;
     napi_ref callback;
     napi_ref close_function;
-    napi_async_context context;
-    bool dispatching;
 };
 
 enum {
@@ -103,6 +102,7 @@ static void finish_cleanup(binding *state) {
 static void poll_closed(uv_handle_t *handle) {
     queue *current = uv_handle_get_data(handle);
     binding *state = current->owner;
+    if (current->context != NULL) (void)napi_async_destroy(state->env, current->context);
     free(current->by_fd);
     free(current);
     free(handle);
@@ -151,11 +151,13 @@ static int start_queue(binding *state) {
     return 0;
 }
 
-static void destroy_context(napi_env env, registration *watch) {
-    if (watch->context != NULL) {
-        (void)napi_async_destroy(env, watch->context);
-        watch->context = NULL;
-    }
+static napi_status prepare_queue_context(queue *current) {
+    if (current->context != NULL) return napi_ok;
+    /* Initialize from libuv dispatch, never from the async context of the subscriber opening an fd. */
+    napi_env env = current->owner->env;
+    napi_value resource_name;
+    const napi_status status = napi_create_string_utf8(env, "DarwinPathWatchQueue", NAPI_AUTO_LENGTH, &resource_name);
+    return status == napi_ok ? napi_async_init(env, NULL, resource_name, &current->context) : status;
 }
 
 static void unwatch(registration *watch) {
@@ -169,7 +171,6 @@ static void unwatch(registration *watch) {
     watch->watch_queue = NULL;
     (void)close(watch->fd); /* Also deletes its EVFILT_VNODE knote. */
     if (current->head == NULL) stop_queue(current);
-    if (!watch->dispatching) destroy_context(env, watch);
     (void)napi_delete_reference(env, watch->callback);
     (void)napi_delete_reference(env, watch->close_function);
 }
@@ -189,8 +190,8 @@ static void finalize_watch(napi_env env, void *data, void *hint) {
     free(data);
 }
 
-static void notify(registration *watch, bool identity, int error) {
-    napi_env env = watch->watch_queue->owner->env;
+static void notify(queue *current, registration *watch, bool identity, int error) {
+    napi_env env = current->owner->env;
     napi_handle_scope scope;
     if (napi_open_handle_scope(env, &scope) != napi_ok) {
         if (error != 0) unwatch(watch);
@@ -206,13 +207,13 @@ static void notify(registration *watch, bool identity, int error) {
         && napi_get_boolean(env, identity, &args[0]) == napi_ok
         && (error == 0 || system_error(env, error, &args[1]) == napi_ok);
     if (ready) {
-        /* The local resource keeps the registration alive across close, GC, and re-entry. */
-        watch->dispatching = true;
+        /* The local resource keeps the registration alive even if an init hook closes it. */
+        napi_status status = prepare_queue_context(current);
+        const bool active = watch->watch_queue != NULL;
         if (error != 0) unwatch(watch);
-        const napi_status status = napi_make_callback(env, watch->context, receiver, callback,
-            error == 0 ? 1U : 2U, args, NULL);
-        if (watch->watch_queue == NULL) destroy_context(env, watch);
-        watch->dispatching = false;
+        if (status == napi_ok && active) {
+            status = napi_make_callback(env, current->context, receiver, callback, error == 0 ? 1U : 2U, args, NULL);
+        }
         if (status == napi_pending_exception) {
             bool pending;
             napi_value exception;
@@ -230,7 +231,7 @@ static void notify(registration *watch, bool identity, int error) {
 static void fail_queue(queue *current, int error) {
     /* Detach before calling JS so recovery can start a new queue immediately. */
     stop_queue(current);
-    while (current->head != NULL) notify(current->head, false, error);
+    while (current->head != NULL) notify(current, current->head, false, error);
 }
 
 static void poll_ready(uv_poll_t *handle, int status, int events) {
@@ -256,12 +257,12 @@ static void poll_ready(uv_poll_t *handle, int status, int events) {
         if (watch == NULL || watch->cookie != event->udata) continue;
         if (event->flags & EV_ERROR) {
             const int error = event->data == 0 ? EIO : (int)event->data;
-            notify(watch, false, uv_translate_sys_error(error));
+            notify(current, watch, false, uv_translate_sys_error(error));
         } else if (event->fflags & NOTE_REVOKE) {
             /* REVOKE also removes the kernel registration. Never leave a dead watch armed. */
-            notify(watch, true, -ESTALE);
+            notify(current, watch, true, -ESTALE);
         } else if (event->fflags & (topology_notes | file_change_notes)) {
-            notify(watch, (event->fflags & topology_notes) != 0, 0);
+            notify(current, watch, (event->fflags & topology_notes) != 0, 0);
         }
     }
 }
@@ -351,9 +352,6 @@ static napi_status create_watch_handle(napi_env env, registration *watch, napi_v
     *owned_by_close = true;
     status = napi_create_reference(env, close_function, 1, &watch->close_function);
     if (status == napi_ok) status = napi_create_reference(env, callback, 1, &watch->callback);
-    napi_value resource_name;
-    if (status == napi_ok) status = napi_create_string_utf8(env, "DarwinPathWatch", NAPI_AUTO_LENGTH, &resource_name);
-    if (status == napi_ok) status = napi_async_init(env, NULL, resource_name, &watch->context);
     napi_value dev;
     napi_value ino;
     if (status == napi_ok) status = napi_create_bigint_int64(env, opened->st_dev, &dev);
@@ -412,7 +410,6 @@ static napi_value watch_path(napi_env env, napi_callback_info info) {
         if (state->active != NULL && state->active->head == NULL) stop_queue(state->active);
     }
     (void)close(fd);
-    destroy_context(env, watch);
     if (watch->callback != NULL) (void)napi_delete_reference(env, watch->callback);
     if (watch->close_function != NULL) (void)napi_delete_reference(env, watch->close_function);
     if (!owned_by_close) free(watch);
@@ -427,15 +424,13 @@ NAPI_MODULE_INIT() {
     if (state == NULL) return throw_system_error(env, UV_ENOMEM);
     state->env = env;
     napi_status status = napi_get_uv_event_loop(env, &state->loop);
-    napi_value function;
-    if (status == napi_ok) status = napi_create_function(env, "watch", NAPI_AUTO_LENGTH, watch_path, state, &function);
     if (status == napi_ok) status = napi_add_async_cleanup_hook(env, cleanup_binding, state, NULL);
     if (status != napi_ok) {
         free(state);
         return api_failure(env, status);
     }
     const napi_property_descriptor property = {
-        .utf8name = "watch", .value = function, .attributes = napi_default_jsproperty,
+        .utf8name = "watch", .method = watch_path, .data = state, .attributes = napi_default_jsproperty,
     };
     status = napi_define_properties(env, exports, 1, &property);
     return status == napi_ok ? exports : api_failure(env, status);
