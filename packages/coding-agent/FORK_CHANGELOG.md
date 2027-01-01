@@ -14,6 +14,8 @@
 
 ### Added
 
+- In fullscreen, tap a queued or unsent message to bring all editable messages back into the editor without interrupting the current response. For a single editable message, the preview and `Edit` or `Recover` action share one line.
+- SDK hosts can import [`codemodeRenderers`](docs/sdk.md#codemode-mcp) from the package root to display live or replayed Codemode calls without registering the tool.
 - Added optional [`MessageOrigin`](docs/message-types.md#messageorigin) (`origin?: { kind, name? }`) across `UserMessage`, `CustomMessage`, `CustomMessageEntry`, `prompt`/`steer`/`followUp`/`sendUserMessage`, RPC commands, and `ctx.inputOrigin`. Model requests project compact sender wrappers for nonhuman origins without altering saved messages, UI display, or unprefixed direct human input. TUI editor submits attribute `{ kind: "human" }`, programmatic `ctx.ui.runSlashCommand()` attributes `{ kind: "extension" }`, RPC defaults omitted origins to `{ kind: "client" }`, and CLI startup/print inputs default omitted origins to `{ kind: "unknown" }`.
 - Export `isSkippedAssistantTurn` from the SDK so transcript consumers can share Pi's provider replay rules.
 - Aborted `agent_settled` extension events report which custom messages Pi still holds, so extensions can recover withdrawn messages without duplicating retained ones.
@@ -92,6 +94,10 @@
 
 ### Changed
 
+- The fullscreen `Latest` button appears above the editor while you read earlier messages, leaving transcript text unobscured.
+- Shell tool calls and interactive `!` and `!!` commands show syntax highlighting. `read` highlights leading YAML metadata in Markdown files separately from the body.
+- Compact Codemode cards summarize nested calls and surface active or failed calls first. Expanded cards show call arguments and errors separately from script output.
+- The footer shows only the final name in structured account model, router, and deployment IDs, including the destination of a virtual model.
 - Default `steeringMode` to `"all"` so queued steering messages drain together in FIFO order at the next steering boundary, while `followUpMode` keeps `"one-at-a-time"` and explicit settings, `Alt+Enter`, and queue editing stay intact. Omitting `streamingBehavior` or `deliverAs` while busy now defaults to queued steering across `prompt()`, RPC, and extension sends; pass `rejectWhenBusy: true` when idle-only behavior is required.
 - Aligned fork quality gates, documentation, and repository records with FitchHub Agentic Engineering Baseline `v1.8` and Strict Oxlint `v6.4` (`oxlint@1.100.0`, `.fitchhub/standards-record.json`, byte/line size caps, Tier 1 upstream diff guard, and SHA-pinned workflow verification).
 - Foreground `bash` and `powershell` searches default to 30 seconds and cap explicit timeouts at 60 seconds; builds and other commands keep their existing limits. Local `grep` and `find` searches default to 30 seconds (configurable with the SDK's `timeoutSeconds` option), stop the whole search process group on timeout, cancellation, or an early result limit, and explain how to narrow a timed-out search.
@@ -163,6 +169,7 @@
 
 ### Fixed
 
+- Long drafts keep both editor borders and their overflow indicators visible when the fullscreen editor is squeezed by a short terminal or widgets.
 - Interrupted and empty truncated replies no longer inflate context estimates or displace recent tool calls and results. Automatic recovery after an empty truncated reply keeps the current request and its attachments.
 - In `"all"` mode, corrections accepted during automatic compaction and turn preparation reach the first eligible request in queue order. Extensions can add ready reports after those corrections. `"one-at-a-time"` keeps a single slot even when a queued follow-up starts the run.
 - Automatic compaction uses the routed model's reserve and retention settings. Pi rechecks the route after applying user corrections and budgets the request prepared by SDK middleware.

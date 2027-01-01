@@ -8,6 +8,7 @@ import { initTheme, theme } from "../src/core/theme/theme.ts";
 import { executeCodemode } from "../src/extensions/codemode/execute.ts";
 import { codemodeBackgroundMessageRenderer, codemodeRenderers } from "../src/extensions/codemode/renderer.ts";
 import type { CodemodeToolDetails } from "../src/extensions/codemode/tool.ts";
+import { codemodeRenderers as exportedCodemodeRenderers } from "../src/index.ts";
 import { keyHint, keyText } from "../src/modes/interactive/components/keybinding-hints.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 
@@ -52,18 +53,29 @@ describe("codemode renderer", () => {
 	beforeAll(() => initTheme("dark"));
 	afterEach(() => vi.useRealTimers());
 
+	it("exports the renderer for other SDK transcript consumers", () => {
+		expect(exportedCodemodeRenderers).toBe(codemodeRenderers);
+	});
+
 	it("hides the script header and shows the output", () => {
 		const text = render({
 			content: [
 				{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" },
 				{ type: "text", text: "hello" },
 			],
-			details: { calls: [{ id: "call/1", name: "read", args: '{"path":"a"}', status: "ok", durationMs: 5 }] },
+			details: {
+				calls: [
+					{ id: "call/1", name: "read", args: '{"path":"a"}', status: "ok", durationMs: 5 },
+					{ id: "call/2", name: "intercom", args: '{"action":"list","children":true}', status: "ok" },
+				],
+			},
 		});
-		expect(text).toBe('✓ read {"path":"a"} 5ms\n\nhello');
+		expect(text).toBe("Calls (2)\n✓ read a 5ms\n✓ intercom list children=true\n\nOutput\nhello");
 	});
 
 	it("shows the script failure ahead of successful calls and partial output in compact view", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
 		const component = new ToolExecutionComponent(
 			"codemode",
 			"call",
@@ -79,7 +91,7 @@ describe("codemode renderer", () => {
 		};
 		component.markExecutionStarted();
 		component.updateResult({ content: [], details, isError: false }, true);
-		expect(rows()).toEqual(["codemode", '✓ read {"path":"a"} 5ms']);
+		expect(rows()).toEqual(["codemode read · 1 ok · Elapsed 0.0s", "✓ read a 5ms"]);
 		component.updateResult({
 			content: [
 				{ type: "text", text: "Script failed\nWall time 0.1 seconds\nOutput:\n" },
@@ -92,11 +104,141 @@ describe("codemode renderer", () => {
 			isError: true,
 			durationMs: 100,
 		});
-		expect(rows()).toEqual(["codemode", "✗ Error: missing sample"]);
+		expect(rows()[0]).toMatch(/^codemode failed read · 1 ok/);
+		expect(rows()[1]).toBe("✗ Error: missing sample");
 		component.setExpanded(true);
 		expect(rows()).toEqual(
-			expect.arrayContaining(['✓ read {"path":"a"} 5ms', "partial output", "Error: missing sample", "Took 0.1s"]),
+			expect.arrayContaining(["✓ read a 5ms", "partial output", "Error: missing sample", "Took 0.1s"]),
 		);
+	});
+
+	it("summarizes running and completed multi-call work cleanly in narrow compact view without raw JSON", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const code = [
+			'// @options: {"timeout_ms": 60000}',
+			"// Check dirty git repos",
+			"const main = `node <<'JS'",
+			"const dirs = run('fd', ['-H', '.git']);",
+			"JS`;",
+			"await show(tools.bash({ command: main, timeout: 28 }), tools.read({ path: 'truesight/.cursor/.git', limit: 1 }));",
+		].join("\n");
+		const component = new ToolExecutionComponent(
+			"codemode",
+			"call",
+			{ code },
+			{ compactView: true },
+			codemodeRenderers,
+			{ requestRender() {} } as TUI,
+			"/",
+		);
+		const rows = (width = 58) => component.render(width).map((line) => stripTerminalSequences(line).trim());
+
+		component.markExecutionStarted();
+		component.updateResult(
+			{
+				content: [],
+				details: {
+					calls: [
+						{
+							id: "call/0",
+							name: "bash",
+							args: '{"command":"git status --porcelain\\necho done"}',
+							status: "running",
+						},
+						...Array.from({ length: 9 }, (_, i) => ({
+							id: `call/${i + 1}`,
+							name: "read",
+							args: `{"path":"src/file-${i}.ts"}`,
+							status: "ok" as const,
+							durationMs: 4,
+						})),
+					],
+				},
+				isError: false,
+			},
+			true,
+		);
+		vi.advanceTimersByTime(3_000);
+		// Keep the running call visible even though it is older than the recent calls preview.
+		expect(rows()).toEqual([
+			"codemode bash, read · 1 running, 9 ok · Elapsed 3.0s",
+			"… bash git status --porcelain …",
+		]);
+
+		// Completed with truncated multiline bash JSON and a ranged read call: no raw JSON blobs.
+		const finalResult = {
+			content: [
+				{ type: "text" as const, text: "Script completed\nWall time 2.8 seconds\nOutput:\n" },
+				{ type: "text" as const, text: "==> text 1/2 <==\n[152,[],50]\n==> text 2/2 <==\nno gitdir pointer" },
+			],
+			details: {
+				calls: [
+					{
+						id: "call/1",
+						name: "bash",
+						args: "{\"command\":\"node <<'JS'\\nconst {execFileSync:run}=require('node:child_process');\\nconst dirs=run('fd',['-...",
+						status: "ok" as const,
+						durationMs: 2810,
+					},
+					{
+						id: "call/2",
+						name: "read",
+						args: '{"path":"truesight/.cursor/.git","limit":1}',
+						status: "ok" as const,
+						durationMs: 14,
+					},
+				],
+			},
+			isError: false,
+			durationMs: 2840,
+		};
+		const saved = structuredClone(finalResult);
+		component.updateResult(finalResult, false);
+		expect(rows()).toEqual(["codemode bash, read · 2 ok · Took 2.8s", "✓ bash node <<'JS' … 2.8s"]);
+		expect(finalResult).toEqual(saved);
+
+		component.setExpanded(true);
+		const expanded = stripTerminalSequences(component.render(120).join("\n"));
+		expect(expanded).toContain("Calls (2)");
+		expect(expanded).toContain("✓ bash node <<'JS' 2.8s");
+		expect(expanded).toContain("const {execFileSync:run}=require('node:child_process');");
+		expect(expanded).toContain("✓ read truesight/.cursor/.git:1-1 14ms");
+		expect(expanded).not.toContain('{"command"');
+		expect(expanded).not.toContain('{"path"');
+		expect(expanded).toContain("Output");
+		expect(expanded).toContain("==> text 1/2 <==");
+		expect(expanded).toContain("no gitdir pointer");
+	});
+
+	it("preserves output and falls back to script intent when details are missing on replay", () => {
+		const component = new ToolExecutionComponent(
+			"codemode",
+			"replay",
+			{ code: '// @options: {"timeout_ms": 5000}\n// Inspect the index\nawait tools.read({ path: "a.ts" });' },
+			{ compactView: true },
+			codemodeRenderers,
+			{ requestRender() {} } as TUI,
+			"/",
+		);
+		component.updateResult(
+			{
+				content: [
+					{ type: "text", text: "Script completed\nWall time 0.2 seconds\nOutput:\n" },
+					{ type: "text", text: "a.ts:1: foo" },
+				],
+				details: undefined,
+				isError: false,
+				durationMs: 200,
+			},
+			false,
+		);
+		const compact = component.render(60).map((line) => stripTerminalSequences(line).trim());
+		expect(compact).toEqual(["codemode · Inspect the index · Took 0.2s", "a.ts:1: foo"]);
+		component.setExpanded(true);
+		const expanded = stripTerminalSequences(component.render(100).join("\n"));
+		expect(expanded).toContain("Output");
+		expect(expanded).toContain("a.ts:1: foo");
 	});
 
 	it("keeps the real failure when only quoted error labels survive truncation", async () => {
@@ -160,6 +302,7 @@ throw new Error("real failure\\n" + "y".repeat(500) + "\\nScript error:\\nQuoted
 		});
 		expect(text).toBe(
 			[
+				"Calls (3)",
 				"✓ models.classify scorer/judge 5ms $0.000013",
 				"✓ models.classify scorer/judge 5ms $0.02",
 				"✓ models.classify scorer/judge 5ms",
@@ -244,8 +387,6 @@ throw new Error("real failure\\n" + "y".repeat(500) + "\\nScript error:\\nQuoted
 			.map((line) => line.trimEnd())
 			.join("\n")
 			.trim();
-		expect(text).toBe(
-			'codemode background completed call\n\n✓ read {"path":"a"} 5ms\n\nScript completed\nWall time 0.1 seconds\nOutput:\nhello',
-		);
+		expect(text).toBe("codemode background completed call · 0.1s\n\nCalls (1)\n✓ read a 5ms\n\nOutput\nhello");
 	});
 });

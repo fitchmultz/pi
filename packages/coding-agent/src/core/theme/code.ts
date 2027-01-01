@@ -5,7 +5,7 @@ export type { Theme };
 // Tool definitions expose synchronous renderers in every host. Use plain text until the interactive
 // theme, HTML export or the full SDK supplies the syntax engine. Its language count invalidates old rows.
 interface CodeRenderer {
-	highlight: (code: string, language?: string) => string[];
+	highlight: (code: string, language?: string, startsAtFirstLine?: boolean) => string[];
 	languageCount: () => number;
 }
 
@@ -31,13 +31,14 @@ export class CodeHighlighter {
 	private last?: {
 		code: string;
 		lang: string | undefined;
+		startsAtFirstLine: boolean;
 		theme: Theme | undefined;
 		languageCount: number;
 		lines: readonly string[];
 	};
 
 	/** Like {@link highlightCode}. The result is shared with later calls, so callers must not modify it. */
-	highlight(code: string, lang: string | undefined): readonly string[] {
+	highlight(code: string, lang: string | undefined, startsAtFirstLine = false): readonly string[] {
 		// Renderers cannot tell a theme change from any other redraw, so the highlighter checks what its result depends on.
 		const currentTheme = getGlobalTheme();
 		const languageCount = renderer.languageCount();
@@ -45,13 +46,14 @@ export class CodeHighlighter {
 		if (
 			last?.code === code &&
 			last.lang === lang &&
+			last.startsAtFirstLine === startsAtFirstLine &&
 			last.theme === currentTheme &&
 			last.languageCount === languageCount
 		) {
 			return last.lines;
 		}
-		const lines = highlightCode(code, lang);
-		this.last = { code, lang, theme: currentTheme, languageCount, lines };
+		const lines = renderer.highlight(code, lang, startsAtFirstLine);
+		this.last = { code, lang, startsAtFirstLine, theme: currentTheme, languageCount, lines };
 		return lines;
 	}
 }

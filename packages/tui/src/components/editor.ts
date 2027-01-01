@@ -3,6 +3,7 @@ import { getKeybindings } from "../keybindings.ts";
 import { decodePrintableKey, isControlCodepoint, matchesKey } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
 import {
+	type BoundedRender,
 	type Component,
 	CURSOR_MARKER,
 	type Focusable,
@@ -28,6 +29,7 @@ import { SelectList, type SelectListLayoutOptions, type SelectListTheme } from "
 
 const graphemeSegmenter = getGraphemeSegmenter();
 const wordSegmenter = getWordSegmenter();
+const EDITOR_BORDER_ROWS = 2;
 
 function hasControlChars(text: string): boolean {
 	for (let i = 0; i < text.length; i++) {
@@ -297,6 +299,8 @@ interface VisualLine {
 	text: string;
 }
 
+type EditorLayoutPass = { kind: "measure" } | { kind: "paint"; height: number };
+
 /** The wrapped rows of the text at one width, and what they were built from. */
 interface VisualLayout {
 	width: number;
@@ -397,9 +401,9 @@ export class Editor implements Component, Focusable {
 	/** Focusable interface - set by TUI when focus changes */
 	focused: boolean = false;
 
-	/** The open autocomplete menu receives fullscreen viewport keys, such as PageUp/PageDown. */
+	/** The visible autocomplete menu receives fullscreen viewport keys, such as PageUp/PageDown. */
 	get capturesViewportInput(): boolean {
-		return this.autocompleteState !== null;
+		return this.isShowingAutocomplete();
 	}
 
 	protected tui: TUI;
@@ -412,12 +416,16 @@ export class Editor implements Component, Focusable {
 	private visualLayout?: VisualLayout;
 	private renderedVisibleLineCount = 1;
 	private renderedAutocompleteHeight = 0;
+	// How much room the painted viewport can offer a menu, even before suggestions arrive.
+	private autocompleteRowBudget = Infinity;
+	private lastMaxVisibleLines?: number;
 
 	// Vertical scrolling support
 	private scrollOffset: number = 0;
 	private maxScrollOffset = 0;
 	// Keep wheel input separate from the rendered offset used to hit-test clicks.
 	private wheelScrollOffset?: number;
+	private layoutPass?: EditorLayoutPass;
 
 	// Border color (can be changed dynamically)
 	public borderColor: (str: string) => string;
@@ -670,58 +678,79 @@ export class Editor implements Component, Focusable {
 		return this.borderColor(border);
 	}
 
-	render(width: number): string[] {
+	private getWidths(width: number): { paddingX: number; contentWidth: number; layoutWidth: number } {
 		const maxPadding = Math.max(0, Math.floor((width - 1) / 2));
 		const paddingX = Math.min(this.paddingX, maxPadding);
 		const contentWidth = Math.max(1, width - paddingX * 2);
-
 		// Layout width: with padding the cursor can overflow into it,
 		// without padding we reserve 1 column for the cursor.
 		const layoutWidth = Math.max(1, contentWidth - (paddingX ? 0 : 1));
+		return { paddingX, contentWidth, layoutWidth };
+	}
 
-		// Store for cursor navigation (must match wrapping width)
-		this.lastWidth = layoutWidth;
+	private getMaxVisibleLines(maxHeight = this.tui.terminal.rows): number {
+		const terminalRows = this.tui.terminal.rows;
+		const preferred = Math.max(5, Math.floor(terminalRows * 0.3));
+		return Math.min(preferred, Math.max(1, Math.min(terminalRows, maxHeight) - EDITOR_BORDER_ROWS));
+	}
 
-		// Layout the text
+	readonly boundedRender: BoundedRender = {
+		measureHeight: (width: number): number => {
+			// Legacy render overrides may add rows. Count their output without advancing the editor viewport.
+			if (this.render !== editorRender) return this.renderForLayout(width, { kind: "measure" }).length;
+			const { contentWidth, layoutWidth } = this.getWidths(width);
+			const textHeight = this.getVisualLayout(layoutWidth).rows.length;
+			return (
+				Math.min(textHeight, this.getMaxVisibleLines()) +
+				EDITOR_BORDER_ROWS +
+				(this.autocompleteList?.render(contentWidth).length ?? 0)
+			);
+		},
+		render: (width: number, maxHeight: number): readonly string[] =>
+			this.renderForLayout(width, { kind: "paint", height: maxHeight }),
+	};
+
+	private renderForLayout(width: number, pass: EditorLayoutPass): string[] {
+		const previous = this.layoutPass;
+		this.layoutPass = pass;
+		try {
+			// A one-argument render override that calls super.render(width) also gets the active row budget.
+			return this.render(width, pass.kind === "paint" ? pass.height : undefined);
+		} finally {
+			this.layoutPass = previous;
+		}
+	}
+
+	render(width: number, maxHeight?: number): string[] {
+		maxHeight ??= this.layoutPass?.kind === "paint" ? this.layoutPass.height : undefined;
+		const { paddingX, contentWidth, layoutWidth } = this.getWidths(width);
 		const layout = this.getVisualLayout(layoutWidth);
 		const rowCount = layout.rows.length;
-
-		// Calculate max visible lines: 30% of terminal height, minimum 5 lines
-		const terminalRows = this.tui.terminal.rows;
-		const maxVisibleLines = Math.max(5, Math.floor(terminalRows * 0.3));
-
+		// Keep both borders and a draft row, then reserve one row for the selected completion before extra draft rows.
+		const linesWithMenu = this.getMaxVisibleLines(maxHeight === undefined ? undefined : maxHeight - 1);
+		const autocompleteRowBudget = Math.max(
+			0,
+			(maxHeight ?? Infinity) - Math.min(rowCount, linesWithMenu) - EDITOR_BORDER_ROWS,
+		);
+		const maxVisibleLines = this.autocompleteList ? linesWithMenu : this.getMaxVisibleLines(maxHeight);
 		const cursorLineIndex = this.findCurrentVisualLine(layout);
 		// Wheel scrolling can hide the cursor until the user resumes editing.
-		if (this.wheelScrollOffset !== undefined) {
-			this.scrollOffset = this.wheelScrollOffset;
-		} else {
-			if (cursorLineIndex < this.scrollOffset) {
-				this.scrollOffset = cursorLineIndex;
-			} else if (cursorLineIndex >= this.scrollOffset + maxVisibleLines) {
-				this.scrollOffset = cursorLineIndex - maxVisibleLines + 1;
-			}
-		}
-
-		// Clamp scroll offset to valid range
-		this.maxScrollOffset = Math.max(0, rowCount - maxVisibleLines);
-		this.scrollOffset = Math.max(0, Math.min(this.scrollOffset, this.maxScrollOffset));
-		if (this.wheelScrollOffset !== undefined) this.wheelScrollOffset = this.scrollOffset;
+		const maxScrollOffset = Math.max(0, rowCount - maxVisibleLines);
+		const cursorOffset = Math.min(
+			cursorLineIndex,
+			Math.max(this.scrollOffset, cursorLineIndex - maxVisibleLines + 1),
+		);
+		const scrollOffset = Math.max(0, Math.min(this.wheelScrollOffset ?? cursorOffset, maxScrollOffset));
 
 		// Only the visible rows become layout lines.
-		const visibleLines = this.layoutRows(
-			layout,
-			this.scrollOffset,
-			this.scrollOffset + maxVisibleLines,
-			cursorLineIndex,
-		);
-		this.renderedVisibleLineCount = visibleLines.length;
+		const visibleLines = this.layoutRows(layout, scrollOffset, scrollOffset + maxVisibleLines, cursorLineIndex);
 
 		const result: string[] = [];
 		const leftPadding = " ".repeat(paddingX);
 		const rightPadding = leftPadding;
 
 		// Render top border (with scroll indicator if scrolled down)
-		result.push(this.renderTopBorder(width, this.scrollOffset));
+		result.push(this.renderTopBorder(width, scrollOffset));
 
 		// Render each visible layout line
 		// Emit hardware cursor marker when focused so TUI can position the
@@ -771,42 +800,53 @@ export class Editor implements Component, Focusable {
 		}
 
 		// Render bottom border (with scroll indicator if more content below)
-		const linesBelow = rowCount - (this.scrollOffset + visibleLines.length);
+		const linesBelow = rowCount - (scrollOffset + visibleLines.length);
 		result.push(this.renderBottomBorder(width, linesBelow));
 
 		// Add autocomplete list if active
-		this.renderedAutocompleteHeight = 0;
-		if (this.autocompleteState && this.autocompleteList) {
-			const autocompleteResult = this.autocompleteList.render(contentWidth);
+		const autocompleteResult = this.autocompleteList?.render(contentWidth, autocompleteRowBudget) ?? [];
+		for (const line of autocompleteResult) {
+			const lineWidth = visibleWidth(line);
+			const linePadding = " ".repeat(Math.max(0, contentWidth - lineWidth));
+			result.push(`${leftPadding}${line}${linePadding}${rightPadding}`);
+		}
+
+		if (this.layoutPass?.kind !== "measure") {
+			this.lastWidth = layoutWidth;
+			this.lastMaxVisibleLines = maxVisibleLines;
+			this.maxScrollOffset = maxScrollOffset;
+			this.scrollOffset = scrollOffset;
+			if (this.wheelScrollOffset !== undefined) this.wheelScrollOffset = scrollOffset;
+			this.renderedVisibleLineCount = visibleLines.length;
 			this.renderedAutocompleteHeight = autocompleteResult.length;
-			for (const line of autocompleteResult) {
-				const lineWidth = visibleWidth(line);
-				const linePadding = " ".repeat(Math.max(0, contentWidth - lineWidth));
-				result.push(`${leftPadding}${line}${linePadding}${rightPadding}`);
-			}
+			this.autocompleteRowBudget = autocompleteRowBudget;
 		}
 
 		return result;
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		const autocompleteStartRow = this.renderedVisibleLineCount + 2;
+		const autocompleteStartRow = this.renderedVisibleLineCount + EDITOR_BORDER_ROWS;
 		if (
 			this.autocompleteState &&
 			this.autocompleteList &&
+			this.renderedAutocompleteHeight > 0 &&
 			(event.type === "wheel" ||
 				(event.y >= autocompleteStartRow && event.y < autocompleteStartRow + this.renderedAutocompleteHeight))
 		) {
 			const maxPadding = Math.max(0, Math.floor((event.width - 1) / 2));
 			const paddingX = Math.min(this.paddingX, maxPadding);
 			const contentWidth = Math.max(1, event.width - paddingX * 2);
-			const result = this.autocompleteList.handleMouse({
-				...event,
-				x: event.x - paddingX,
-				y: event.y - autocompleteStartRow,
-				width: contentWidth,
-				height: this.renderedAutocompleteHeight,
-			});
+			const result = this.autocompleteList.handleMouse(
+				{
+					...event,
+					x: event.x - paddingX,
+					y: event.y - autocompleteStartRow,
+					width: contentWidth,
+					height: this.renderedAutocompleteHeight,
+				},
+				this.autocompleteRowBudget,
+			);
 			return result ? { ...result, focus: true } : undefined;
 		}
 
@@ -923,7 +963,7 @@ export class Editor implements Component, Focusable {
 		}
 
 		// Handle autocomplete mode
-		if (this.autocompleteState && this.autocompleteList) {
+		if (this.isShowingAutocomplete() && this.autocompleteList) {
 			if (kb.matches(data, "tui.select.cancel")) {
 				this.cancelAutocomplete();
 				return;
@@ -935,7 +975,7 @@ export class Editor implements Component, Focusable {
 				kb.matches(data, "tui.select.pageUp") ||
 				kb.matches(data, "tui.select.pageDown")
 			) {
-				this.autocompleteList.handleInput(data);
+				this.autocompleteList.handleInput(data, this.autocompleteRowBudget);
 				return;
 			}
 
@@ -2069,8 +2109,7 @@ export class Editor implements Component, Focusable {
 	 */
 	private pageScroll(direction: -1 | 1): void {
 		this.lastAction = null;
-		const terminalRows = this.tui.terminal.rows;
-		const pageSize = Math.max(5, Math.floor(terminalRows * 0.3));
+		const pageSize = this.lastMaxVisibleLines ?? this.getMaxVisibleLines();
 
 		const layout = this.getVisualLayout(this.lastWidth);
 		const currentVisualLine = this.findCurrentVisualLine(layout);
@@ -2634,7 +2673,7 @@ export class Editor implements Component, Focusable {
 			return;
 		}
 
-		if (options.force && options.explicitTab && suggestions.items.length === 1) {
+		if (options.force && options.explicitTab && suggestions.items.length === 1 && this.autocompleteRowBudget > 0) {
 			this.insertCompletion(suggestions.items[0]!, suggestions.prefix);
 			if (this.onChange) this.onChange(this.getText());
 			this.tui.requestRender();
@@ -2772,7 +2811,7 @@ export class Editor implements Component, Focusable {
 	 * the list no longer fits the text (closed without a change, see currentAutocompletePrefix).
 	 */
 	private applySelectedCompletion(): "applied" | "stale" | "none" {
-		if (!this.autocompleteState || !this.autocompleteList || !this.autocompleteProvider) {
+		if (!this.isShowingAutocomplete() || !this.autocompleteList || !this.autocompleteProvider) {
 			return "none";
 		}
 		const selected = this.autocompleteList.getSelectedItem();
@@ -2787,7 +2826,7 @@ export class Editor implements Component, Focusable {
 	}
 
 	public isShowingAutocomplete(): boolean {
-		return this.autocompleteState !== null;
+		return this.autocompleteState !== null && this.autocompleteRowBudget > 0;
 	}
 
 	private updateAutocomplete(): void {
@@ -2795,3 +2834,5 @@ export class Editor implements Component, Focusable {
 		this.requestAutocomplete({ force: this.autocompleteState === "force", explicitTab: false });
 	}
 }
+
+const editorRender = Editor.prototype.render;

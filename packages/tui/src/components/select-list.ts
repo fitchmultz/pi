@@ -73,8 +73,9 @@ export class SelectList implements Component {
 		// No cached state to invalidate currently
 	}
 
-	render(width: number): string[] {
+	render(width: number, maxHeight = Infinity): string[] {
 		const lines: string[] = [];
+		if (maxHeight <= 0) return lines;
 
 		// If no items match filter, show message
 		if (this.filteredItems.length === 0) {
@@ -85,7 +86,7 @@ export class SelectList implements Component {
 		const primaryColumnWidth = this.getPrimaryColumnWidth();
 
 		// Calculate visible range with scrolling
-		const { startIndex, endIndex } = this.getVisibleRange();
+		const { startIndex, endIndex } = this.getVisibleRange(maxHeight);
 
 		// Render visible items
 		for (let i = startIndex; i < endIndex; i++) {
@@ -97,8 +98,8 @@ export class SelectList implements Component {
 			lines.push(this.renderItem(item, isSelected, width, descriptionSingleLine, primaryColumnWidth));
 		}
 
-		// Add scroll indicators if needed
-		if (startIndex > 0 || endIndex < this.filteredItems.length) {
+		// Suggestions take priority over the scroll indicator when rows are scarce.
+		if (lines.length < maxHeight && (startIndex > 0 || endIndex < this.filteredItems.length)) {
 			const scrollText = `  (${this.selectedIndex + 1}/${this.filteredItems.length})`;
 			// Truncate if too long for terminal
 			lines.push(this.theme.scrollInfo(truncateToWidth(scrollText, width - 2, "")));
@@ -107,8 +108,8 @@ export class SelectList implements Component {
 		return lines;
 	}
 
-	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		if (this.filteredItems.length === 0) return undefined;
+	handleMouse(event: TuiMouseEvent, maxHeight = Infinity): TuiMouseEventResult | undefined {
+		if (maxHeight <= 0 || this.filteredItems.length === 0) return undefined;
 		if (event.type === "wheel" && event.wheelDelta) {
 			const delta = event.wheelDelta < 0 ? -1 : 1;
 			const previousIndex = this.selectedIndex;
@@ -118,7 +119,7 @@ export class SelectList implements Component {
 		}
 		// Hover must not change selection: the visible range is centered on it.
 		if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return undefined;
-		const { startIndex, endIndex } = this.getVisibleRange();
+		const { startIndex, endIndex } = this.getVisibleRange(maxHeight);
 		const itemIndex = startIndex + event.y;
 		if (itemIndex < startIndex || itemIndex >= endIndex) return undefined;
 
@@ -143,9 +144,16 @@ export class SelectList implements Component {
 		return undefined;
 	}
 
-	handleInput(keyData: string): void {
+	handleInput(keyData: string, maxHeight = Infinity): void {
+		if (maxHeight <= 0) return;
 		const kb = getKeybindings();
-		const pageIndex = getSelectPageIndex(kb, keyData, this.selectedIndex, this.filteredItems.length, this.maxVisible);
+		const pageIndex = getSelectPageIndex(
+			kb,
+			keyData,
+			this.selectedIndex,
+			this.filteredItems.length,
+			Math.min(this.maxVisible, maxHeight),
+		);
 		// Up arrow - wrap to bottom when at top
 		if (kb.matches(keyData, "tui.select.up")) {
 			this.selectedIndex = this.selectedIndex === 0 ? this.filteredItems.length - 1 : this.selectedIndex - 1;
@@ -177,14 +185,15 @@ export class SelectList implements Component {
 		}
 	}
 
-	private getVisibleRange(): { startIndex: number; endIndex: number } {
+	private getVisibleRange(maxHeight: number): { startIndex: number; endIndex: number } {
+		const maxVisible = Math.min(this.maxVisible, maxHeight);
 		const startIndex = Math.max(
 			0,
-			Math.min(this.selectedIndex - Math.floor(this.maxVisible / 2), this.filteredItems.length - this.maxVisible),
+			Math.min(this.selectedIndex - Math.floor(maxVisible / 2), this.filteredItems.length - maxVisible),
 		);
 		return {
 			startIndex,
-			endIndex: Math.min(startIndex + this.maxVisible, this.filteredItems.length),
+			endIndex: Math.min(startIndex + maxVisible, this.filteredItems.length),
 		};
 	}
 

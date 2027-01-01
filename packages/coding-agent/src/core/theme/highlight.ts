@@ -1,3 +1,4 @@
+import { findYamlFrontmatterEnd } from "../../utils/frontmatter.ts";
 import {
 	getHighlightLanguageCount,
 	highlight,
@@ -5,9 +6,14 @@ import {
 	loadAllHighlightLanguages,
 	supportsLanguage,
 } from "../../utils/syntax-highlight.ts";
+import { splitBom } from "../../utils/text.ts";
 import { getGlobalTheme, type Theme } from "./theme.ts";
 
-export const syntaxRenderer = { highlight: highlightLines, languageCount: getHighlightLanguageCount };
+export const syntaxRenderer = {
+	highlight: (code: string, language?: string, startsAtFirstLine?: boolean): string[] =>
+		highlightLines(code, language, undefined, undefined, startsAtFirstLine),
+	languageCount: getHighlightLanguageCount,
+};
 
 type CliHighlightTheme = Record<string, (s: string) => string>;
 
@@ -70,7 +76,13 @@ function highlightWithoutLanguage(code: string, lang: string | undefined, theme:
 	return code.split("\n").map((line) => theme.fg("mdCodeBlock", line));
 }
 
-function highlightLines(code: string, lang?: string, previous?: readonly string[], provisional?: boolean): string[] {
+export function highlightLines(
+	code: string,
+	lang?: string,
+	previous?: readonly string[],
+	provisional?: boolean,
+	startsAtFirstLine = false,
+): string[] {
 	const theme = getGlobalTheme();
 	if (!theme) {
 		return code.split("\n");
@@ -93,7 +105,14 @@ function highlightLines(code: string, lang?: string, previous?: readonly string[
 		if (previous !== undefined || provisional === true) {
 			return highlightMarkdown(code, validLang, colors, previous, provisional);
 		}
-		return highlight(code, { language: validLang, ignoreIllegals: true, theme: colors }).split("\n");
+		const frontmatterEnd = startsAtFirstLine && validLang === "markdown" ? findYamlFrontmatterEnd(code) : undefined;
+		const paint = (source: string, language: string) => highlight(source, { language, theme: colors });
+		if (frontmatterEnd === undefined) {
+			return paint(code, validLang).split("\n");
+		}
+		// The YAML grammar expects the opening delimiter at the start of the line.
+		const { bom, text } = splitBom(code.slice(0, frontmatterEnd));
+		return (bom + paint(text, "yaml") + paint(code.slice(frontmatterEnd), validLang)).split("\n");
 	} catch {
 		return code.split("\n").map((line) => theme.fg("mdCodeBlock", line));
 	}

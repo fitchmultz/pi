@@ -243,6 +243,7 @@ export {
 	type TmuxClientCapabilities,
 } from "./terminal-image.ts";
 export {
+	type BoundedRender,
 	type ChildLines,
 	type Component,
 	Container,

@@ -301,6 +301,11 @@ export interface TuiAltScreenOptions {
 	 * primary scroll view while that view is scrolled away from its end.
 	 */
 	scrollToEndIndicator?: () => string;
+	/**
+	 * Put the jump-to-end label on the first row of existing chrome outside the scroll view.
+	 * When supplied, the indicator never falls back to painting over the scroll view.
+	 */
+	scrollToEndIndicatorChrome?: { component: () => Component; render: (availableWidth: number) => string };
 	/** Open an OSC 8 hyperlink activated with a primary-button click. */
 	openUrl?: (url: string) => void;
 	/** Handle an unmodified secondary-button press for clipboard paste. Currently enabled on Windows only. */
@@ -445,6 +450,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly searchCurrentMatchStyle: (text: string) => string;
 	private readonly searchNavigationButtonStyle: (text: string, hovered: boolean) => string;
 	private readonly scrollToEndIndicator?: () => string;
+	private readonly scrollToEndIndicatorChrome?: TuiAltScreenOptions["scrollToEndIndicatorChrome"];
 	private readonly openUrl?: (url: string) => void;
 	private readonly onRightClickPaste?: () => void;
 	private copyOnSelect: boolean;
@@ -482,6 +488,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.searchCurrentMatchStyle = options.searchCurrentMatchStyle ?? ((text) => `\x1b[1;7m${text}\x1b[22;27m`);
 		this.searchNavigationButtonStyle = options.searchNavigationButtonStyle ?? ((text) => text);
 		this.scrollToEndIndicator = options.scrollToEndIndicator;
+		this.scrollToEndIndicatorChrome = options.scrollToEndIndicatorChrome;
 		this.openUrl = options.openUrl;
 		this.onRightClickPaste = options.onRightClickPaste;
 		this.copyOnSelect = options.copyOnSelect ?? true;
@@ -2373,7 +2380,37 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private compositeScrollToEndIndicator(screen: string[], layout: LayoutFrame, width: number): string[] {
 		this.scrollToEndIndicatorRect = undefined;
 		const scrollView = layout.primaryScrollView ?? this.implicitScrollView;
-		if (!this.scrollToEndIndicator || !scrollView.followEnd || scrollView.isFollowingEnd) return screen;
+		if (!scrollView.followEnd || scrollView.isFollowingEnd) return screen;
+		const chromeIndicator = this.scrollToEndIndicatorChrome;
+		if (chromeIndicator) {
+			const chrome = chromeIndicator.component();
+			const findChrome = (box: LayoutBox): LayoutBox | undefined => {
+				if (box.scrollView) return undefined;
+				if (box.component === chrome) return box;
+				for (const child of box.children) {
+					const match = findChrome(child);
+					if (match) return match;
+				}
+			};
+			const box = findChrome(layout.root);
+			if (!box || !box.clip.height || !box.clip.width || box.rect.y !== box.clip.y) return screen;
+			const row = box.rect.y;
+			const line = screen[row] ?? "";
+			if (layout.sixelRows?.has(row) || isImageLine(line) || line.includes(CURSOR_MARKER)) return screen;
+			const right = box.clip.x + box.clip.width;
+			const occupied = visibleWidth(line);
+			const available = right - Math.max(box.clip.x, occupied ? occupied + 1 : 0);
+			if (available <= 0) return screen;
+			const text = truncateToWidth(chromeIndicator.render(available), available, "");
+			const textWidth = visibleWidth(text);
+			if (textWidth === 0) return screen;
+			const column = right - textWidth;
+			const result = [...screen];
+			result[row] = compositeTuiLine(line, text, column, textWidth, width);
+			this.scrollToEndIndicatorRect = { row, column, width: textWidth };
+			return result;
+		}
+		if (!this.scrollToEndIndicator) return screen;
 		const box = getScrollViewBox(layout, scrollView);
 		if (!box || box.clip.width <= 0 || box.clip.height <= 0) return screen;
 		const { clip } = box;

@@ -93,7 +93,7 @@ describe("tool cards in an HTML export", () => {
 			],
 		);
 
-		expect(cards["call-1"]?.expanded).toEqual(["ready", "", "Took 4.2s"]);
+		expect(cards["call-1"]?.expanded).toEqual(["Output", "ready", "", "Took 4.2s"]);
 	});
 
 	test("a result's expand hint names the click that expands it on the page", async () => {
@@ -148,7 +148,7 @@ describe("tool cards in an HTML export", () => {
 			grep: ["... (5 more lines, click to expand)"],
 			find: ["... (5 more lines, click to expand)"],
 			shell: ["... (3 earlier lines, click to expand)"],
-			script: ["... (2 earlier calls, click to expand)", "... (3 more lines, click to expand)"],
+			script: ["... (2 more calls, click to expand)", "... (3 more lines, click to expand)"],
 			mcp: ["... (3 more lines, click to expand)"],
 		});
 	});

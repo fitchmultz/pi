@@ -11,7 +11,7 @@ import {
 	isImageLine,
 	type LayoutImage,
 } from "./terminal-image.ts";
-import { type Component, CURSOR_MARKER, compositeTuiLine } from "./tui.ts";
+import { type Component, CURSOR_MARKER, compositeTuiLine, getBoundedRender } from "./tui.ts";
 import {
 	extractAnsiCode,
 	getActiveBackgroundAnsi,
@@ -101,7 +101,19 @@ function renderCached(context: LayoutContext, component: Component, width: numbe
 }
 
 function measureHeight(context: LayoutContext, component: Component, width: number): number {
-	return renderCached(context, component, width).length;
+	const bounded = getBoundedRender(component);
+	if (bounded) return bounded.measureHeight(width);
+	const node = getLayoutNode(component);
+	if (node?.type !== "vstack") return renderCached(context, component, width).length;
+	// Match VStack's intrinsic sizing without asking its children to paint before their final allocation.
+	const entries = visibleStackEntries(node.entries, { width, height: Number.MAX_SAFE_INTEGER });
+	const heights = entries.map((entry) =>
+		entry.basis === "auto" || entry.basis === undefined
+			? measureHeight(context, entry.component, width)
+			: entry.basis,
+	);
+	const sizes = allocateStackSizes(entries, heights, undefined, node.gap);
+	return sizes.reduce((total, size) => total + size, 0) + Math.max(0, entries.length - 1) * node.gap;
 }
 
 function measureWidth(context: LayoutContext, component: Component, width: number): number {
@@ -135,7 +147,11 @@ function layoutComponent(
 	const safeWidth = Math.max(1, Math.floor(width));
 	const node = getLayoutNode(component);
 	if (!node) {
-		const lines = renderCached(context, component, safeWidth);
+		const bounded = height === undefined ? undefined : getBoundedRender(component);
+		const lines =
+			bounded && height !== undefined
+				? bounded.render(safeWidth, Math.max(0, Math.floor(height)))
+				: renderCached(context, component, safeWidth);
 		const allocatedHeight = height === undefined ? lines.length : Math.max(0, Math.floor(height));
 		let lineOffset = 0;
 		if (lines.length > allocatedHeight && allocatedHeight > 0) {

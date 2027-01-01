@@ -284,6 +284,8 @@ The `tools` option filters registered tools without loading extensions. If you e
 
 `codemode` and `tool_search` start inactive. Enable them with `"defaultTools": ["+codemode", "+tool_search"]` to keep the other defaults, or let MCP activate `codemode` for servers with `codemode` exposure and `tool_search` for those with `deferred` exposure. Call `session.bindExtensions()` so MCP can connect on `session_start`. See [Codemode and MCP](../examples/sdk/14-codemode-mcp.ts).
 
+Import `codemodeRenderers` from the package root to render live or replayed `codemode` calls with `ToolExecutionComponent` or `registerToolRenderer()`, without registering the tool.
+
 See the focused examples for [models](../examples/sdk/02-custom-model.ts), [tools](../examples/sdk/05-tools.ts), [extensions](../examples/sdk/06-extensions.ts), and [full control](../examples/sdk/12-full-control.ts).
 
 ### Resolve a model reference without creating a runtime

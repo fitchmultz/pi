@@ -1,5 +1,5 @@
 import { Container, CURSOR_MARKER, Text, TuiAltScreen } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { initTheme } from "../src/core/theme/theme.ts";
 import { createChatViewport } from "../src/modes/interactive/chat-viewport.ts";
@@ -172,6 +172,62 @@ describe("chat viewport", () => {
 			const afterDelete = await harness.readScreen();
 			expect(afterDelete).toContain("Steering: STEER_1");
 			expect(afterDelete).toContain("single line again");
+		} finally {
+			harness.renderer.stop({ preserveScreen: true });
+		}
+	});
+
+	test("keeps Edit visible on the only queue row when a long prompt is clipped", async () => {
+		const harness = createHarness(
+			40,
+			9,
+			{
+				submitted: [],
+				steering: [{ text: "A long pending correction that does not fit on the line" }],
+				followUp: [],
+				dequeueKey: "Option+Up",
+				interruptKey: "escape",
+				onRestore() {},
+			},
+			["draft"],
+		);
+		try {
+			const screen = await harness.readScreen();
+			const queueLines = screen.split("\n").filter((line) => /\b(?:[Ss]teering|Edit)\b/.test(line));
+			expect(queueLines).toEqual([expect.stringMatching(/Steering: A long.* · \[Edit\] Option\+Up$/)]);
+		} finally {
+			harness.renderer.stop({ preserveScreen: true });
+		}
+	});
+
+	test("offers Edit for pending input without making already-sent steering editable", async () => {
+		const onRestore = vi.fn<() => void>();
+		const harness = createHarness(
+			65,
+			18,
+			{
+				submitted: [{ text: "Already sent" }],
+				steering: [{ text: "Still pending" }],
+				followUp: [],
+				dequeueKey: "Option+Up",
+				interruptKey: "escape",
+				onRestore,
+			},
+			["draft"],
+		);
+		try {
+			const screen = await harness.readScreen();
+			const lines = screen.split("\n");
+			const sentRow = lines.findIndex((line) => line.includes("Steering (sent): Already sent"));
+			const pendingRow = lines.findIndex((line) => line.includes("Steering: Still pending"));
+			expect(sentRow).toBeGreaterThanOrEqual(0);
+			expect(pendingRow).toBeGreaterThanOrEqual(0);
+			harness.terminal.sendInput(`\x1b[<0;12;${sentRow + 1}M`);
+			harness.terminal.sendInput(`\x1b[<0;12;${sentRow + 1}m`);
+			expect(onRestore).not.toHaveBeenCalled();
+			harness.terminal.sendInput(`\x1b[<0;12;${pendingRow + 1}M`);
+			harness.terminal.sendInput(`\x1b[<0;12;${pendingRow + 1}m`);
+			expect(onRestore).toHaveBeenCalledOnce();
 		} finally {
 			harness.renderer.stop({ preserveScreen: true });
 		}

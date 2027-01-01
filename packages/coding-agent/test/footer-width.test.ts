@@ -163,19 +163,41 @@ describe("FooterComponent width handling", () => {
 		}
 	});
 
-	it("shows the physical model a virtual model routed to", () => {
+	it.each([67, 97])("shows the Fireworks router leaf, thinking, and cost at %i columns", (width) => {
+		const session = createSession({
+			sessionName: "",
+			modelId: "accounts/lantern-labs/routers/fold-qa-router",
+			provider: "fold-qa-local",
+			reasoning: true,
+			thinkingLevel: "high",
+			usage: { input: 85_000, output: 7, cacheRead: 5, cacheWrite: 0, cost: { total: 1.234 } },
+		});
+		const footer = new FooterComponent(session, createFooterData(1));
+		const statsLine = stripAnsi(footer.render(width)[1]);
+
+		expect(statsLine).toContain("$1.234");
+		expect(statsLine).toMatch(/\s{2,}fold-qa-router • high$/u);
+		expect(visibleWidth(statsLine)).toBe(width);
+	});
+
+	it.each([
+		["gpt-5.6-luna", "gpt-5.6-luna"],
+		["accounts/lantern-labs/models/fold-base", "fold-base"],
+		["accounts/lantern-labs/deployments/fold-prod", "fold-prod"],
+		["accounts/lantern-labs/endpoints/fold-gateway", "accounts/lantern-labs/endpoints/fold-gateway"],
+	])("shows the physical model routed to %s as %s", (id, label) => {
 		const session = createSession({
 			sessionName: "",
 			modelId: "auto",
 			reasoning: true,
 			thinkingLevel: "high",
-			routedModel: { model: { id: "gpt-5.6-luna" }, thinkingLevel: "medium" },
+			routedModel: { model: { id }, thinkingLevel: "medium" },
 		});
 		const footer = new FooterComponent(session, createFooterData(1));
 
 		const statsLine = stripAnsi(footer.render(120)[1]);
 
-		expect(statsLine).toContain("auto \u2022 high \u2192 gpt-5.6-luna \u2022 medium");
+		expect(statsLine).toContain(`auto • high → ${label} • medium`);
 	});
 
 	it("includes summary and tool result usage in the total cost", () => {
