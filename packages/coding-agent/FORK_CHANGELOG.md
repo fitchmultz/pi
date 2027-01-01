@@ -14,6 +14,7 @@
 
 ### Added
 
+- In fullscreen, tap a queued or unsent message to bring all editable messages back into the editor without interrupting the current response. For a single editable message, the preview and `Edit` or `Recover` action share one line.
 - Export `isSkippedAssistantTurn` from the SDK so transcript consumers can share Pi's provider replay rules.
 - Aborted `agent_settled` extension events report which custom messages Pi still holds, so extensions can recover withdrawn messages without duplicating retained ones.
 - Managed workers report their running Pi build and loaded Git package revisions immediately after restart, before the next prompt.
@@ -91,6 +92,8 @@
 
 ### Changed
 
+- The fullscreen `Latest` button appears above the editor while you read earlier messages, leaving transcript text unobscured.
+- Shell tool calls and interactive `!` and `!!` commands show syntax highlighting. `read` highlights leading YAML metadata in Markdown files separately from the body.
 - Aligned fork quality gates, documentation, and repository records with FitchHub Agentic Engineering Baseline `v1.8` and Strict Oxlint `v6.4` (`oxlint@1.100.0`, `.fitchhub/standards-record.json`, byte/line size caps, Tier 1 upstream diff guard, and SHA-pinned workflow verification).
 - Foreground `bash` and `powershell` searches default to 30 seconds and cap explicit timeouts at 60 seconds; builds and other commands keep their existing limits. Local `grep` and `find` searches default to 30 seconds (configurable with the SDK's `timeoutSeconds` option), stop the whole search process group on timeout, cancellation, or an early result limit, and explain how to narrow a timed-out search.
 - Split Linux X11 native clipboard prebuilds into separate glibc 2.28 and musl 1.2.5 binaries for `x64` and `arm64`, selecting the matching libc build automatically at runtime.
@@ -161,6 +164,7 @@
 
 ### Fixed
 
+- Long drafts keep both editor borders and their overflow indicators visible when the fullscreen editor is squeezed by a short terminal or widgets.
 - Interrupted and empty truncated replies no longer inflate context estimates or displace recent tool calls and results. Automatic recovery after an empty truncated reply keeps the current request and its attachments.
 - In `"all"` mode, corrections accepted during automatic compaction and turn preparation reach the first eligible request in queue order. Extensions can add ready reports after those corrections. `"one-at-a-time"` keeps a single slot even when a queued follow-up starts the run.
 - Automatic compaction uses the routed model's reserve and retention settings. Pi rechecks the route after applying user corrections and budgets the request prepared by SDK middleware.

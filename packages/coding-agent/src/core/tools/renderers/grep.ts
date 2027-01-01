@@ -29,7 +29,7 @@ function formatGrepCall(
 		(pattern === null ? invalidArg : theme.fg("accent", `/${pattern || ""}/`)) +
 		theme.fg("toolOutput", ` in ${path === null ? invalidArg : path}`);
 	if (glob) text += theme.fg("toolOutput", ` (${glob})`);
-	if (limit !== undefined) text += theme.fg("toolOutput", ` limit ${limit}`);
+	if (limit != null) text += theme.fg("toolOutput", ` limit ${limit}`);
 	return text;
 }
 function formatGrepResult(

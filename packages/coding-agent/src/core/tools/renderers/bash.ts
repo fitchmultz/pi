@@ -7,8 +7,9 @@
  */
 
 import { Container, Spacer, Text } from "@earendil-works/pi-tui/primitives";
+import { stripAnsi } from "../../../utils/ansi.ts";
 import type { KeybindingHints, ToolRenderers, ToolRenderResultOptions } from "../../extensions/types.ts";
-import { theme } from "../../theme/theme.ts";
+import { CodeHighlighter, type Theme } from "../../theme/code.ts";
 import type { BashToolDetails } from "../bash.ts";
 import {
 	formatExpandMoreHint,
@@ -23,13 +24,28 @@ import { VisualLinePreview } from "../visual-line-preview.ts";
 
 const BASH_PREVIEW_LINES = 5;
 export const BASH_UPDATE_THROTTLE_MS = 100;
-function formatShellCall(args: { command?: string; timeout?: number } | undefined, prompt: string): string {
-	const command = str(args?.command);
-	const timeout = args?.timeout as number | undefined;
-	const timeoutSuffix = timeout ? theme.fg("muted", ` (timeout ${timeout}s)`) : "";
-	const commandDisplay = command === null ? invalidArgText(theme) : command ? command : theme.fg("toolOutput", "...");
-	return theme.fg("toolTitle", theme.bold(`${prompt} ${commandDisplay}`)) + timeoutSuffix;
+
+class ShellCallText extends Text {
+	readonly highlighter = new CodeHighlighter();
 }
+
+export function renderShellCommand(
+	command: string,
+	language: "bash" | "powershell",
+	highlighter: CodeHighlighter,
+	theme: Theme,
+): string {
+	if (command.includes("\x1b") || command.includes("\u009b")) {
+		// Never mix a grammar's SGR with literal terminal sequences in the source.
+		return theme.fg("toolTitle", stripAnsi(command).replaceAll("\x1b", "").replaceAll("\u009b", ""));
+	}
+	// Highlight.js 11.12's Bash grammar is quadratic on long word runs. Bound the parse, not the display.
+	if (command.length > 16_384 || /(?:^|[\r\n])[^\r\n]{2049}/.test(command)) {
+		return theme.fg("toolTitle", command);
+	}
+	return highlighter.highlight(command.replace(/\r\n?/g, "\n"), language).join("\n");
+}
+
 function rebuildBashResultRenderComponent(
 	component: Container,
 	result: {
@@ -37,13 +53,14 @@ function rebuildBashResultRenderComponent(
 		details?: BashToolDetails;
 	},
 	options: ToolRenderResultOptions,
+	theme: Theme,
 	showImages: boolean,
 	timerText: string | undefined,
 	keyHint: KeybindingHints["keyHint"],
 ): void {
 	component.clear();
 
-	let output = getTextOutput(result as any, showImages).trim();
+	let output = getTextOutput(result, showImages).trim();
 	const truncation = result.details?.truncation;
 	const fullOutputPath = result.details?.fullOutputPath;
 	const fullOutputError = result.details?.fullOutputError;
@@ -115,20 +132,41 @@ export function isBuiltInShellRendering(definition: ToolRenderers): boolean {
 	);
 }
 
-/** Shell renderers are shared by bash and powershell, which differ only in the prompt they display. */
+/** Bash and PowerShell share output rendering, but use different prompts and command grammars. */
 export function createShellRenderers(prompt: string): ShellRenderers {
+	const language = prompt === "PS>" ? "powershell" : "bash";
 	const renderers: ShellRenderers = {
-		renderCall(args, _theme, context) {
+		renderCall(args, theme, context) {
 			startToolTimer(context);
-			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-			text.setText(formatShellCall(args as { command?: string; timeout?: number } | undefined, prompt));
+			const text =
+				context.lastComponent instanceof ShellCallText ? context.lastComponent : new ShellCallText("", 0, 0);
+			const rawArgs = args as { command?: unknown; timeout?: unknown } | undefined;
+			const command = str(rawArgs?.command);
+			const timeout = rawArgs?.timeout;
+			let display: string;
+			if (command === null) {
+				display = invalidArgText(theme);
+			} else if (command === "") {
+				display = theme.fg("toolOutput", "...");
+			} else {
+				display = renderShellCommand(command, language, text.highlighter, theme);
+			}
+			const suffix = typeof timeout === "number" && timeout !== 0 ? theme.fg("muted", ` (timeout ${timeout}s)`) : "";
+			text.setText(`${theme.fg("toolTitle", theme.bold(prompt))} ${display}${suffix}`);
 			return text;
 		},
-		renderResult(result, options, _theme, context) {
+		renderResult(result, options, theme, context) {
 			const timerText = toolTimerText(context, options.isPartial);
 			const component = (context.lastComponent as Container | undefined) ?? new Container();
-			rebuildBashResultRenderComponent(component, result, options, context.showImages, timerText, context.keyHint);
-			component.invalidate();
+			rebuildBashResultRenderComponent(
+				component,
+				result,
+				options,
+				theme,
+				context.showImages,
+				timerText,
+				context.keyHint,
+			);
 			return component;
 		},
 	};

@@ -464,6 +464,19 @@ function rejectedPrompts(submissions: ReadonlySet<EditorSubmission>): Compaction
 	return [...submissions].flatMap(({ prompt, kind }) => (kind === "rejected" ? [prompt] : []));
 }
 
+function sameQueuedPrompts(previous: QueuedPrompt[], current: QueuedPrompt[]): boolean {
+	return (
+		previous.length === current.length &&
+		previous.every((prompt, index) => {
+			const next = current[index];
+			if (next.text !== prompt.text) return false;
+			const before = prompt.attachments ?? prompt.images ?? [];
+			const after = next.attachments ?? next.images ?? [];
+			return before.length === after.length && before.every((part, partIndex) => part === after[partIndex]);
+		})
+	);
+}
+
 function isCompactionQueuedMessage(value: unknown): value is CompactionQueuedMessage {
 	return isQueuedPrompt(value) && "mode" in value && (value.mode === "steer" || value.mode === "followUp");
 }
@@ -1232,6 +1245,7 @@ export class InteractiveMode {
 			showHardwareCursor: this.settingsManager.getShowHardwareCursor(),
 			logDirectory: getAgentDir(),
 			terminal: options.terminal,
+			scrollToEndIndicatorChrome: () => this.widgetContainerAbove,
 			onRightClickPaste: this.onRightClickPaste,
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
@@ -1572,6 +1586,7 @@ export class InteractiveMode {
 			showHardwareCursor,
 			logDirectory: getAgentDir(),
 			terminal,
+			scrollToEndIndicatorChrome: () => this.widgetContainerAbove,
 			onRightClickPaste: this.onRightClickPaste,
 			fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 			fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
@@ -3421,7 +3436,7 @@ export class InteractiveMode {
 		}
 	}
 
-	/** Use the existing separator above the input dock, never a row of transcript text. */
+	/** The first above-editor widget row is shared by Reply and Jump to Latest. */
 	private createReplySpacer(): Component {
 		const blank = [""];
 		let left = 0;
@@ -3432,9 +3447,10 @@ export class InteractiveMode {
 				if (!this.selectedTranscriptText()) return blank;
 				const key = keyDisplayText("app.message.reply");
 				const label = `  Reply${key ? ` · ${key}` : ""}  `;
-				const button = visibleWidth(label) <= width ? label : "Reply".slice(0, width);
+				const button = visibleWidth(label) <= width - 2 ? label : "Reply".slice(0, Math.max(1, width - 2));
 				const size = visibleWidth(button);
-				left = Math.floor((width - size) / 2);
+				// Leave one cell for the compact jump control and one between the two targets.
+				left = Math.min(Math.floor((width - size) / 2), Math.max(0, width - size - 2));
 				right = left + size;
 				return [" ".repeat(left) + theme.bg("selectedBg", theme.bold(theme.fg("text", button)))];
 			},
@@ -6232,10 +6248,11 @@ export class InteractiveMode {
 	}
 
 	private setCompactView(compactView: CompactView): void {
+		this.settingsManager.setCompactView(compactView);
+		if (compactView === this.compactView) return;
 		const entering = compactView && !this.compactView;
 		this.compactView = compactView;
 		this.chatContainer.setCompactView(compactView);
-		this.settingsManager.setCompactView(compactView);
 		if (entering) this.setToolsExpanded(false, true);
 		for (const container of [this.chatContainer, this.pendingMessagesContainer]) {
 			for (const child of container.children) {
@@ -6251,9 +6268,7 @@ export class InteractiveMode {
 					child.setCompactView(!!compactView);
 			}
 		}
-		this.showStatus(
-			`Compact view: ${compactView === "hybrid" ? "hybrid" : compactView ? "on" : "off"} (remembered for new sessions)`,
-		);
+		this.showStatus(`Compact view: ${compactView === "hybrid" ? "hybrid" : compactView ? "on" : "off"}`);
 	}
 
 	/** Update rendered assistant messages without rebuilding live tool components. */
@@ -6408,22 +6423,37 @@ export class InteractiveMode {
 		this.pendingSummaryContainer.clear();
 		this.pendingMessagesContainer.clear();
 		for (const component of this.pendingBashComponents) this.pendingMessagesContainer.addChild(component);
-		const submitted = this.session.getSubmittedSteeringPrompts();
+		const session = this.session;
+		const submitted = session.getSubmittedSteeringPrompts();
 		const { steering: steeringMessages, followUp: followUpMessages } = this.getAllQueuedMessages();
 		const unsent = rejectedPrompts(this.editorSubmissions);
 		if (!submitted.length && !steeringMessages.length && !followUpMessages.length && !unsent.length) return;
-		populatePendingQueue(
-			this.renderer.mode === "fullscreen" ? this.pendingSummaryContainer : undefined,
-			this.pendingMessagesContainer,
-			{
-				submitted,
-				steering: steeringMessages,
-				followUp: followUpMessages,
-				unsent,
-				dequeueKey: this.getAppKeyDisplay("app.message.dequeue"),
-				interruptKey: this.getAppKeyDisplay("app.interrupt"),
-			},
-		);
+		const fullscreen = this.renderer.mode === "fullscreen";
+		populatePendingQueue(fullscreen ? this.pendingSummaryContainer : undefined, this.pendingMessagesContainer, {
+			submitted,
+			steering: steeringMessages,
+			followUp: followUpMessages,
+			unsent,
+			dequeueKey: this.getAppKeyDisplay("app.message.dequeue"),
+			interruptKey: this.getAppKeyDisplay("app.interrupt"),
+			onRestore: fullscreen
+				? () => {
+						// The pressed row can outlive a queue update while its mouse gesture is in flight.
+						if (this.session !== session) return;
+						const { steering, followUp } = this.getAllQueuedMessages();
+						const rejected = rejectedPrompts(this.editorSubmissions);
+						if (
+							!sameQueuedPrompts(steeringMessages, steering) ||
+							!sameQueuedPrompts(followUpMessages, followUp) ||
+							rejected.length !== unsent.length ||
+							rejected.some((prompt, index) => prompt !== unsent[index])
+						)
+							return;
+						this.handleDequeue();
+						this.ui.setFocus(this.editor);
+					}
+				: undefined,
+		});
 	}
 
 	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; scope?: "all" | "user" }): number {

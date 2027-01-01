@@ -31,6 +31,10 @@ export function formatTokens(count: number): string {
 	return `${Math.round(count / 1000000)}M`;
 }
 
+function formatFooterModelId(id: string): string {
+	return id.replace(/^accounts\/[^/]+\/(?:models|routers|deployments)\/([^/]+)$/u, "$1");
+}
+
 export function formatCwdForFooter(cwd: string, home: string | undefined): string {
 	if (!home) return cwd;
 
@@ -246,7 +250,7 @@ export class FooterComponent implements Component {
 		let statsLeft = statsParts.join(" ");
 
 		// Add model name on the right side, plus thinking level if model supports it
-		const modelName = state.model?.id || "no-model";
+		const modelName = formatFooterModelId(state.model?.id || "no-model");
 
 		let statsLeftWidth = visibleWidth(statsLeft);
 
@@ -267,7 +271,7 @@ export class FooterComponent implements Component {
 		// A virtual model routes each request; show where the latest response went.
 		if (routed) {
 			const level = routed.thinkingLevel ? ` • ${routed.thinkingLevel}` : "";
-			rightSideWithoutProvider += ` → ${routed.model.id}${level}`;
+			rightSideWithoutProvider += ` → ${formatFooterModelId(routed.model.id)}${level}`;
 		}
 
 		// Prepend the provider in parentheses if there are multiple providers and there's enough room

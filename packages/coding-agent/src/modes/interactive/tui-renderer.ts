@@ -1,5 +1,5 @@
-import type { Terminal, TuiMainScreenRenderState, WheelScrollLines } from "@earendil-works/pi-tui";
-import { ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
+import type { Component, Terminal, TuiMainScreenRenderState, WheelScrollLines } from "@earendil-works/pi-tui";
+import { ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui";
 import { theme } from "../../core/theme/theme.ts";
 import { copyToClipboard } from "../../utils/clipboard.ts";
 import { openBrowser } from "../../utils/open-browser.ts";
@@ -31,6 +31,7 @@ export interface InteractiveTuiOptions {
 	readonly logDirectory: string;
 	readonly terminal?: Terminal;
 	readonly onRightClickPaste?: () => void;
+	readonly scrollToEndIndicatorChrome?: () => Component;
 	readonly fullscreenCopyOnSelect?: boolean;
 	readonly fullscreenWheelScrollLines?: WheelScrollLines;
 	readonly onHydrateOlderContent?: () => boolean;
@@ -46,15 +47,26 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
 	const terminal = options.terminal ?? new ProcessTerminal();
 	if (options.tuiMode === "fullscreen") {
 		const styleSearchMatch = (text: string) => theme.bg("searchMatchBg", theme.fg("searchMatchText", text));
+		const chrome = options.scrollToEndIndicatorChrome;
 		return new TuiAltScreen(terminal, options.showHardwareCursor, options.logDirectory, {
 			searchMatchStyle: (text) => theme.underline(styleSearchMatch(text)),
 			searchCurrentMatchStyle: (text) => theme.bold(theme.inverse(styleSearchMatch(text))),
 			searchNavigationButtonStyle: (text, hovered) => (hovered ? theme.underline(text) : text),
-			scrollToEndIndicator: () => {
-				const shortcut = keyDisplayText("tui.altScreen.bottom");
-				const label = ` ↓ Jump to latest message${shortcut ? ` · ${shortcut}` : ""} `;
-				return theme.bg("selectedBg", theme.fg("text", label));
-			},
+			...(chrome && {
+				scrollToEndIndicatorChrome: {
+					component: chrome,
+					render: (width) => {
+						const shortcut = keyDisplayText("tui.altScreen.bottom");
+						const action = "↓ Latest";
+						const hint = shortcut ? `${action} · ${shortcut}` : action;
+						const label = visibleWidth(hint) <= width ? hint : visibleWidth(action) <= width ? action : "↓";
+						return theme.bg(
+							"selectedBg",
+							theme.fg("text", visibleWidth(label) + 2 <= width ? ` ${label} ` : label),
+						);
+					},
+				},
+			}),
 			openUrl: openBrowser,
 			onRightClickPaste: options.onRightClickPaste,
 			copyOnSelect: options.fullscreenCopyOnSelect,

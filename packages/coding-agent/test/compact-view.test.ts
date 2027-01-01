@@ -175,14 +175,35 @@ describe("compact tool cards", () => {
 		component.updateResult({
 			content: [{ type: "text", text: "script output" }],
 			details: {
-				calls: [{ id: "code/1", name: "read", args: '{"path":"nested.txt"}', status: "ok", durationMs: 5 }],
+				calls: [
+					{ id: "code/1", name: "read", args: '{"path":"nested.txt"}', status: "ok", durationMs: 5 },
+					{
+						id: "code/2",
+						name: "bash",
+						args: '{"command":"git status --porcelain\\necho done"}',
+						status: "error",
+						durationMs: 12,
+						error: "exit 128",
+					},
+					{ id: "code/3", name: "status", args: "{}", status: "ok", durationMs: 2 },
+				],
 			},
 			isError: false,
 		});
-		compactRows(component, 80);
+		const compact = stripAnsi(compactRows(component, 80).join("\n"));
+		expect(compact).toContain("codemode read, bash, status");
+		expect(compact).toContain("1 failed");
+		expect(compact).toContain("✗ bash git status --porcelain");
+		expect(compact).not.toContain('{"command"');
 		component.setExpanded(true);
-		expect(stripAnsi(component.render(80).join("\n"))).toContain('read {"path":"nested.txt"}');
-		expect(stripAnsi(component.render(80).join("\n"))).toContain("script output");
+		const expanded = stripAnsi(component.render(80).join("\n"));
+		expect(expanded).toContain("✓ read nested.txt 5ms");
+		expect(expanded).toContain("✗ bash git status --porcelain");
+		expect(expanded).toContain("exit 128");
+		expect(expanded).toContain("✓ status 2ms");
+		expect(expanded).not.toContain('{"path"');
+		expect(expanded).not.toContain("{}");
+		expect(expanded).toContain("script output");
 	});
 
 	test("wrapping calls cannot crowd out errors; result-only and hidden cards keep their content", () => {

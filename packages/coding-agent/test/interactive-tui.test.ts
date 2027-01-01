@@ -110,32 +110,102 @@ describe("createInteractiveTui", () => {
 		altTui.stop();
 	});
 
-	it("shows the configured jump-to-bottom shortcut while scrolled up", async () => {
-		initTheme("dark");
-		const previousKeybindings = getKeybindings();
-		setKeybindings(new KeybindingsManager({ "tui.altScreen.bottom": "ctrl+j" }));
-		const terminal = new RecordingTerminal(50, 4);
-		const ui = createInteractiveTui({
-			tuiMode: "fullscreen",
-			showHardwareCursor: false,
-			logDirectory: "/tmp",
-			terminal,
+	it("keeps jump to latest in the input dock without covering history or changing its scroll distance", async () => {
+		const harness = await createHarness({
+			settings: { quietStartup: true, fullscreenScrollbar: "hidden", fullscreenWheelScrollLines: 1 },
 		});
-		ui.setLayoutRoot(
-			new ScrollView(new Text(Array.from({ length: 8 }, (_, index) => `line ${index + 1}`).join("\n"), 0, 0), {
-				follow: "end",
-				primary: true,
-			}),
-		);
-		ui.start();
+		const terminal = new RecordingTerminal(52, 15);
+		const mode = new InteractiveMode(createTestAgentSessionRuntime(harness), { terminal, tuiMode: "fullscreen" });
+		const previousKeybindings = getKeybindings();
 		try {
+			await mode.init();
+			setKeybindings(new KeybindingsManager({ "tui.altScreen.bottom": "ctrl+j" }));
+			const ui = getInteractiveModeRenderer(mode);
+			if (!(ui instanceof TuiAltScreen)) throw new Error("Expected fullscreen renderer");
+			const view = mode as unknown as { chatContainer: Container; statusContainer: Container };
+			const lines = Array.from({ length: 30 }, (_, i) => `row ${i}: ${"0123456789".repeat(4)}`);
+			view.chatContainer.addChild(new Text(lines.join("\n"), 0, 0));
+			view.statusContainer.addChild(new Text("Working", 0, 0));
+			ui.requestRender();
 			await terminal.waitForRender(ui);
+			const screen = () => terminal.getViewport().map((line) => stripAnsi(line).trimEnd());
+			const bottom = screen();
+			const bottomTop = ui.viewportTop;
+			const statusRow = bottom.indexOf("Working");
+			const chromeRow = statusRow + 1;
+			expect(statusRow).toBeGreaterThan(0);
+			expect(bottom[chromeRow]).toBe("");
+			expect(bottom[statusRow - 1]?.trimStart()).toBe(lines.at(-1));
+
 			terminal.sendInput("\x1b[<64;1;1M");
 			await terminal.waitForRender(ui);
-			expect(terminal.getViewport()[3]).toContain("↓ Jump to latest message · Ctrl+J");
+			const history = screen();
+			expect(ui.viewportTop).toBe(bottomTop - 1);
+			expect(history[statusRow - 1]?.trimStart()).toBe(lines.at(-2));
+			expect(history[statusRow]).toBe("Working");
+			expect(history[chromeRow]).toContain("↓ Latest · Ctrl+J");
+
+			terminal.sendInput("\x1b[<65;1;1M");
+			await terminal.waitForRender(ui);
+			expect(screen()).toEqual(bottom);
+
+			const target = `${history[chromeRow]!.indexOf("↓") + 1};${chromeRow + 1}`;
+			for (const inputs of [["\x1b[106;5u"], [`\x1b[<0;${target}M`, `\x1b[<0;${target}m`]]) {
+				terminal.sendInput("\x1b[<64;1;1M");
+				await terminal.waitForRender(ui);
+				for (const input of inputs) terminal.sendInput(input);
+				await terminal.waitForRender(ui);
+				expect(screen()).toEqual(bottom);
+			}
 		} finally {
-			ui.stop();
 			setKeybindings(previousKeybindings);
+			await mode.stop("resume-hint");
+			harness.cleanup();
+		}
+	});
+
+	it("keeps Reply and Latest independently tappable on the narrow input separator", async () => {
+		const harness = await createHarness({ settings: { quietStartup: true, fullscreenCopyOnSelect: false } });
+		const terminal = new RecordingTerminal(20, 15);
+		const mode = new InteractiveMode(createTestAgentSessionRuntime(harness), { terminal, tuiMode: "fullscreen" });
+		try {
+			await mode.init();
+			const ui = getInteractiveModeRenderer(mode);
+			if (!(ui instanceof TuiAltScreen)) throw new Error("Expected fullscreen renderer");
+			const view = mode as unknown as { chatContainer: Container; defaultEditor: Editor };
+			view.chatContainer.addChild(new Text(Array.from({ length: 30 }, () => "selected words").join("\n"), 0, 0));
+			ui.requestRender();
+			await terminal.waitForRender(ui);
+			ui.scrollBy(-1);
+			await terminal.waitForRender(ui);
+
+			const source = terminal.getViewport().findIndex((line) => line.includes("selected words"));
+			expect(source).toBeGreaterThanOrEqual(0);
+			terminal.sendInput(`\x1b[<0;1;${source + 1}M`);
+			terminal.sendInput(`\x1b[<32;9;${source + 1}M`);
+			terminal.sendInput(`\x1b[<0;9;${source + 1}m`);
+			await terminal.waitForRender(ui);
+			const screen = terminal.getViewport().map(stripAnsi);
+			const index = screen.findIndex((line) => line.includes("Reply"));
+			expect(index).toBeGreaterThanOrEqual(0);
+			expect(screen[index]?.trimEnd()).toMatch(/Reply.*↓$/);
+			expect(screen[index]).not.toContain("Latest");
+
+			const tap = (text: string) => {
+				const target = `${screen[index]!.indexOf(text) + 1};${index + 1}`;
+				terminal.sendInput(`\x1b[<0;${target}M`);
+				terminal.sendInput(`\x1b[<0;${target}m`);
+			};
+			tap("↓");
+			await terminal.waitForRender(ui);
+			expect(ui.isFollowingOutput).toBe(true);
+			expect(view.defaultEditor.getText()).toBe("");
+			tap("Reply");
+			await terminal.waitForRender(ui);
+			expect(view.defaultEditor.getText()).toContain("> selected");
+		} finally {
+			await mode.stop("resume-hint");
+			harness.cleanup();
 		}
 	});
 

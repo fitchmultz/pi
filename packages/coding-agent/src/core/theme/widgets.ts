@@ -1,6 +1,6 @@
 import type { EditorTheme, MarkdownTheme, SelectListTheme, SettingsListTheme } from "@earendil-works/pi-tui";
 import { setCodeRenderer } from "./code.ts";
-import { syntaxRenderer } from "./highlight.ts";
+import { highlightLines, syntaxRenderer } from "./highlight.ts";
 import { theme } from "./theme.ts";
 
 setCodeRenderer(syntaxRenderer);
@@ -21,7 +21,7 @@ export function getMarkdownTheme(): MarkdownTheme {
 		italic: (text: string) => theme.italic(text),
 		underline: (text: string) => theme.underline(text),
 		strikethrough: (text: string) => theme.strikethrough(text),
-		highlightCode: syntaxRenderer.highlight,
+		highlightCode: highlightLines,
 	};
 }
 

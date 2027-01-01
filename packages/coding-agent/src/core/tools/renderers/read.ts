@@ -148,7 +148,12 @@ function formatReadResult(
 	const rawPath = str(args?.file_path ?? args?.path);
 	const output = getTextOutput(result, showImages);
 	const lang = !isError && rawPath ? getLanguageFromPath(rawPath) : undefined;
-	const renderedLines = lang ? highlighter.highlight(replaceTabs(output), lang) : output.split("\n");
+	const offset = args?.offset;
+	const startsAtFirstLine =
+		lang === "markdown" && (offset == null || offset === 1 || (typeof offset === "string" && Number(offset) === 1));
+	const renderedLines = lang
+		? highlighter.highlight(replaceTabs(output), lang, startsAtFirstLine)
+		: output.split("\n");
 	const lines = trimTrailingEmptyLines(renderedLines);
 	const maxLines = options.expanded ? lines.length : 10;
 	const displayLines = lines.slice(0, maxLines);

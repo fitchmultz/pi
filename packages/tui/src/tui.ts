@@ -147,6 +147,14 @@ export function retargetMouseEvent(event: TuiMouseEvent, target: TuiMouseDispatc
 	};
 }
 
+/** Components with internal scrolling can measure independently of painting at an allocated row budget. */
+export interface BoundedRender {
+	/** Return the preferred row count at this width without changing input or mouse geometry. */
+	measureHeight(width: number): number;
+	/** Paint at the assigned height and remember the geometry used for input. */
+	render(width: number, maxHeight: number): readonly string[];
+}
+
 export interface Component {
 	/**
 	 * Render the component to lines for the given viewport width
@@ -154,6 +162,9 @@ export interface Component {
 	 * @returns Lines to draw. Components may return a cached array: callers must not modify it.
 	 */
 	render(width: number): readonly string[];
+
+	/** Optional intrinsic measurement and final rendering for height-constrained layouts. */
+	readonly boundedRender?: BoundedRender;
 
 	/** Optional handler for keyboard input when component has focus. */
 	handleInput?(data: string): void;
@@ -392,6 +403,7 @@ type OverlayFocusRestorePolicy = "clear" | "preserve";
 
 /** Container's method that renders its children without joining their lines, see Container[RENDER_CHILD_LINES]. */
 const RENDER_CHILD_LINES = Symbol("renderChildLines");
+const RENDER_BOUNDED_CHILD = Symbol("renderBoundedChild");
 
 /** Component method that returns the child lines of its last render, see getRenderedChildLines. */
 export const RENDERED_CHILD_LINES: unique symbol = Symbol("renderedChildLines");
@@ -602,6 +614,20 @@ function isPlainContainer(component: Component): component is Container {
 	return component instanceof Container && component.render === containerRender;
 }
 
+export function getBoundedRender(component: Component): BoundedRender | undefined {
+	if (component.boundedRender) return component.boundedRender;
+	if (!isPlainContainer(component) || component.children.length !== 1) return undefined;
+	const [child] = component.children;
+	const bounded = child?.boundedRender;
+	if (!child || !bounded) return undefined;
+	// The editor slot wraps one child so it can be replaced by a dialog. Keep its normal
+	// mouse routing, using the exact lines that were painted rather than a measurement.
+	return {
+		measureHeight: (width) => bounded.measureHeight(width),
+		render: (width, height) => component[RENDER_BOUNDED_CHILD](child, bounded.render(width, height), width),
+	};
+}
+
 interface RenderedChildLinesComponent extends Component {
 	[RENDERED_CHILD_LINES](): ChildLines | undefined;
 }
@@ -747,6 +773,11 @@ export class Container implements Component {
 
 	render(width: number): readonly string[] {
 		return this[RENDER_CHILD_LINES](width).joinLines();
+	}
+
+	[RENDER_BOUNDED_CHILD](child: Component, lines: readonly string[], width: number): readonly string[] {
+		this.childLines = new ChildLines(width, [child], [{ kind: "lines", lines }]);
+		return lines;
 	}
 
 	/**

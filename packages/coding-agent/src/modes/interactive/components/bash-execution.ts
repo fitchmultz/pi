@@ -14,8 +14,10 @@ import {
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
 import { bashTruncationNote } from "../../../core/messages.ts";
+import { CodeHighlighter } from "../../../core/theme/code.ts";
 import { theme } from "../../../core/theme/theme.ts";
 import { formatExpandKeyHint } from "../../../core/tools/render-utils.ts";
+import { renderShellCommand } from "../../../core/tools/renderers/bash.ts";
 import { DEFAULT_MAX_BYTES, sliceTail, type TruncationResult, truncateTail } from "../../../core/tools/truncate.ts";
 import { VisualLinePreview } from "../../../core/tools/visual-line-preview.ts";
 import { stripAnsi } from "../../../utils/ansi.ts";
@@ -51,6 +53,9 @@ export class BashExecutionComponent extends Container {
 		lines: readonly string[];
 	};
 	private contentContainer: Container;
+	private readonly commandHighlighter = new CodeHighlighter();
+	private readonly headerText: Text;
+	private compactCommand = "";
 	/** `dim` marks `!!` commands, whose output is excluded from the model context. */
 	private readonly colorKey: "dim" | "bashMode";
 	private outputPad: number;
@@ -61,6 +66,7 @@ export class BashExecutionComponent extends Container {
 		this.compactView = compactView;
 		this.colorKey = excludeFromContext ? "dim" : "bashMode";
 		this.outputPad = outputPad;
+		this.headerText = new Text("", this.outputPad, 0);
 		const borderColor = (str: string) => theme.fg(this.colorKey, str);
 
 		// Add spacer
@@ -83,6 +89,7 @@ export class BashExecutionComponent extends Container {
 		// Bottom border
 		this.addChild(new DynamicBorder(borderColor));
 
+		this.updateCommand();
 		this.updateDisplay();
 	}
 
@@ -133,7 +140,7 @@ export class BashExecutionComponent extends Container {
 	}
 
 	private createCompactPreview(width: number): NonNullable<BashExecutionComponent["compactPreview"]> {
-		const command = theme.fg(this.colorKey, theme.bold(`$ ${this.command.replace(/\s+/g, " ")}`));
+		const command = this.compactCommand;
 		const status =
 			this.status === "running"
 				? theme.fg("muted", "Running...")
@@ -152,12 +159,23 @@ export class BashExecutionComponent extends Container {
 
 	setOutputPad(outputPad: number): void {
 		this.outputPad = outputPad;
+		this.headerText.setPaddingX(outputPad);
 		this.updateDisplay();
 	}
 
 	override invalidate(): void {
 		super.invalidate();
+		this.updateCommand();
 		this.updateDisplay();
+	}
+
+	private updateCommand(): void {
+		const prompt = theme.fg(this.colorKey, theme.bold("$"));
+		const command = renderShellCommand(this.command, "bash", this.commandHighlighter, theme);
+		const header = `${prompt} ${command}`;
+		this.headerText.setText(header);
+		// Highlight before folding whitespace so line comments don't color the rest of the preview.
+		this.compactCommand = header.replace(/\s+/g, " ");
 	}
 
 	appendOutput(chunk: string): void {
@@ -231,8 +249,7 @@ export class BashExecutionComponent extends Container {
 		this.contentContainer.clear();
 
 		// Command header
-		const header = new Text(theme.fg(this.colorKey, theme.bold(`$ ${this.command}`)), this.outputPad, 0);
-		this.contentContainer.addChild(header);
+		this.contentContainer.addChild(this.headerText);
 
 		// Output
 		if (availableLines.length > 0) {

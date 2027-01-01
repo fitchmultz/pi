@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
-import { type Editor, wordWrapLine } from "../src/components/editor.ts";
-import { FAKE_CURSOR_START, renderFakeCursor } from "../src/tui.ts";
+import { Editor, wordWrapLine } from "../src/components/editor.ts";
+import { ScrollView } from "../src/components/scroll-view.ts";
+import { Text } from "../src/components/text.ts";
+import { VStack } from "../src/components/v-stack.ts";
+import { renderLayoutFrame } from "../src/layout.ts";
+import { type Component, Container, FAKE_CURSOR_START, renderFakeCursor } from "../src/tui.ts";
+import { TuiAltScreen } from "../src/tui-alt-screen.ts";
 import { stripTerminalSequences, visibleWidth } from "../src/utils.ts";
 import { applyCompletion, createEditor, flushAutocomplete, sendKeys, typeText } from "./editor-fixtures.ts";
 import { defaultEditorTheme } from "./test-themes.ts";
+import { VirtualTerminal } from "./virtual-terminal.ts";
 
 await describe("Editor rendering", async () => {
 	for (const [width, top, bottom] of [
@@ -826,5 +832,196 @@ await describe("Layout cache", async () => {
 		editor.handleInput("\x1b[A");
 		// At width 9 line 0 wraps to four rows; Up from col 4 of line 1 lands on col 4 of the last one, "dddd eeee".
 		assert.deepEqual(editor.getCursor(), { line: 0, col: 19 });
+	});
+});
+
+await describe("Bounded-height editor rendering", async () => {
+	const draft = Array.from({ length: 10 }, (_, i) => `row-${i + 1}`).join("\n");
+	const theme = { ...defaultEditorTheme, borderColor: (text: string) => `\x1b[31m${text}\x1b[39m` };
+
+	function mountDock(terminal: VirtualTerminal, create: (tui: TuiAltScreen) => Editor, copied: string[] = []) {
+		const tui = new TuiAltScreen(terminal, true, undefined, {
+			copyOnSelect: false,
+			copySelection: async (text) => {
+				copied.push(text);
+				return true;
+			},
+		});
+		const editor = create(tui);
+		editor.setText(draft);
+		const slot = new Container();
+		slot.addChild(editor);
+		const widgets = new Text("", 0, 0);
+		tui.setLayoutRoot(
+			new VStack([
+				{
+					component: new ScrollView(new Text("transcript", 0, 0), { follow: "end", primary: true }),
+					basis: 0,
+					grow: 1,
+					minSize: 1,
+				},
+				new VStack([
+					{ component: widgets, shrink: 1 },
+					{ component: slot, minSize: 3 },
+					{ component: new Text("footer 1\nfooter 2", 0, 0), shrink: 0 },
+				]),
+			]),
+		);
+		tui.setFocus(editor);
+		tui.start();
+		const rows = () => terminal.getViewport().map((line) => stripVTControlCharacters(line).trimEnd());
+		const borders = () => rows().flatMap((line, i) => (line.startsWith("──") && line.endsWith("──") ? [i] : []));
+		return { tui, editor, widgets, rows, borders };
+	}
+
+	await it("keeps five draft rows at 64x12 and keeps both borders through growth, landscape, and cover-screen paste", async (t) => {
+		const terminal = new VirtualTerminal(64, 12);
+		const { tui, editor, widgets, rows, borders } = mountDock(terminal, (ui) => new Editor(ui, theme));
+		t.after(() => tui.stop({ preserveScreen: true }));
+		await terminal.waitForRender(tui);
+		assert.deepEqual(borders(), [3, 9]);
+		assert.match(rows()[3] ?? "", /↑ 5 more/);
+
+		widgets.setText("Agents\nworking\nthinking\nqueued");
+		tui.requestRender();
+		await terminal.waitForRender(tui);
+		assert.deepEqual(borders(), [4, 9]);
+		assert.match(rows()[4] ?? "", /↑ 6 more/);
+		widgets.setText("");
+		tui.requestRender();
+		await terminal.waitForRender(tui);
+		assert.deepEqual(borders(), [3, 9]);
+
+		for (const [height, bottom, hidden] of [
+			[9, 6, 6],
+			[8, 5, 7],
+		]) {
+			terminal.resize(96, height);
+			await terminal.waitForRender(tui);
+			assert.deepEqual(borders(), [1, bottom]);
+			assert.match(rows()[1] ?? "", new RegExp(`↑ ${hidden} more`));
+		}
+
+		terminal.resize(40, 6);
+		terminal.sendInput("\x1b[200~\npasted-1\npasted-2\npasted-3\x1b[201~");
+		await terminal.waitForRender(tui);
+		assert.deepEqual(borders(), [1, 3]);
+		assert.equal(rows()[2], "pasted-3");
+		assert.deepEqual(terminal.getCursorPosition(), { x: 8, y: 2 });
+		assert.ok(editor.getText().endsWith("\npasted-3"));
+	});
+
+	await it("uses the painted viewport for arrows, paging, wheel, clicks, and drag-to-copy", async (t) => {
+		const terminal = new VirtualTerminal(64, 8);
+		const copied: string[] = [];
+		const { tui, editor, rows, borders } = mountDock(terminal, (ui) => new Editor(ui, theme), copied);
+		t.after(() => tui.stop({ preserveScreen: true }));
+		await terminal.waitForRender(tui);
+		assert.deepEqual(borders(), [1, 5]);
+		assert.deepEqual(rows().slice(2, 5), ["row-8", "row-9", "row-10"]);
+
+		terminal.sendInput("\x1b[A");
+		terminal.sendInput("\x1b[A");
+		await terminal.waitForRender(tui);
+		assert.equal(editor.getCursor().line, 7);
+		assert.deepEqual(rows().slice(2, 5), ["row-8", "row-9", "row-10"]);
+
+		terminal.sendInput("\x1b[5;5~");
+		await terminal.waitForRender(tui);
+		assert.equal(editor.getCursor().line, 4);
+		assert.match(rows()[1] ?? "", /↑ 4 more/);
+		assert.match(rows()[5] ?? "", /↓ 3 more/);
+
+		terminal.sendInput("\x1b[<65;4;3M");
+		await terminal.waitForRender(tui);
+		assert.deepEqual(rows().slice(2, 5), ["row-6", "row-7", "row-8"]);
+		terminal.sendInput("\x1b[<0;4;4M");
+		terminal.sendInput("\x1b[<0;4;4m");
+		await terminal.waitForRender(tui);
+		assert.deepEqual(editor.getCursor(), { line: 6, col: 3 });
+
+		terminal.sendInput("\x1b[<0;1;4M");
+		terminal.sendInput("\x1b[<32;5;4M");
+		terminal.sendInput("\x1b[<0;5;4m");
+		assert.equal(await tui.copyActiveSelectionToClipboard(), true);
+		assert.deepEqual(copied, ["row-7"]);
+	});
+
+	class StatusEditor extends Editor {
+		override render(width: number): string[] {
+			const lines = super.render(width);
+			lines[0] = this.borderColor(stripVTControlCharacters(lines[0] ?? "").replace(/^─{12}/, "── Working ─"));
+			return lines;
+		}
+	}
+
+	class TallEditor extends Editor {
+		protected override renderTopBorder(width: number, hiddenLineCount: number): string {
+			const border = stripVTControlCharacters(super.renderTopBorder(width, hiddenLineCount));
+			return this.borderColor(border.replace(/^─{12}/, "── Draft ───"));
+		}
+
+		override render(width: number, maxHeight = Infinity): string[] {
+			return ["header-banner", ...super.render(width, Math.max(3, maxHeight - 1))];
+		}
+	}
+
+	for (const { EditorType, expected, status } of [
+		{ EditorType: StatusEditor, expected: [1, 5], status: /Working.*↑ 7 more/ },
+		{ EditorType: TallEditor, expected: [2, 5], status: /Draft.*↑ 8 more/ },
+	]) {
+		await it(`preserves ${EditorType.name}'s chrome when allocating fewer rows`, async (t) => {
+			const terminal = new VirtualTerminal(64, 8);
+			const { tui, rows, borders } = mountDock(terminal, (ui) => new EditorType(ui, theme));
+			t.after(() => tui.stop({ preserveScreen: true }));
+			await terminal.waitForRender(tui);
+			assert.deepEqual(borders(), expected);
+			assert.match(rows()[expected[0] ?? 0] ?? "", status);
+			if (EditorType === TallEditor) {
+				assert.equal(rows()[1], "header-banner");
+			}
+		});
+	}
+
+	await it("paints a bounded slot once at its allocated height without bypassing custom containers", () => {
+		const renders: number[] = [];
+		const bounded: Component = {
+			render: () => ["legacy render"],
+			boundedRender: {
+				measureHeight: () => 7,
+				render: (_width, height) => {
+					renders.push(height);
+					return Array.from({ length: height }, () => "bounded");
+				},
+			},
+			invalidate: () => {},
+		};
+		const slot = new Container();
+		slot.addChild(bounded);
+		const nested = new VStack([new VStack([slot, { component: new Text("footer", 0, 0), shrink: 0 }])]);
+		const first = renderLayoutFrame(nested, 12, 5, () => {});
+		renderLayoutFrame(nested, 12, 7, () => {}, first.renderCache);
+		assert.deepEqual(renders, [4, 6]);
+
+		class Banner extends Container {
+			override render(width: number): readonly string[] {
+				return ["banner", ...super.render(width)];
+			}
+		}
+		const custom = new Banner();
+		custom.addChild(bounded);
+		assert.deepEqual(renderLayoutFrame(new VStack([custom]), 12, 2, () => {}).lines, ["banner", "legacy render"]);
+		assert.deepEqual(renders, [4, 6]);
+	});
+
+	await it("fits both borders in tiny standalone terminals", () => {
+		for (const height of [4, 5, 6]) {
+			const editor = createEditor(40, height, {}, theme);
+			editor.setText(draft);
+			const lines = editor.render(40);
+			assert.equal(lines.length, height);
+			assert.match(stripVTControlCharacters(lines[0] ?? ""), /^─+ ↑ \d+ more ─+$/);
+			assert.equal(stripVTControlCharacters(lines.at(-1) ?? ""), "─".repeat(40));
+		}
 	});
 });
