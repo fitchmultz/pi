@@ -5283,20 +5283,41 @@ subject. A timed-out script's list takes each subject from its call's stored
 result, copied out of the transaction that reads it. While the
 script runs, UIs show its nested calls from `pi.live.nestedTools`.
 
-Three documents, two of them scoped to the code mode call's task:
+The code mode call uses these documents:
 
 - `pi.codemode.run`: `start`, written once before the VM starts (module
   version, `startedAt`, seed, the VM's fingerprint once reported, the deadline
-  from `timeout_ms`, the tools and globals the script sees, the store
-  snapshot), and `result`, the outcome, written once.
+  from `timeout_ms`, and the tools and globals the script sees), and
+  `result`, the outcome, written once.
 - `pi.codemode.journal`: `entries`, one per result delivered to the VM, in
   delivery order: the call's ID, the clock value, `issuedAfter` (the calls the VM
   had issued after processing it, from its acknowledgment), and for a global its
   name, arguments, and outcome; and `firstIssued`, the calls the VM had issued
   after the script's first run.
-- `pi.codemode.store`: conversation-scoped, `history: "rewindable"`,
-  `fork: "asOf"`; a successful script's `store()` writes are applied per key in
-  the transaction that writes its `result`.
+- `pi.codemode.store.snapshot`: a task-scoped marker created in the same
+  commit as `start`. Its creation sequence identifies the store state for
+  that invocation and every replay without copying values into the run
+  document. A start from an incompatible module version is rejected before
+  reading the journal or the store snapshot.
+- `pi.codemode.store`: one conversation document per key, with
+  `history: "rewindable"` and `fork: "asOf"`. The document address encodes UTF-16
+  code units as Base64 so escape-heavy keys stay within SQLite's row limit.
+  A successful script's `store()`
+  writes and deletions commit with its `result`, preserving other keys
+  written by concurrent scripts. Unchanged values in the old singleton
+  remain readable; rewriting or deleting one removes it from that singleton.
+
+`load()` reads from the start snapshot plus the script's pending writes. A key's
+JSON value may use up to 262,144 UTF-16 code units, and one script's pending
+sets (keys and JSON values) may use up to 1,048,576. Values already committed
+on the branch do not use that budget. Hosts still transport the launch
+snapshot to the sandbox, which remains subject to sandbox and transport limits.
+
+For host-side inspection, use
+`readCodemodeStore(session, conversationId, context, at?)` from
+`@earendil-works/pi-durable/codemode`. It returns a detached map of keys to JSON
+values, either at the latest commit or at the optional visible entry `at`.
+This replaces reading the `CodemodeStoreDoc` singleton directly.
 
 Live, a finished call's result is appended to the journal and then delivered as
 result number `entry index + 1`, with the clock at the entry's time; one journal

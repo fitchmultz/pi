@@ -266,6 +266,8 @@ export interface CodemodeRunOptions {
 	/** Report `phase: "parse"` on deterministic script syntax errors (default: false to preserve replay diagnostics). */
 	reportParsePhase?: boolean;
 	store?: Readonly<Record<string, unknown>>;
+	/** A snapshot already encoded as JSON per key. Takes precedence over `store` without re-encoding its values. */
+	serializedStore?: Readonly<Record<string, string>>;
 	signal?: AbortSignal;
 	/** Deadline of this run in ms. Default: none (not the sandbox's default). */
 	timeoutMs?: number;

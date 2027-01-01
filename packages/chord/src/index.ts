@@ -37,6 +37,7 @@ export {
 	readDocumentEntry,
 	retireRecord,
 	type StoredDocument,
+	visitDocumentContents,
 	writeContent,
 } from "./store/engine.ts";
 export * from "./store/index.ts";

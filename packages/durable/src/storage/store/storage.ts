@@ -7,9 +7,11 @@ import {
 	type Claimant,
 	findDocumentEntry,
 	listDocumentEntries,
+	loadContent,
 	type SeriesCommit,
 	type Store,
 	StoreOwnerTables,
+	visitDocumentContents,
 } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -47,7 +49,15 @@ import type {
 } from "../../types.ts";
 import { nextCursor, type ScanStart, scanStart } from "../scan.ts";
 import { type CommitTables, DurableCommit } from "./commit.ts";
-import { addressOf, type DocumentRead, namespaceOf, readAt, recordOfEntry, SCOPE_NAMESPACES } from "./documents.ts";
+import {
+	addressOf,
+	type DocumentRead,
+	historyOf,
+	namespaceOf,
+	readAt,
+	recordOfEntry,
+	SCOPE_NAMESPACES,
+} from "./documents.ts";
 import { StoreMedia } from "./media.ts";
 import { applyStoreMigrations } from "./migrations.ts";
 import { type Condition, type StorageQueries, storageQueries, type TableQueries } from "./queries.ts";
@@ -358,6 +368,35 @@ export class StoreStorage implements Storage {
 		return this.#reading(() =>
 			this.#store.readTransaction((executor) => readAt(executor, id, at, this.#owner), context).then(documentOf),
 		);
+	}
+
+	async visitDocuments(
+		records: readonly DocumentRecord[],
+		at: DocumentPoint,
+		visit: (stored: StoredDocument) => void,
+		context: Context,
+	): Promise<void> {
+		for (const record of records) {
+			if (at !== "current" && historyOf(record) !== "rewindable") {
+				throw new StorageRequestError(`Document ${record.id} does not retain historical content`);
+			}
+		}
+		const emit = (record: DocumentRecord, content: Awaited<ReturnType<typeof loadContent>>): void => {
+			const { value } = content;
+			if (value === null || typeof value !== "object" || Array.isArray(value)) {
+				throw new TypeError(`Document ${record.id} is not a JSON object`);
+			}
+			visit({ record, ...content, value });
+		};
+		if (!(await this.#read((executor) => visitDocumentContents(executor, records, at, emit), context))) {
+			await this.#reading(() =>
+				this.#store.readTransaction(async (executor) => {
+					for (const record of records) {
+						emit(record, await loadContent(executor, record.id, at));
+					}
+				}, context),
+			);
+		}
 	}
 
 	scanDocuments(

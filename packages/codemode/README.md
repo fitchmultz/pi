@@ -99,7 +99,9 @@ if (result.ok) {
 }
 ```
 
-`load` returns a copy, so mutating it does not change the store. Storing `undefined` deletes the key. Limits count UTF-16 code units: `MAX_STORE_VALUE_CHARS` (262144) per serialized JSON value and `MAX_STORE_TOTAL_CHARS` (1048576) across all keys and serialized JSON values. Larger writes throw a `RangeError` inside the script.
+`load` returns a fresh copy. It sees the current script's writes and deletions first, then reads individual values from the snapshot supplied at launch. A missing or deleted key returns `undefined`. Storing `undefined` deletes the key.
+
+Limits count UTF-16 code units: `MAX_STORE_VALUE_CHARS` (262144) per serialized JSON value and `MAX_STORE_TOTAL_CHARS` (1048576) for the keys and JSON values currently set by this script. Overwriting a write replaces its charge, and deleting it frees that space. Historical values do not count, and unread values do not enter the VM. A write that would exceed either limit throws a `RangeError` without replacing the key.
 
 ## Source format
 

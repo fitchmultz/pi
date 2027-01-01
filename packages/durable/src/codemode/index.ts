@@ -6,7 +6,6 @@ export {
 	type CodemodeNestedCall,
 	CodemodeRepairDoc,
 	type CodemodeRepairRecord,
-	CodemodeStoreDoc,
 	type CodemodeToolDetails,
 	type CodemodeToolInput,
 	type CodemodeToolOptions,
@@ -14,3 +13,4 @@ export {
 	createCodemodeTool,
 } from "./codemode.ts";
 export { DEFAULT_CODEMODE_INLINE_BUDGET, discoveryCatalog, namespacesOf } from "./describe.ts";
+export { readCodemodeStore } from "./store.ts";

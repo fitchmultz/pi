@@ -16,6 +16,12 @@ export interface SqliteExecutor {
 	runCounted(sql: string, ...params: SqliteValue[]): Promise<number>;
 	get<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T | undefined>;
 	all<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T[]>;
+	/** Read one statement's rows in order without retaining them. The visitor must be synchronous. */
+	forEachRow?: (
+		sql: string,
+		visit: (row: Readonly<Record<string, SqliteValue>>) => void,
+		...params: SqliteValue[]
+	) => Promise<void>;
 }
 
 /**

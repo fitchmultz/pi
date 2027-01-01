@@ -34,7 +34,6 @@ import {
 	loadQuickJSWasm,
 	MAX_OUTPUT_IMAGE_CHARS,
 	MAX_OUTPUT_ITEMS,
-	MAX_STORE_TOTAL_CHARS,
 	type ParsedCodemodeSource,
 	parseCodemodeSource,
 	pendingNamespaceOf,
@@ -577,21 +576,10 @@ export function jsonValueEqual(left: unknown, right: unknown): boolean {
 	return true;
 }
 
-/** Recheck the live branch at commit: another script can have filled it since this script started. */
-function storeCommitError(current: ReadonlyMap<string, unknown>, writes: CodemodeStoreEntryData): string | undefined {
-	const deleted = new Set(writes.delete);
-	let used = 0;
-	let retained = 0;
-	for (const [key, value] of current) {
-		const json = JSON.stringify(value);
-		if (json === undefined) continue;
-		const size = key.length + json.length;
-		used += size;
-		if (!deleted.has(key) && !Object.hasOwn(writes.set, key)) retained += size;
-	}
-	let write = 0;
-	for (const [key, value] of Object.entries(writes.set)) {
-		let json: string | undefined;
+/** A value accepted by QuickJS may be too deeply nested for the host's journal serializer. */
+function storeSerializationError(entries: readonly (readonly [string, unknown])[]): string | undefined {
+	for (const [key, value] of entries) {
+		let json: unknown;
 		try {
 			json = JSON.stringify(value);
 		} catch (error) {
@@ -601,20 +589,8 @@ function storeCommitError(current: ReadonlyMap<string, unknown>, writes: Codemod
 		if (json === undefined) {
 			return `store(${JSON.stringify(truncateText(key, 100))}) value is not JSON-serializable.`;
 		}
-		write += key.length + json.length;
 	}
-	const next = retained + write;
-	if (next <= MAX_STORE_TOTAL_CHARS) return undefined;
-
-	const largest = Array.from(current, ([key, value]) => ({
-		key,
-		size: key.length + (JSON.stringify(value)?.length ?? 0),
-	}))
-		.sort((a, b) => b.size - a.size)
-		.slice(0, 10)
-		.map(({ key, size }) => `${JSON.stringify(truncateText(key, 100))}: ${size}`)
-		.join(", ");
-	return `store is full: ${used}/${MAX_STORE_TOTAL_CHARS} UTF-16 code units used; write: ${write}; would use: ${next}. Largest keys (key + JSON): ${largest}. Delete keys with store(key, undefined).`;
+	return undefined;
 }
 
 /** Default token budget for script output. */
@@ -1415,9 +1391,11 @@ function startScript(
 			const set = entries.filter(([key, value]) => !current.has(key) || !jsonValueEqual(current.get(key), value));
 			const deleted = writes.delete.filter((key) => current.has(key));
 			if (set.length === 0 && deleted.length === 0) return undefined;
+			const error = storeSerializationError(set);
+			if (error !== undefined) {
+				return formatCommitFailure(output, error);
+			}
 			writes = { set: Object.fromEntries(set), delete: deleted };
-			const error = storeCommitError(current, writes);
-			if (error) return formatCommitFailure(output, error);
 		}
 		options.appendEntry?.(CODEMODE_STORE_ENTRY_TYPE, writes);
 		return undefined;
