@@ -740,6 +740,29 @@ describe("Agent", () => {
 		expect(sawAbortSignal).toBe(true);
 	});
 
+	it.each(["all", "one-at-a-time"] as const)(
+		"keeps a selected follow-up first with %s steering",
+		async (steeringMode) => {
+			const requests: string[][] = [];
+			const agent = new Agent({
+				steeringMode,
+				prepareNextTurn: () => {
+					if (requests.length === 1) agent.steer(createUserMessage("Late steering"));
+				},
+				streamFn: createRecordingStreamFn(requests),
+			});
+			agent.followUp(createUserMessage("Queued follow-up"));
+
+			await agent.prompt(createUserMessage("Start"));
+
+			expect(requests).toEqual(
+				steeringMode === "all"
+					? [["Start"], ["Start", "Queued follow-up", "Late steering"]]
+					: [["Start"], ["Start", "Queued follow-up"], ["Start", "Queued follow-up", "Late steering"]],
+			);
+		},
+	);
+
 	it("forwards finishTurn through AgentOptions with the active abort signal", async () => {
 		let requestCount = 0;
 		let sawAbortSignal = false;

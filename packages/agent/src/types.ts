@@ -185,7 +185,10 @@ export interface PrepareRequestContext {
 }
 
 /** Replacement runtime state for the provider request being prepared. */
-export type AgentRequestUpdate = Omit<AgentLoopTurnUpdate, "messages">;
+export type AgentRequestUpdate = Omit<AgentLoopTurnUpdate, "messages"> & {
+	/** @internal Reproject after a committed preflight compaction and any newly admitted steering. */
+	finishAfterCompaction?: () => Promise<Omit<AgentLoopTurnUpdate, "messages">>;
+};
 
 /**
  * Called immediately before every conversational provider request, including the first.

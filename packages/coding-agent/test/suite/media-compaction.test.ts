@@ -1,3 +1,4 @@
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantMessage,
 	createAssistantMessageEventStream,
@@ -9,6 +10,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { estimateMediaTokens, withoutContextUsageAnchor } from "@earendil-works/pi-ai/utils/estimate";
+import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { estimateProjectedContextTokens, prepareCompaction, shouldCompact } from "../../src/core/compaction/index.ts";
 import {
@@ -296,6 +298,67 @@ describe("media compaction", () => {
 				expect(delivered).not.toContain("old history");
 				expect(delivered).toContain("video/mp4");
 				expect(harness.session.getLastAssistantText()).toBe("inspected");
+			} finally {
+				harness.cleanup();
+			}
+		},
+	);
+
+	it.each([false, true])(
+		"accounts for steering attachments after tool-media compaction (oversized=%s; PSA-328)",
+		async (oversized) => {
+			const toolClip = clips[0];
+			const correctionClip = oversized ? clips[1] : { ...clips[0], options: { ...clips[0].options, endSec: 0.25 } };
+			const tool: AgentTool = {
+				name: "read_clip",
+				label: "Read clip",
+				description: "Returns a video",
+				parameters: Type.Object({}),
+				execute: async () => ({ content: [toolClip], details: {} }),
+			};
+			const harness = await createHarness({
+				models: [{ ...model, contextWindow: 150_000, input: ["text", "video"] }],
+				settings: { compaction: { ...settings, reserveTokens: 30_000 } },
+				tools: [tool],
+				extensionFactories: [
+					checkpoint,
+					(pi) => {
+						pi.on("session_compact", async () => {
+							await harness.session.prompt("Inspect this too", {
+								streamingBehavior: "steer",
+								attachments: [correctionClip],
+							});
+						});
+					},
+				],
+			});
+			try {
+				let delivered: Message[] = [];
+				harness.setResponses([
+					fauxAssistantMessage("old answer"),
+					fauxAssistantMessage(fauxToolCall(tool.name, {}), { stopReason: "toolUse" }),
+					(context) => {
+						delivered = context.messages;
+						return fauxAssistantMessage("inspected");
+					},
+				]);
+				await harness.session.prompt("old history".repeat(6_000));
+				await harness.session.prompt("inspect the clip");
+				expect(harness.eventsOfType("compaction_end")).toHaveLength(1);
+				expect(harness.faux.state.callCount).toBe(oversized ? 2 : 3);
+				expect(delivered.find((message) => message.role === "toolResult")?.content).toEqual(
+					oversized ? undefined : [toolClip],
+				);
+				expect(delivered.findLast((message) => message.role === "user")?.content).toEqual(
+					oversized ? undefined : [{ type: "text", text: "Inspect this too" }, correctionClip],
+				);
+				const last = harness.session.messages.at(-1);
+				expect(last?.role === "assistant" && last.stopReason).toBe(oversized ? "error" : "stop");
+				expect(
+					last?.role === "assistant" &&
+						(last.errorMessage?.includes("Pending media and instructions exceed the fresh context window") ??
+							false),
+				).toBe(oversized);
 			} finally {
 				harness.cleanup();
 			}

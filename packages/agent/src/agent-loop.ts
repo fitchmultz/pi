@@ -35,6 +35,13 @@ import type {
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
 
+interface AgentRunConfig extends AgentLoopConfig {
+	/** The initial prompt is already a selected queue batch, rather than a new user prompt. */
+	initialQueuedInput?: boolean;
+	/** Admit steering at a preparation boundary using the native queue's current mode. */
+	catchUpSteering?: (slot: "first" | "additional") => AgentMessage[] | undefined;
+}
+
 /**
  * Request identity of agent loops: pi-ai's defaults with `client: "pi-agent-core"` and provider attribution to pi.
  * `AgentLoopConfig.identity` overrides it field by field.
@@ -138,7 +145,7 @@ function streamAgentRun(
 export async function runAgentLoop(
 	prompts: AgentMessage[],
 	context: AgentContext,
-	config: AgentLoopConfig,
+	config: AgentRunConfig,
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
@@ -163,7 +170,7 @@ export async function runAgentLoop(
 
 export async function runAgentLoopContinue(
 	context: AgentContext,
-	config: AgentLoopConfig,
+	config: AgentRunConfig,
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
@@ -192,13 +199,14 @@ export async function runAgentLoopContinue(
 async function runLoop(
 	initialContext: AgentContext,
 	newMessages: AgentMessage[],
-	initialConfig: AgentLoopConfig,
+	initialConfig: AgentRunConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
 ): Promise<void> {
 	let currentContext = initialContext;
-	let config = initialConfig;
+	const { initialQueuedInput, catchUpSteering, ...loopConfig } = initialConfig;
+	let config = loopConfig;
 	let lastCompletedTurn: PrepareNextTurnContext | undefined;
 	let receipts: ResultReceipt[] = [];
 	// Check for steering messages at start (user may have typed while waiting)
@@ -222,11 +230,13 @@ async function runLoop(
 								: nextTurnSnapshot.thinkingLevel,
 				};
 			}
-			// Preparation can be long-running (for example, compaction). Pick up steering
-			// queued while it ran. Only poll again if the earlier poll returned nothing;
-			// otherwise one-at-a-time mode would deliver two messages in this turn.
+			// Preparation can wait on compaction. Join late steering to the selected
+			// input in all mode, without spending a second one-at-a-time slot.
 			if (pendingMessages.length === 0) {
 				pendingMessages = (await config.getSteeringMessages?.()) || [];
+			} else if (config.prepareNextTurn && !signal?.aborted) {
+				const additional = catchUpSteering?.("additional");
+				if (additional) pendingMessages = pendingMessages.concat(additional);
 			}
 			await emit({ type: "turn_start" });
 		}
@@ -235,9 +245,10 @@ async function runLoop(
 		for (const message of declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages])) {
 			await appendInput(message, currentContext, newMessages, emit);
 		}
+		const queuedInputSelected = pendingMessages.length > 0 || (!lastCompletedTurn && initialQueuedInput);
 		pendingMessages = [];
 
-		const requestUpdate = await config.prepareRequest?.(
+		let requestUpdate = await config.prepareRequest?.(
 			{
 				context: currentContext,
 				model: config.model,
@@ -245,6 +256,14 @@ async function runLoop(
 			},
 			signal,
 		);
+		if (requestUpdate?.finishAfterCompaction) {
+			if (!signal?.aborted) {
+				const steering = catchUpSteering?.(queuedInputSelected ? "additional" : "first");
+				for (const message of steering ?? []) await appendInput(message, currentContext, newMessages, emit);
+			}
+			const { finishAfterCompaction, ...overrides } = requestUpdate;
+			requestUpdate = { ...(await finishAfterCompaction()), ...overrides };
+		}
 		if (requestUpdate) {
 			currentContext = requestUpdate.context ?? currentContext;
 			config = {

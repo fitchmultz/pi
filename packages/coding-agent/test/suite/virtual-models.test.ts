@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionContext } from "../../src/core/extensions/index.ts";
 import { type ModelRoute, type ModelRouteRequest, VIRTUAL_MODEL_STATE_ENTRY } from "../../src/core/virtual-models.ts";
-import { createHarness, type Harness, type HarnessOptions } from "./harness.ts";
+import { createHarness, getMessageText, type Harness, type HarnessOptions } from "./harness.ts";
 
 const echoTool: AgentTool = {
 	name: "echo",
@@ -328,6 +328,63 @@ describe("AgentSession virtual models", () => {
 		expect(compactedBeforeSmall).toBe(true);
 		expect(dispatched()).toEqual(["faux/large:high", "faux/small:off"]);
 	});
+
+	it.each([
+		{ mode: "all", earlier: false },
+		{ mode: "all", earlier: true },
+		{ mode: "one-at-a-time", earlier: true },
+	] as const)(
+		"admits compaction steering before routed dispatch ($mode, earlier=$earlier; PSA-328)",
+		async ({ mode, earlier }) => {
+			const before = "steering before routing";
+			const late = "correction during routed compaction";
+			const route: Route = (request, ctx) =>
+				request.previous?.model.id === "large"
+					? { model: ctx.modelRegistry.find("faux", "small")!, thinkingLevel: "off" }
+					: defaultRoute(request, ctx);
+			const { harness, requests } = await createRoutedHarness(route, {
+				settings: { compaction: { keepRecentTokens: 1, reserveTokens: 0 } },
+				extensionFactories: [
+					(pi) => {
+						pi.on("turn_end", async ({ toolResults }) => {
+							if (earlier && toolResults.length) {
+								await harness.session.prompt(before, { streamingBehavior: "steer" });
+							}
+						});
+						pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
+							compaction: { summary: "compacted", firstKeptEntryId, tokensBefore },
+						}));
+						pi.on("session_compact", async () => {
+							await harness.session.prompt(late, { streamingBehavior: "steer" });
+						});
+					},
+				],
+			});
+			harness.session.setSteeringMode(mode);
+			const inputs: string[][] = [];
+			const models: string[] = [];
+			const record: FauxResponseStep = (context, _options, _state, model) => {
+				models.push(model.id);
+				inputs.push(context.messages.filter((message) => message.role === "user").map(getMessageText));
+				return fauxAssistantMessage("done");
+			};
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("echo", { text: "hi" }), { stopReason: "toolUse" }),
+				record,
+				record,
+			]);
+
+			await harness.session.prompt("x".repeat(8000));
+
+			const oneAtATime = mode === "one-at-a-time";
+			expect(harness.eventsOfType("compaction_end")).toHaveLength(1);
+			expect(inputs.map((texts) => texts.filter((text) => text === before || text === late))).toEqual(
+				oneAtATime ? [[before], [before, late]] : [earlier ? [before, late] : [late]],
+			);
+			expect(requests).toHaveLength(oneAtATime ? 3 : 2);
+			expect(models).toEqual(oneAtATime ? ["small", "large"] : ["small"]);
+		},
+	);
 
 	it("projects the session once per request under a virtual selection", async () => {
 		const { harness } = await createRoutedHarness();

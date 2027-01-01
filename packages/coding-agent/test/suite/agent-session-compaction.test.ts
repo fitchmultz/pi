@@ -802,6 +802,79 @@ describe("AgentSession compaction characterization", () => {
 		expect(harness.faux.state.callCount).toBe(4);
 	});
 
+	it.each(["all", "one-at-a-time"] as const)(
+		"honors %s steering across a between-turn compaction with earlier input (PSA-328)",
+		async (steeringMode) => {
+			const earlier = "steering before compaction";
+			const during = "correction during summary";
+			const afterCommit = "steering after compaction commit";
+			const followUp = "finish after steering";
+			const markers = [earlier, during, afterCommit, followUp];
+			const largeTool: AgentTool = {
+				name: "large_result",
+				label: "Large result",
+				description: "Crosses the compaction threshold",
+				parameters: Type.Object({}),
+				execute: async () => {
+					await harness.session.prompt(earlier, { streamingBehavior: "steer" });
+					return { content: [{ type: "text", text: `large-tool-result:${"x".repeat(6800)}` }], details: {} };
+				},
+			};
+			const harness = await createHarness({
+				models: [{ id: "faux-1", contextWindow: 3900, maxTokens: 100 }],
+				settings: { compaction: { enabled: true, reserveTokens: 400, keepRecentTokens: 2150 } },
+				tools: [largeTool],
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_compact", async () => {
+							await harness.session.prompt(afterCommit, { streamingBehavior: "steer" });
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			harness.session.setSteeringMode(steeringMode);
+			const requests: string[][] = [];
+			const capture = (context: TranscriptContext) => {
+				requests.push(context.messages.filter((message) => message.role === "user").map(getMessageText));
+				return fauxAssistantMessage("continued");
+			};
+			harness.setResponses([
+				fauxAssistantMessage(`old-history:${"a".repeat(2300)}`),
+				fauxAssistantMessage(`recent-history:${"b".repeat(2300)}`),
+				fauxAssistantMessage(fauxToolCall("large_result", {}), { stopReason: "toolUse" }),
+				async () => {
+					expect(harness.session.isCompacting).toBe(true);
+					await harness.session.prompt(during, { streamingBehavior: "steer" });
+					await harness.session.prompt(followUp, { streamingBehavior: "followUp" });
+					return fauxAssistantMessage("compacted history");
+				},
+				fauxAssistantMessage("compacted turn prefix"),
+				capture,
+				capture,
+				capture,
+				capture,
+			]);
+
+			await harness.session.prompt("seed old history");
+			await harness.session.prompt("seed recent history");
+			await harness.session.prompt("run the large tool");
+
+			expect(harness.eventsOfType("compaction_end")).toEqual([
+				expect.objectContaining({
+					reason: "threshold",
+					result: expect.objectContaining({ summary: expect.stringContaining("compacted history") }),
+				}),
+			]);
+			expect(requests.map((texts) => texts.filter((text) => markers.includes(text)))).toEqual(
+				steeringMode === "all"
+					? [[earlier, during, afterCommit], markers]
+					: [[earlier], [earlier, during], [earlier, during, afterCommit], markers],
+			);
+			expect(getUserTexts(harness).filter((text) => markers.includes(text))).toEqual(markers);
+		},
+	);
+
 	it("does not compact after a terminating tool result", async () => {
 		const terminatingTool: AgentTool = {
 			name: "terminate_with_large_result",
