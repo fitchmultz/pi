@@ -91,6 +91,29 @@ await test("source-aware fullscreen selection", async (suite) => {
 		}
 	});
 
+	await suite.test("restores wrapped source behind the scrollbar without extending the last row (#839)", async () => {
+		const terminal = new VirtualTerminal(10, 5);
+		const tui = new TuiAltScreen(terminal);
+		const content = new Box(0, 0);
+		content.addChild(new Markdown("one two ox tail.\nreal end after", 0, 0, defaultMarkdownTheme));
+		content.addChild(new Text("more\n".repeat(5), 0, 0));
+		const view = new ScrollView(content, { scrollbar: "auto" });
+		tui.setLayoutRoot(view);
+		tui.start();
+		try {
+			await terminal.waitForRender(tui);
+			view.setScrollbarActive(true);
+			await terminal.waitForRender(tui);
+			assert.equal(terminal.getViewport()[0], "one two o█");
+			assert.deepEqual(tui.getTranscriptSelection(view, { startRow: 0, startCol: 4, endRow: 2, endCol: 6 }), {
+				displayed: "two o\ntail.\nreal e",
+				source: "two ox tail.\nreal e",
+			});
+		} finally {
+			tui.stop();
+		}
+	});
+
 	await suite.test(
 		"reads mounted rows beyond both viewport edges without moving the view or copying (PMX-310)",
 		async () => {

@@ -40,6 +40,8 @@
 
 ### Fixed
 
+- The jump-to-latest button centers in the fullscreen separator and keeps a gap after any existing control.
+- Transcript selection restores source across soft wraps when the scrollbar covers the last column.
 - Long drafts keep both borders and the hidden-line counts visible in short fullscreen layouts. Page Up and Page Down move by the visible editor height.
 - The native clipboard checks cover standalone headers, dynamic stack allocations, and forced C23 fallbacks. Corrected FreeBSD feature thresholds for memory wiping and aligned release.
 - Wiped X11 authorization cookies on teardown and fixed a leak in `open_clipboard` on Linux native clipboard access.

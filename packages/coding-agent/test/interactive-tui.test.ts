@@ -143,17 +143,34 @@ describe("createInteractiveTui", () => {
 			expect(ui.viewportTop).toBe(bottomTop - 1);
 			expect(history[statusRow - 1]?.trimStart()).toBe(lines.at(-2));
 			expect(history[statusRow]).toBe("Working");
-			expect(history[chromeRow]).toContain("↓ Latest · Ctrl+J");
+			const label = "↓ Latest · Ctrl+J";
+			const pillWidth = label.length + 2;
+			const pillColumn = Math.floor((terminal.columns - pillWidth) / 2);
+			expect(history[chromeRow]).toBe(`${" ".repeat(pillColumn + 1)}${label}`);
+
+			const click = (column: number) => {
+				terminal.sendInput(`\x1b[<0;${column};${chromeRow + 1}M`);
+				terminal.sendInput(`\x1b[<0;${column};${chromeRow + 1}m`);
+			};
+			for (const miss of [pillColumn, pillColumn + pillWidth + 1, terminal.columns]) {
+				click(miss);
+				await terminal.waitForRender(ui);
+				expect(ui.viewportTop).toBe(bottomTop - 1);
+				expect(screen()).toEqual(history);
+			}
 
 			terminal.sendInput("\x1b[<65;1;1M");
 			await terminal.waitForRender(ui);
 			expect(screen()).toEqual(bottom);
 
-			const target = `${history[chromeRow]!.indexOf("↓") + 1};${chromeRow + 1}`;
-			for (const inputs of [["\x1b[106;5u"], [`\x1b[<0;${target}M`, `\x1b[<0;${target}m`]]) {
+			for (const trigger of [
+				() => terminal.sendInput("\x1b[106;5u"),
+				() => click(pillColumn + 1),
+				() => click(pillColumn + pillWidth),
+			]) {
 				terminal.sendInput("\x1b[<64;1;1M");
 				await terminal.waitForRender(ui);
-				for (const input of inputs) terminal.sendInput(input);
+				trigger();
 				await terminal.waitForRender(ui);
 				expect(screen()).toEqual(bottom);
 			}

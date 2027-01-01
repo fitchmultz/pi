@@ -170,6 +170,8 @@
 
 ### Fixed
 
+- Fullscreen `Latest` is centered above the input and moves only as needed to stay clear of `Reply`.
+- PocketMux can recover unwrapped Pi transcript text when the fullscreen scrollbar covers the last column.
 - Background command workers and cancellation requests no longer hang while closing file watches on Apple Silicon Macs running Node.js.
 - Long drafts keep both editor borders and their overflow indicators visible when the fullscreen editor is squeezed by a short terminal or widgets.
 - Interrupted and empty truncated replies no longer inflate context estimates or displace recent tool calls and results. Automatic recovery after an empty truncated reply keeps the current request and its attachments.

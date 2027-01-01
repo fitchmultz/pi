@@ -302,7 +302,8 @@ export interface TuiAltScreenOptions {
 	 */
 	scrollToEndIndicator?: () => string;
 	/**
-	 * Put the jump-to-end label on the first row of existing chrome outside the scroll view.
+	 * Center the jump-to-end label on the first row of existing chrome outside the scroll view,
+	 * shifting it to the right when needed to leave a gap after existing content.
 	 * When supplied, the indicator never falls back to painting over the scroll view.
 	 */
 	scrollToEndIndicatorChrome?: { component: () => Component; render: (availableWidth: number) => string };
@@ -568,13 +569,15 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			return undefined;
 
 		const left = box.clip.x;
-		const right = box.paintedScrollbarColumn ?? left + box.clip.width;
+		const right = left + box.clip.width;
+		const displayRight = box.paintedScrollbarColumn ?? right;
 		const selection: SelectionColumns[] = [];
 		const displayed: string[] = [];
 		for (let row = first; row <= last; row++) {
 			const start = (row === first ? Math.max(left, startCol) : left) - box.rect.x;
-			const end = (row === last ? Math.min(right, endCol) : right) - box.rect.x;
-			selection.push({ row, start, end });
+			const end = (row === last ? Math.min(displayRight, endCol) : displayRight) - box.rect.x;
+			// Restore content covered by the scrollbar when the selection continues on the next row.
+			selection.push({ row, start, end: row < last && start < end ? right - box.rect.x : end });
 			displayed.push(displayedSelectionLine(lines[row]!, start, end).replace(/[ \t]+$/, ""));
 		}
 		return {
@@ -2397,14 +2400,15 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			const row = box.rect.y;
 			const line = screen[row] ?? "";
 			if (layout.sixelRows?.has(row) || isImageLine(line) || line.includes(CURSOR_MARKER)) return screen;
-			const right = box.clip.x + box.clip.width;
+			const { x: left, width: clipWidth } = box.clip;
 			const occupied = visibleWidth(line);
-			const available = right - Math.max(box.clip.x, occupied ? occupied + 1 : 0);
+			const firstFree = Math.max(left, occupied ? occupied + 1 : 0);
+			const available = left + clipWidth - firstFree;
 			if (available <= 0) return screen;
 			const text = truncateToWidth(chromeIndicator.render(available), available, "");
 			const textWidth = visibleWidth(text);
 			if (textWidth === 0) return screen;
-			const column = right - textWidth;
+			const column = Math.max(firstFree, left + Math.floor((clipWidth - textWidth) / 2));
 			const result = [...screen];
 			result[row] = compositeTuiLine(line, text, column, textWidth, width);
 			this.scrollToEndIndicatorRect = { row, column, width: textWidth };
