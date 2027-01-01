@@ -401,9 +401,9 @@ export class Editor implements Component, Focusable {
 	/** Focusable interface - set by TUI when focus changes */
 	focused: boolean = false;
 
-	/** The open autocomplete menu receives fullscreen viewport keys, such as PageUp/PageDown. */
+	/** The visible autocomplete menu receives fullscreen viewport keys, such as PageUp/PageDown. */
 	get capturesViewportInput(): boolean {
-		return this.autocompleteState !== null;
+		return this.isShowingAutocomplete();
 	}
 
 	protected tui: TUI;

@@ -852,10 +852,14 @@ await describe("Bounded-height editor rendering", async () => {
 		const slot = new Container();
 		slot.addChild(editor);
 		const widgets = new Text("", 0, 0);
+		const history = Array.from(
+			{ length: 12 },
+			(_, i) => `${(i + 1) % 3 === 0 ? "\x1b]133;A\x07" : ""}history ${i + 1}`,
+		).join("\n");
 		tui.setLayoutRoot(
 			new VStack([
 				{
-					component: new ScrollView(new Text("transcript", 0, 0), { follow: "end", primary: true }),
+					component: new ScrollView(new Text(history, 0, 0), { follow: "end", primary: true }),
 					basis: 0,
 					grow: 1,
 					minSize: 1,
@@ -907,11 +911,32 @@ await describe("Bounded-height editor rendering", async () => {
 		await terminal.waitForRender(tui);
 		assert.deepEqual(borders(), [1, 3]);
 		assert.equal(editor.isShowingAutocomplete(), false);
+		const latest = tui.viewportTop;
+		for (const [key, top] of [
+			["\x1b[5~", latest - 1], // PageUp
+			["\x1b[6~", latest], // PageDown
+			["\x1b[1;5H", 0], // Ctrl+Home
+			["\x1b[1;5F", latest], // Ctrl+End
+			["\x1b[1;5A", latest - 3], // Previous prompt
+			["\x1b[1;5B", latest], // Next prompt
+		] as const) {
+			terminal.sendInput(key);
+			await terminal.waitForRender(tui);
+			assert.equal(tui.viewportTop, top);
+		}
+		assert.deepEqual(editor.getCursor(), { line: 1, col: 1 });
 		terminal.sendInput("\t");
 		assert.equal(editor.getText(), "previous\np");
 		terminal.resize(64, 7);
 		await terminal.waitForRender(tui);
 		assert.equal(rows()[4], "→ project-b");
+		terminal.sendInput("\x1b[5~");
+		await terminal.waitForRender(tui);
+		assert.equal(rows()[4], "→ project-a");
+		terminal.sendInput("\x1b[6~");
+		await terminal.waitForRender(tui);
+		assert.equal(rows()[4], "→ project-b");
+		assert.equal(tui.viewportTop, latest);
 		terminal.sendInput("\x1b[<65;3;5M");
 		await terminal.waitForRender(tui);
 		assert.equal(rows()[4], "→ project-c");
