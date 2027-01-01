@@ -298,7 +298,7 @@ esac
 
 const all = ["coding-agent", "other", "durable", "chord", "roam"];
 const allMac = ["coding-agent", "other", "durable", "chord"];
-const roamShards = ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"];
+const roamShards = Array.from({ length: 10 }, (_, index) => `${index + 1}/10`);
 const linuxLanes = [
 	"coding-agent processes",
 	"coding-agent vitest 1/2",
@@ -311,6 +311,7 @@ const linuxLanes = [
 	"durable 2/2",
 	"chord",
 	"roam checks",
+	"roam recipes",
 	...roamShards.map((shard) => `roam ${shard}`),
 ];
 
@@ -836,6 +837,7 @@ await test("PEA-245: only reuse a green same-repo PR matrix for the exact push b
 	f.write("packages/ai/src/pending.ts");
 	const base = f.commit("untested main change");
 	f.write("packages/coding-agent/src/reuse.ts");
+	f.write("apps/roam/src/reuse.ts");
 	const head = f.commit();
 	/** @param {InvokeResult} result */
 	const requiredJobs = (result) => {

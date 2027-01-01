@@ -315,7 +315,7 @@ function selectMacSuites(files, linuxSuites, event) {
 	);
 }
 
-const ROAM_SHARDS = 8;
+const ROAM_SHARDS = 10;
 
 /**
  * @param {readonly string[]} linuxSuites
@@ -352,6 +352,7 @@ function testMatrix(linuxSuites, macSuites) {
 			case "roam":
 				return [
 					lane(name, "checks"),
+					lane(name, "recipes"),
 					...Array.from({ length: ROAM_SHARDS }, (_, index) => lane(name, "", `${index + 1}/${ROAM_SHARDS}`)),
 				];
 			default:

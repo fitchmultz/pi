@@ -303,7 +303,7 @@ jobs:
       # The root check already covers Pi Roam's lint and types. Compare the scaffold
       # to the checked-in example without writing over it.
       - name: Pi Roam recipes and example plugin
-        if: matrix.mode == 'checks'
+        if: matrix.mode == 'recipes'
         working-directory: apps/roam
         run: |
           set -euo pipefail
@@ -312,15 +312,18 @@ jobs:
           ../../test.sh -- npm run examples:write -- --out "$RUNNER_TEMP/hello"
           diff -r "$RUNNER_TEMP/hello" examples/hello
 
+      # At ten shards, the 85-second target gives each shard four component
+      # groups, so both browser workers have work in both waves.
       - name: Pi Roam component tests in Chromium
-        if: matrix.name == 'roam' && matrix.mode != 'checks'
+        if: matrix.name == 'roam' && matrix.shard != ''
         env:
           SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           chrome=$(command -v google-chrome)
           ./test.sh -- env CHROMIUM_BIN="$chrome" npm --prefix apps/roam run test:page -- \
-            --shard "$SHARD" --timings test/timings.github.json --concurrency 4 --browser-concurrency 2
+            --shard "$SHARD" --timings test/timings.github.json --component-seconds 85 \
+            --concurrency 4 --browser-concurrency 2
 
       # The test hook uses experimental Node APIs. Check Pi Roam's floor and
       # release Node version (both 26.15.1) in the same scoped lane as Node 26.
