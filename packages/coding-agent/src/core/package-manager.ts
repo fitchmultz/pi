@@ -113,52 +113,44 @@ interface UpdatedPackage extends ConfiguredUpdateSource {
 
 export class DefaultPackageManager extends PackageResolver implements PackageManager {
 	addSourceToSettings(source: string, options?: { local?: boolean }): boolean {
-		const scope: SourceScope = options?.local ? "project" : "user";
-		const currentSettings =
-			scope === "project" ? this.settingsManager.getProjectSettings() : this.settingsManager.getGlobalSettings();
-		const currentPackages = currentSettings.packages ?? [];
+		const scope: SourceScope = options?.local === true ? "project" : "user";
+		return this.settingsManager.editPackages(
+			scope === "project" ? "project" : "global",
+			this.addPackageEdit(source, scope),
+		);
+	}
+
+	private addPackageEdit(source: string, scope: SourceScope) {
 		const normalizedSource = this.normalizePackageSourceForSettings(source, scope);
-		const matchIndex = currentPackages.findIndex((existing) => this.packageSourcesMatch(existing, source, scope));
-		if (matchIndex !== -1) {
+		return (currentPackages: readonly PackageSource[]): PackageSource[] | undefined => {
+			const matchIndex = currentPackages.findIndex((existing) => this.packageSourcesMatch(existing, source, scope));
+			if (matchIndex === -1) {
+				return [...currentPackages, normalizedSource];
+			}
 			const existing = currentPackages[matchIndex];
 			if (this.getPackageSourceString(existing) === normalizedSource) {
-				return false;
+				return;
 			}
 			const nextPackages = [...currentPackages];
 			nextPackages[matchIndex] =
 				typeof existing === "string" ? normalizedSource : { ...existing, source: normalizedSource };
-			if (scope === "project") {
-				this.settingsManager.setProjectPackages(nextPackages);
-			} else {
-				this.settingsManager.setPackages(nextPackages);
-			}
-			return true;
-		}
-		const nextPackages = [...currentPackages, normalizedSource];
-		if (scope === "project") {
-			this.settingsManager.setProjectPackages(nextPackages);
-		} else {
-			this.settingsManager.setPackages(nextPackages);
-		}
-		return true;
+			return nextPackages;
+		};
 	}
 
 	removeSourceFromSettings(source: string, options?: { local?: boolean }): boolean {
-		const scope: SourceScope = options?.local ? "project" : "user";
-		const currentSettings =
-			scope === "project" ? this.settingsManager.getProjectSettings() : this.settingsManager.getGlobalSettings();
-		const currentPackages = currentSettings.packages ?? [];
-		const nextPackages = currentPackages.filter((existing) => !this.packageSourcesMatch(existing, source, scope));
-		const changed = nextPackages.length !== currentPackages.length;
-		if (!changed) {
-			return false;
-		}
-		if (scope === "project") {
-			this.settingsManager.setProjectPackages(nextPackages);
-		} else {
-			this.settingsManager.setPackages(nextPackages);
-		}
-		return true;
+		const scope: SourceScope = options?.local === true ? "project" : "user";
+		return this.settingsManager.editPackages(
+			scope === "project" ? "project" : "global",
+			this.removePackageEdit(source, scope),
+		);
+	}
+
+	private removePackageEdit(source: string, scope: SourceScope) {
+		return (currentPackages: readonly PackageSource[]): PackageSource[] | undefined => {
+			const next = currentPackages.filter((existing) => !this.packageSourcesMatch(existing, source, scope));
+			return next.length === currentPackages.length ? undefined : next;
+		};
 	}
 
 	listConfiguredPackages(): ConfiguredPackage[] {
@@ -436,7 +428,12 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 
 	async installAndPersist(source: string, options?: { local?: boolean }): Promise<void> {
 		await this.install(source, options);
-		if (this.addSourceToSettings(source, options)) await this.settingsManager.flush();
+		const scope = options?.local === true ? "project" : "user";
+		const changed = this.addSourceToSettings(source, options);
+		await this.settingsManager.flushPackageWrites(
+			scope === "project" ? "project" : "global",
+			changed ? undefined : this.addPackageEdit(source, scope),
+		);
 	}
 
 	async remove(source: string, options?: { local?: boolean }): Promise<void> {
@@ -460,18 +457,22 @@ export class DefaultPackageManager extends PackageResolver implements PackageMan
 	}
 
 	async removeAndPersist(source: string, options?: { local?: boolean }): Promise<boolean> {
-		const scope: "user" | "project" = options?.local ? "project" : "user";
+		const scope: "user" | "project" = options?.local === true ? "project" : "user";
+		const settingsScope = scope === "project" ? "project" : "global";
 		this.assertProjectTrustedForScope(scope);
 		const parsed = parsePackageSource(source);
 		const configured = this.hasConfiguredPackage(source, scope);
 		const installedOnDisk = this.hasManagedInstalledPackage(parsed, scope);
 		if (!configured && !installedOnDisk) {
-			return false;
+			return this.settingsManager.flushPackageWrites(settingsScope, this.removePackageEdit(source, scope));
 		}
 		await this.remove(source, options);
 		const removedFromSettings = this.removeSourceFromSettings(source, options);
-		if (removedFromSettings) await this.settingsManager.flush();
-		return removedFromSettings || installedOnDisk;
+		const saved = await this.settingsManager.flushPackageWrites(
+			settingsScope,
+			removedFromSettings ? undefined : this.removePackageEdit(source, scope),
+		);
+		return removedFromSettings || saved || installedOnDisk;
 	}
 
 	async update(source?: string | readonly string[]): Promise<void> {

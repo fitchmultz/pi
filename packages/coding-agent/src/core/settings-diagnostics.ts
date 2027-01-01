@@ -1,10 +1,14 @@
 import type { AgentSessionRuntimeDiagnostic } from "./agent-session-services.ts";
-import type { SettingsError, SettingsManager } from "./settings-manager.ts";
+import type { SettingsError, SettingsManager, SettingsScope } from "./settings-manager.ts";
 
-export function formatSettingsWriteError({ scope, path, error }: SettingsError): string {
+function formatSettingsError({ scope, path, error }: SettingsError, prefix: string): string {
 	return path !== undefined && path !== ""
-		? `Could not save settings file ${path}: ${error.message}`
-		: `Could not save ${scope} settings: ${error.message}`;
+		? `${prefix} settings file ${path}: ${error.message}`
+		: `${prefix} ${scope} settings: ${error.message}`;
+}
+
+export function formatSettingsWriteError(diagnostic: SettingsError): string {
+	return formatSettingsError(diagnostic, "Could not save");
 }
 
 /** The current operation cannot claim settings were saved, even if the diagnostics were already drained. */
@@ -15,20 +19,18 @@ export class SettingsPersistenceError extends Error {
 	}
 }
 
-export async function requireSettingsWrites(settingsManager: SettingsManager): Promise<void> {
-	const errors = await settingsManager.flushWrites();
+export async function requireSettingsWrites(settingsManager: SettingsManager, scope?: SettingsScope): Promise<void> {
+	const pending = await settingsManager.flushWrites();
+	const errors = scope === undefined ? pending : pending.filter((error) => error.scope === scope);
 	if (errors.length > 0) {
 		throw new SettingsPersistenceError(errors);
 	}
 }
 
 export function collectSettingsDiagnostics(settingsManager: SettingsManager): AgentSessionRuntimeDiagnostic[] {
-	return settingsManager.drainErrors().map(({ scope, path, error }) => ({
+	return settingsManager.drainErrors().map((diagnostic) => ({
 		type: "warning",
-		message:
-			path !== undefined && path !== ""
-				? `Invalid settings file ${path}: ${error.message}`
-				: `Invalid ${scope} settings: ${error.message}`,
+		message: formatSettingsError(diagnostic, diagnostic.kind === "write" ? "Could not save" : "Invalid"),
 	}));
 }
 
