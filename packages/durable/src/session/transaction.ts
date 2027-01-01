@@ -42,6 +42,7 @@ import type {
 	DocumentCopySource,
 	DocumentCreate,
 	DocumentId,
+	DocumentPoint,
 	DocumentRecord,
 	DocumentShape,
 	Entry,
@@ -56,6 +57,7 @@ import type {
 	SessionDocToken,
 	Storage,
 	StorageWrite,
+	StoredDocument,
 	SubmissionCreate,
 	SubmissionId,
 	SubmissionNotify,
@@ -74,7 +76,7 @@ import type {
 } from "../types.ts";
 import { ROOT_CONVERSATION_ID } from "../types.ts";
 import { prepareForkDocumentCopies } from "./forks.ts";
-import { documentKey, incarnationKey, scopeKey, tableKeys, taskKey } from "./keys.ts";
+import { documentKey, GatedStorage, incarnationKey, scopeKey, tableKeys, taskKey } from "./keys.ts";
 
 type AnyTaskRecord = TaskRecord<JsonValue, JsonValue, JsonValue>;
 
@@ -713,6 +715,57 @@ export class Transaction implements Tx {
 	}
 
 	// ─── Documents ──────────────────────────────────────────────────────────
+	/** Internal: visit committed rewindable documents at a task marker, a visible entry, or the transaction's current point. */
+	readRewindableDocuments(
+		conversationId: ConversationId,
+		kind: string,
+		visit: (document: StoredDocument) => void,
+		cut?:
+			| { readonly kind: "marker"; readonly documentKind: string; readonly taskId: TaskId }
+			| { readonly kind: "entry"; readonly entryId: EntryId },
+	): Promise<void> {
+		return this.#read("readRewindableDocuments", async () => {
+			const storage = new GatedStorage(this.#host.storage, (key) => this.#host.touch(key));
+			let scope = { kind: "conversation", conversationId } as const;
+			let at: DocumentPoint = "current";
+			if (cut?.kind === "marker") {
+				const address: DocumentAddress = {
+					kind: cut.documentKind,
+					scope: { kind: "task", taskId: cut.taskId },
+				};
+				const record = await storage.findDocument(address, "current", this.#context);
+				if (record === undefined) {
+					throw new Error(`Missing snapshot marker ${cut.documentKind} for task ${cut.taskId}`);
+				}
+				at = record.createdAt;
+			} else if (cut?.kind === "entry") {
+				const stored = await storage.entry(conversationId, cut.entryId, this.#context);
+				if (stored === undefined) {
+					throw new Error(`Entry ${cut.entryId} is not visible from conversation ${conversationId}`);
+				}
+				scope = { kind: "conversation", conversationId: stored.entry.conversationId };
+				at = stored.commitSeq;
+			}
+			let cursor: Cursor | undefined;
+			do {
+				const page = await storage.scanDocuments(
+					{ scope, kind, at },
+					INTERNAL_SCAN_PAGE_SIZE,
+					cursor,
+					this.#context,
+				);
+				for (const record of page.items) {
+					const document = await storage.document(record.id, at, this.#context);
+					if (document === undefined) {
+						throw new Error(`Snapshot document ${record.id} (${kind}) cannot be read`);
+					}
+					visit(document);
+				}
+				cursor = page.next;
+			} while (cursor !== undefined);
+		});
+	}
+
 	doc<T extends DocumentShape<T>>(token: SessionDocToken<T>): Promise<Draft<T>>;
 	doc<T extends DocumentShape<T>>(token: ConversationDocToken<T>, conversationId: ConversationId): Promise<Draft<T>>;
 	doc<T extends DocumentShape<T>>(token: TaskDocToken<T>, taskId: TaskId): Promise<Draft<T>>;

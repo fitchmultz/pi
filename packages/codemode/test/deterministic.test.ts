@@ -156,6 +156,35 @@ for (const [backend, create] of Object.entries(BACKENDS)) {
 			expect(await sandbox.execute(code)).toMatchObject({ ok: true, value: [5, -330, "function", "function"] });
 		});
 
+		// PIF-493
+		it("replays lazy reads from the launch snapshot, even after the caller's store changes", async () => {
+			const sandbox = create();
+			try {
+				const store = { ref: { count: 4 } };
+				const snapshot = structuredClone(store);
+				const code = `
+					await tools.wait(load("ref"));
+					const ref = load("ref");
+					store("ref", { count: ref.count + 1 });
+					return ref;`;
+				const first = start(sandbox, code, { store });
+				await waitFor(() => first.calls.length === 1);
+				store.ref.count = 99;
+				first.run.deliver(1, STARTED_AT + 1000, 1, { ok: true, value: null });
+
+				const replay = start(sandbox, code, { store: snapshot });
+				await waitFor(() => replay.calls.length === 1);
+				replay.run.deliver(1, STARTED_AT + 1000, 1, { ok: true, value: null });
+				const expected = { ok: true, value: { count: 4 }, storeWrites: { set: { ref: { count: 5 } }, delete: [] } };
+				expect(await first.run.result).toMatchObject(expected);
+				expect(await replay.run.result).toMatchObject(expected);
+				expect(replay.calls).toEqual(first.calls);
+				expect(replay.fingerprint()).toBe(first.fingerprint());
+			} finally {
+				await sandbox.close();
+			}
+		});
+
 		it("applies results in seq order, whatever order they are delivered in", async () => {
 			const sandbox = create();
 			const recorded = start(

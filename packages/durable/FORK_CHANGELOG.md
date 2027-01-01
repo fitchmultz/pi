@@ -4,6 +4,7 @@
 
 ### Breaking Changes
 
+- Read the Codemode branch store with `readCodemodeStore(session, conversationId, context, at?)` instead of reading `CodemodeStoreDoc` directly. Existing stored values are still readable.
 - `ExecutionEnv` implementations must expose the target machine's `os` and `arch` using Node names.
 - The env conformance suite now checks that aborting POSIX shell commands stops all process-group descendants without letting waiting shells run later steps, and that abort and `cleanup()` also kill a step the shell was starting at that moment: the command's process group must be empty within a second after the command settles. Custom environments may need changes to pass.
 - Storage adapters now provide a media store. Stored messages can include deferred media references; call `materializeMessages` when a consumer needs the original bytes.
@@ -39,6 +40,7 @@
 
 ### Fixed
 
+- Durable Codemode scripts no longer lose valid writes after completing tool effects because the branch passed its old store cap. Disjoint writes survive restarts, and forks keep the values at their cutoff (PIF-493).
 - On Apple Silicon macOS, local execution environments subscribe to FSEvents only for requested directories. Kernel watches cover files and keep watches attached when paths are created, replaced, or moved, without polling or subscribing to whole ancestor trees.
 - The image processor accepts the same WebAssembly inputs without exposing Photon’s private declarations to applications.
 - Avoid inlining stored media over 1 MiB during `materializeHookMessages` and restore deferred media cleanly across hook cloning, reordering, duplication, and metadata edits; report progress callbacks across `MediaBlobStore.putReader` deduplication verification and publish phases.

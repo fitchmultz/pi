@@ -35,6 +35,7 @@ import {
 } from "@earendil-works/pi-codemode/declarations";
 import { CODEMODE_DESCRIPTION, codemodeSection, type DiscoveryNamespace } from "@earendil-works/pi-codemode/discovery";
 import { CODEMODE_SOURCE_GRAMMAR } from "@earendil-works/pi-codemode/source";
+import { MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS } from "@earendil-works/pi-codemode/store-limits";
 import { type Static, Type } from "typebox";
 import { getDocsPath } from "../../config.ts";
 import type {
@@ -209,7 +210,7 @@ function describeScripts(models: boolean): string {
 		CODEMODE_DESCRIPTION,
 		"- `await show(tools.read({ path }), tools.grep({ pattern }))` prints each result or error (a short page for unpaged `read`) and returns `Promise.allSettled()` results. Keep ordered and state-changing calls out of it. Prefer either for independent calls: `Promise.all()` fails fast on one missing file.",
 		'- Use `// @options: {"background": true}` to return a receipt. The result arrives as a message if the session stays open. Output defaults to 6000 tokens.',
-		"- `store()` limits (UTF-16 code units): 262144 per serialized JSON value; 1048576 per session branch for keys plus serialized JSON values. Delete a key with `store(key, undefined)`.",
+		`- \`store()\` limits (UTF-16 code units): ${MAX_STORE_VALUE_CHARS} per serialized JSON value; ${MAX_STORE_TOTAL_CHARS} per script for pending keys plus their serialized JSON values. Stored history does not count. Delete a key with \`store(key, undefined)\`.`,
 		"- Unless a callable tool uses that name, `await tools.tool_search({ query, limit?, namespace? })` aliases `searchTools()` without loading tools.",
 		models
 			? "`models`: classifiers and image generation. Read Pi's docs/codemode.md first; `await models.docs()` returns its absolute path."

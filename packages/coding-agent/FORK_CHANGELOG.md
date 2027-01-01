@@ -125,7 +125,7 @@
 - Skip disk reads for acknowledged terminal background jobs during monitoring; explicit status tools still read fresh state.
 - Batch workspace builds and npm/Nix packing, and retain PID-unique CPU profiles from every launcher and worker.
 - Skip unnecessary full archived-history indexing for recent context-usage estimates, preserving context-edit and compaction invalidation.
-- Clarified the codemode store limits in the tool description and docs: each value has a 256 KiB cap, keys and values together a 1 MiB per-branch cap, and background codemode scripts are not a durable monitoring mechanism ([#235](https://github.com/fitchmultz/pi/issues/235)).
+- Clarified that background codemode scripts are not a durable monitoring mechanism ([#235](https://github.com/fitchmultz/pi/issues/235)).
 - `pi update --fork` now prunes older owned releases after successful activation, keeping the newest five validated releases plus selected, `.previous`, legacy and detected running releases. Fork CLI and SDK hosts keep their receipt open so process inspection detects JavaScript-only runtimes. Restart older workers to gain this protection. Missing inspection tools or cleanup failures warn without failing the update. See [Fork installation](docs/quickstart.md#fork-installation).
 - `pi update` and `pi update --fork` now check remote `main` against the active fork release receipt (`commit`, Node version, platform, and architecture) before fetching or building, skipping already-current releases unless `--force` is passed.
 - [Fork updates](docs/quickstart.md#fork-installation) reuse downloaded Git objects and skip a duplicate install of the full build dependencies. Each release still builds in a fresh checkout.
@@ -218,7 +218,8 @@
 - Restored working sessions now check edits against the instructions actually in the saved prompt and normalize queued steering and follow-up images before delivery.
 - Fixed text print mode losing the final reply or error after a context-only message or failed overflow recovery.
 - Background Codemode completions now commit and steer an ongoing wake-up turn without waiting for its answer. One-shot print and JSON runs explain that exit cancels unfinished scripts.
-- Fixed mismatched call IDs after a Codemode timeout and missing terminal diagnostics in long nested errors. Store commit failures now report the largest current keys and attempted write size.
+- Fixed mismatched call IDs after a Codemode timeout and missing terminal diagnostics in long nested errors.
+- Earlier scripts no longer fill a fixed [Codemode store](docs/codemode.md#store-values) quota and cause later writes to fail after their tools ran. The total limit now applies to each script's pending writes, and the per-value limit is unchanged (PIF-493).
 - Failed `codemode` cards now show the script error before nested calls, so compact view no longer shows a successful call in place of the failure (PIF-400).
 - `ls` stops checking entries on cancellation and releases abort listeners when a directory cannot be listed (PIF-383).
 - `tool_search` shows how to call tools through `codemode` when their direct declarations are hidden (PIF-384).

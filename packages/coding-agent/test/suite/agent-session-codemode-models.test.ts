@@ -155,8 +155,9 @@ describe("codemode models", () => {
 		// The package folder differs per installed release; naming it would redeclare the tool after an update.
 		expect(codemode?.description).not.toContain(getPackageDir());
 		expect(codemode?.description).toContain(
-			`UTF-16 code units): ${MAX_STORE_VALUE_CHARS} per serialized JSON value; ${MAX_STORE_TOTAL_CHARS} per session branch for keys plus serialized JSON values`,
+			`UTF-16 code units): ${MAX_STORE_VALUE_CHARS} per serialized JSON value; ${MAX_STORE_TOTAL_CHARS} per script for pending keys plus their serialized JSON values`,
 		);
+		expect(codemode?.description).toContain("Stored history does not count.");
 		expect(codemode?.description).toContain("store(key, undefined)");
 
 		const overridden = await createHarness({

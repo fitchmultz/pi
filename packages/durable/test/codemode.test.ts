@@ -11,12 +11,8 @@ import {
 import { num, obj, str } from "@earendil-works/pi-schema";
 import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
 import { describe, expect, it } from "vitest";
-import {
-	CodemodeRepairDoc,
-	CodemodeStoreDoc,
-	type CodemodeToolDetails,
-	createCodemodeExtension,
-} from "../src/codemode/codemode.ts";
+import { CodemodeRepairDoc, type CodemodeToolDetails, createCodemodeExtension } from "../src/codemode/codemode.ts";
+import { readCodemodeStore } from "../src/codemode/index.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import { allEntries, chatSetup, openChat } from "./chat-support.ts";
 import { codemodeChat, DONE, nestedCount, resultText, script, sqlitePath, tool } from "./codemode-support.ts";
@@ -209,6 +205,7 @@ describe("durable code mode execution", () => {
 		const firstUser = (await allEntries(root)).find((entry) => entry.kind === "pi.user")!;
 		await (await root.submit({ type: "input", content: "second" }, context)).wait(context);
 		const results = (await allEntries(root)).filter((entry) => ToolResultEntry.is(entry));
+		expect(chat.setup.reports).toEqual([]);
 		const texts = results.map((entry) => (entry.model![0] as { content: { text: string }[] }).content[1]!.text);
 		expect(texts).toEqual(["1", "[1]"]);
 		// A fork at the first input is from before the first script stored anything.
@@ -298,8 +295,8 @@ describe("durable code mode background runs and repair", () => {
 			expect(terminal.state.outcome).toEqual({ status: "completed", result: { ok: true } });
 			await harness.waitForIdle(context);
 
-			const store = await harness.snapshot(CodemodeStoreDoc, root.id, context);
-			expect(store?.values).toEqual({ k: "bg-done" });
+			const store = await readCodemodeStore(harness, root.id, context);
+			expect(store).toEqual({ k: "bg-done" });
 			const all = await allEntries(root);
 			const delivered = all.find(
 				(entry) =>

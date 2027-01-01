@@ -22,6 +22,7 @@
  * next exchange.
  */
 import { codemodeToolNames, pendingNamespaceOf, toCodemodeIdentifier } from "../names.ts";
+import { MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS } from "../store-limits.ts";
 import type {
 	CodemodeCall,
 	CodemodeCallStatus,
@@ -192,6 +193,8 @@ function parseStoreWrites(json: string): CodemodeStoreWrites {
 	const entries = parseBridgeJson(json, "store writes");
 	if (!Array.isArray(entries)) throw new BridgeError("store writes are not an array");
 	const writes: CodemodeStoreWrites = { set: {}, delete: [] };
+	const keys = new Set<string>();
+	let writeChars = 0;
 	for (const entry of entries) {
 		if (
 			!Array.isArray(entry) ||
@@ -201,8 +204,16 @@ function parseStoreWrites(json: string): CodemodeStoreWrites {
 			throw new BridgeError("store writes contain a malformed entry");
 		}
 		const [key, value] = entry as [string, string?];
-		if (value === undefined) writes.delete.push(key);
-		else defineEntry(writes.set, key, parseBridgeJson(value, `store value for ${JSON.stringify(key)}`));
+		if (keys.has(key)) throw new BridgeError("store writes contain a duplicate key");
+		keys.add(key);
+		if (value === undefined) {
+			writes.delete.push(key);
+			continue;
+		}
+		if (value.length > MAX_STORE_VALUE_CHARS) throw new BridgeError("store value exceeds the per-value limit");
+		writeChars += key.length + value.length;
+		if (writeChars > MAX_STORE_TOTAL_CHARS) throw new BridgeError("store writes exceed the script's write budget");
+		defineEntry(writes.set, key, parseBridgeJson(value, `store value for ${JSON.stringify(key)}`));
 	}
 	return writes;
 }
@@ -413,7 +424,7 @@ interface ExecutionOptions {
 	timeoutMs: number;
 	signal: AbortSignal | undefined;
 	memoryLimitBytes: number | undefined;
-	store: Record<string, string>;
+	store: VmStartData["store"];
 	deterministic?: { startedAt: number; seed: number };
 	reportParsePhase?: boolean;
 	control?: Control;
