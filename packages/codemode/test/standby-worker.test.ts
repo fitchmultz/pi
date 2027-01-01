@@ -61,7 +61,7 @@ describe("standby workers", () => {
 		});
 		expect(await run.result).toMatchObject({ ok: true, value: 42 });
 		expect(onStarted).toHaveBeenCalledTimes(1);
-		expect(onStarted.mock.calls[0]?.[0]).toContain("prelude b0213452,");
+		expect(onStarted.mock.calls[0]?.[0]).toContain("prelude 82c456d8,");
 		expect(takeStandbyWorker).not.toHaveBeenCalled();
 		expect(standby.dead).toBe(false);
 	});
@@ -186,13 +186,23 @@ describe("standby workers", () => {
 		expect(standby.dead).toBe(true);
 	});
 
-	it("can start a script on the same 512 KiB heap as a cold VM", async () => {
+	// PIF-493
+	it("starts cold and prepared VMs on 512 KiB without preloading an oversized snapshot or retaining prior loads", async () => {
 		const memoryLimitBytes = 512 * 1024;
+		const unread = "x".repeat(256 * 1024 - 2);
+		const small = "s".repeat(16 * 1024);
+		const store = { a: unread, b: unread, c: unread, d: unread, small };
+		const code = `
+			let total = 0;
+			for (let i = 0; i < 100; i++) total += load("small").length;
+			await null;
+			return total + load("small").length;`;
+		const expected = { ok: true, value: small.length * 101 };
 		const cold = new CodemodeSandbox({ wasm, memoryLimitBytes });
 		onTestFinished(() => cold.close());
-		expect(await cold.execute("return 42")).toMatchObject({ ok: true, value: 42 });
+		expect(await cold.execute(code, { store })).toMatchObject(expected);
 		const { sandbox, standby } = create({ memoryLimitBytes });
-		expect(await sandbox.execute("return 42")).toMatchObject({ ok: true, value: 42 });
+		expect(await sandbox.execute(code, { store })).toMatchObject(expected);
 		await standby.exited;
 	});
 

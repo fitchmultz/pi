@@ -90,9 +90,13 @@ describe("AgentSession queued message images", () => {
 		expect(faux.contexts.at(-1)?.messages.at(-1)).toMatchObject({ role: "user", content });
 	});
 
-	it.each(["steering", "followUp"] as const)(
-		"reclaims selected %s and its image on Escape (PSA-330)",
-		async (queue) => {
+	it.each([
+		{ queue: "steering", origin: "human" },
+		{ queue: "followUp", origin: "human" },
+		{ queue: "steering", origin: "automation" },
+	] as const)(
+		"recovers selected $queue on Escape only if sent by a human ($origin, PSA-330, PIF-494)",
+		async ({ queue, origin }) => {
 			harness = await createHarness({
 				contextWindow: 10_000,
 				settings: { compaction: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 } },
@@ -106,7 +110,7 @@ describe("AgentSession queued message images", () => {
 			session.agent.subscribe(async (event) => {
 				if (event.type !== "turn_end" || faux.callCount !== 2) return;
 				if (queue === "steering") {
-					await session.steer("diagram", [image]);
+					await session.steer("diagram", [image], { origin: { kind: origin } });
 					await session.steer("editable");
 				} else {
 					await session.followUp("diagram", [image]);
@@ -119,8 +123,8 @@ describe("AgentSession queued message images", () => {
 			const unsubscribe = session.subscribe((event) => {
 				if (event.type !== "compaction_start" || event.reason !== "threshold") return;
 				sent = session.getSubmittedSteeringPrompts();
-				draft = session.getQueuedUserPrompts()[queue];
-				session.clearQueue();
+				draft = session.getQueuedUserPrompts()[queue].filter((prompt) => prompt.origin?.kind === "human");
+				session.clearQueue("user");
 				stop = session.abort((restored) => draft.unshift(...restored));
 			});
 			await session.prompt("trigger compaction");
@@ -128,6 +132,16 @@ describe("AgentSession queued message images", () => {
 			await stop;
 			unsubscribe();
 			expect(sent).toEqual([]);
+			if (origin === "automation") {
+				expect(draft.map(({ text }) => text)).toEqual(["editable"]);
+				expect(session.getQueuedUserPrompts().steering).toEqual([
+					{ text: "diagram", images: [image], origin: { kind: "automation" } },
+				]);
+				await session.prompt("resume");
+				expect(persistedUserContent(harness, "diagram").filter(({ type }) => type === "image")).toHaveLength(1);
+				expect(session.getQueuedUserPrompts().steering).toEqual([]);
+				return;
+			}
 			expect(draft.map(({ text }) => text)).toEqual(["diagram", "editable"]);
 			expect(draft[0]?.attachments ?? draft[0]?.images).toEqual([image]);
 			expect(session.getQueuedUserPrompts()).toEqual({ steering: [], followUp: [] });

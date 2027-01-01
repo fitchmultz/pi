@@ -11,7 +11,7 @@ describe("serializeConversation", () => {
 			{ role: "toolResult", timestamp: 2, toolCallId: "1", toolName: "read", isError: false, content: [audio] },
 		];
 		expect(serializeConversation(messages)).toBe(
-			"[User]: [Audio: audio/wav] listen\n\n[Tool result]: [Audio: audio/wav]",
+			"[Input]: [Audio: audio/wav] listen\n\n[Tool result]: [Audio: audio/wav]",
 		);
 		expect(estimateTokens(messages[1]!)).toBeGreaterThan(0);
 		expect(estimateTokens(messages[1]!)).toBeLessThan(audio.data.length / 4);
@@ -39,7 +39,7 @@ describe("serializeConversation", () => {
 				],
 			},
 		];
-		expect(serializeConversation(messages)).toBe("[User]: [Video: video/mp4]\n\n[Tool result]: [Video: video/webm]");
+		expect(serializeConversation(messages)).toBe("[Input]: [Video: video/mp4]\n\n[Tool result]: [Video: video/webm]");
 		expect(estimateTokens(messages[0]!)).toBeGreaterThan(0);
 		expect(estimateTokens(messages[0]!)).toBe(estimateTokens(messages[1]!));
 	});
@@ -50,6 +50,7 @@ describe("serializeConversation", () => {
 			{
 				role: "user",
 				timestamp: 1,
+				origin: { kind: "agent", name: "reviewer" },
 				content: [
 					{ ...document, filename: "C:\\private\\station.pdf", data: "YWJj".repeat(10000) },
 					{ type: "text", text: " compare" },
@@ -67,7 +68,7 @@ describe("serializeConversation", () => {
 			},
 		];
 		expect(serializeConversation(messages)).toBe(
-			"[User]: [Document: station.pdf] compare\n\n[Tool result]: [Document: station.pdf]",
+			"[agent:reviewer] [Document: station.pdf] compare [/agent]\n\n[Tool result]: [Document: station.pdf]",
 		);
 		expect(estimateTokens(messages[1]!)).toBeGreaterThan(0);
 		expect(estimateTokens(messages[0]!)).toBe(estimateTokens(messages[1]!) + 2);

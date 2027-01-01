@@ -2,6 +2,18 @@ import type { Context } from "@earendil-works/chord/context";
 import { SessionFailed } from "../errors.ts";
 import type { ConversationId, Cursor, EntryId, EntryQuery, Page } from "../types.ts";
 
+/** Objects frozen deeply by `freezeJson()`. `Object.isFrozen()` also holds for shallow freezes. */
+const deeplyFrozen = new WeakSet<object>();
+
+/** Freeze a JSON value and everything in it. */
+export function freezeJson<T>(value: T): T {
+	if (value === null || typeof value !== "object" || deeplyFrozen.has(value)) return value;
+	for (const child of Object.values(value)) freezeJson(child);
+	Object.freeze(value);
+	deeplyFrozen.add(value);
+	return value;
+}
+
 /** Pending waits by key. Each settles once: through `resolve`, `rejectAll`, or cancellation of its context. */
 export class Waiters<K, T> {
 	readonly #sets = new Map<K, Set<PromiseWithResolvers<T>>>();

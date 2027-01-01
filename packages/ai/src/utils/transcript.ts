@@ -1,4 +1,5 @@
 import type { Context, Message, SystemMessage, Tool, ToolReference, TranscriptContext } from "../types.ts";
+import { projectUserMessage } from "./message-origin.ts";
 import { contentText, getSystemMessageText, renderSystemMessageUpdate } from "./text.ts";
 
 export type { TranscriptContext } from "../types.ts";
@@ -23,13 +24,17 @@ export function createInitialSystemMessage(
 }
 
 /**
- * Fold `Context.systemPrompt` and `Context.tools` into a leading system message.
+ * Fold `Context.systemPrompt` and `Context.tools` into a leading system message
+ * and project user origin as model-only attribution.
  * This is the only entry point that produces a {@link TranscriptContext}; every
  * provider-facing function expects the result.
  */
 export function normalizeContext(context: Context): TranscriptContext {
 	const initialMessage = createInitialSystemMessage(context.systemPrompt, context.tools);
-	const messages = initialMessage ? [initialMessage, ...context.messages] : context.messages;
+	let messages = initialMessage ? [initialMessage, ...context.messages] : context.messages;
+	if (messages.some((message) => message.role === "user" && message.origin !== undefined)) {
+		messages = messages.map((message) => (message.role === "user" ? projectUserMessage(message) : message));
+	}
 	return { messages: resolveSectionAdditions(messages) } as TranscriptContext;
 }
 

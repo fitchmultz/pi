@@ -249,7 +249,9 @@ describe("TUI slash command submission", () => {
 		expect(history).not.toHaveBeenCalled();
 		expect(h.ui.getEditorText()).toBe("[document #1]\ndraft");
 		expect(editor.atomicMarkers).toEqual(["[document #1]"]);
-		expect(h.session.getQueuedUserPrompts().steering).toEqual([{ text: "Review second", images: [] }]);
+		expect(h.session.getQueuedUserPrompts().steering).toEqual([
+			{ text: "Review second", images: [], origin: { kind: "extension" } },
+		]);
 		release.resolve(undefined);
 		await h.session.waitForIdle();
 		expect(getUserTexts(h)).toEqual(["Review first", "Review second"]);
@@ -357,5 +359,40 @@ describe("TUI slash command submission", () => {
 		expect(view.editorContainer.children[0]).toBe(question);
 		cancel.abort();
 		await answer;
+	});
+
+	it("attributes ctx.ui.runSlashCommand as extension and direct editor slash commands as human (PIF-494)", async () => {
+		const seen: Array<{ args: string; inputOrigin: unknown }> = [];
+		const release = Promise.withResolvers<undefined>();
+		const { run, submit, setResponses, session } = await terminal({
+			extensionFactories: [
+				(pi) => {
+					pi.registerCommand("probe-origin", {
+						handler: async (args, ctx) => {
+							seen.push({ args, inputOrigin: ctx.inputOrigin });
+							ctx.reportCommandResult?.({ kind: "applied", detail: "recorded" });
+						},
+					});
+				},
+			],
+		});
+		setResponses([
+			async () => {
+				await release.promise;
+				return fauxAssistantMessage("done");
+			},
+		]);
+
+		const active = session.prompt("working");
+		await vi.waitFor(() => expect(session.isStreaming).toBe(true));
+		expect(await run("/probe-origin via-ext")).toEqual({ kind: "applied", detail: "recorded" });
+		await submit("/probe-origin via-editor");
+		release.resolve(undefined);
+		await active;
+
+		expect(seen).toEqual([
+			{ args: "via-ext", inputOrigin: { kind: "extension" } },
+			{ args: "via-editor", inputOrigin: { kind: "human" } },
+		]);
 	});
 });

@@ -1,14 +1,25 @@
 import { setTimeout as setTimeoutPromise } from "node:timers/promises";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { defineExtension, defineTool, ToolResultEntry, ToolTask } from "@earendil-works/pi-durable";
-import { describe, expect, it } from "vitest";
 import {
+	defineExtension,
+	defineTool,
+	type TaskId,
+	ToolResultEntry,
+	ToolTask,
+	type Tx,
+} from "@earendil-works/pi-durable";
+import { describe, expect, it, vi } from "vitest";
+import {
+	CODEMODE_MODULE_VERSION,
 	type CodemodeGlobal,
 	CodemodeJournalDoc,
 	CodemodeRunDoc,
 	createCodemodeTool,
 } from "../src/codemode/codemode.ts";
+import { applyCodemodeStoreWrites, CodemodeStoreSnapshotDoc } from "../src/codemode/store.ts";
 import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
+import { SqliteStorage } from "../src/storage/sqlite/storage.ts";
 import { allEntries, openChat } from "./chat-support.ts";
 import {
 	codemodeChat,
@@ -24,6 +35,14 @@ import {
 import { addHooks, addTool } from "./harness-support.ts";
 import { context } from "./session-support.ts";
 import { aborted, deferred, eventually, required } from "./task-support.ts";
+
+/** Change the captured store cut only to exercise divergence checks with altered replay inputs. */
+async function replaceReplayStore(tx: Tx, task: TaskId, k: JsonValue): Promise<void> {
+	const { conversationId } = required(await tx.task(task));
+	await applyCodemodeStoreWrites(tx, conversationId, { set: { k }, delete: [] });
+	await tx.retireDoc(CodemodeStoreSnapshotDoc, task);
+	await tx.doc(CodemodeStoreSnapshotDoc, task);
+}
 
 describe("durable code mode replay", () => {
 	it("resumes a script after a restart without running its finished calls again", async () => {
@@ -236,8 +255,7 @@ describe("durable code mode replay", () => {
 			await tools.hold({});`,
 			async (opened, task) => {
 				await opened.commit(async (tx) => {
-					const run = await tx.doc(CodemodeRunDoc, task);
-					required(run.start).store = { k: 3 };
+					await replaceReplayStore(tx, task, 3);
 				}, context);
 			},
 			async (opened, task) => {
@@ -260,8 +278,7 @@ describe("durable code mode replay", () => {
 			`await tools.echo({ text: "a" }); if (load("k")) return "early"; await tools.hold({});`,
 			async (opened, task) => {
 				await opened.commit(async (tx) => {
-					const run = await tx.doc(CodemodeRunDoc, task);
-					required(run.start).store = { k: true };
+					await replaceReplayStore(tx, task, true);
 				}, context);
 			},
 			// The live run acknowledged result 1 before the restart: it went on after it.
@@ -283,8 +300,7 @@ describe("durable code mode replay", () => {
 			`await tools.echo({ text: "a" }); if (load("k")) return "early"; await tools.echo({ text: "b" }); await tools.hold({});`,
 			async (opened, task) => {
 				await opened.commit(async (tx) => {
-					const run = await tx.doc(CodemodeRunDoc, task);
-					required(run.start).store = { k: true };
+					await replaceReplayStore(tx, task, true);
 					// As if the live run crashed before recording result 1's count.
 					const journal = await tx.doc(CodemodeJournalDoc, task);
 					delete journal.entries[0].issuedAfter;
@@ -303,8 +319,7 @@ describe("durable code mode replay", () => {
 			`await tools.echo({ text: load("k") ?? "a" }); await tools.hold({});`,
 			async (opened, task) => {
 				await opened.commit(async (tx) => {
-					const run = await tx.doc(CodemodeRunDoc, task);
-					required(run.start).store = { k: "other" };
+					await replaceReplayStore(tx, task, "other");
 					// As if the restart came before the first journal commit: the rerun runs live from the start.
 					const journal = await tx.doc(CodemodeJournalDoc, task);
 					journal.entries.length = 0;
@@ -388,8 +403,7 @@ describe("durable code mode replay", () => {
 			await tools.hold({});`,
 			async (opened, task) => {
 				await opened.commit(async (tx) => {
-					const run = await tx.doc(CodemodeRunDoc, task);
-					required(run.start).store = { k: "x" };
+					await replaceReplayStore(tx, task, "x");
 					// As if the restart came before the first journal commit.
 					(await tx.doc(CodemodeJournalDoc, task)).entries.length = 0;
 				}, context);
@@ -410,8 +424,7 @@ describe("durable code mode replay", () => {
 			`if (load("k")) { await pick(); await tools.echo({ text: "new" }); } else { await tools.hold({}); }`,
 			async (opened, task) => {
 				await opened.commit(async (tx) => {
-					const run = await tx.doc(CodemodeRunDoc, task);
-					required(run.start).store = { k: true };
+					await replaceReplayStore(tx, task, true);
 				}, context);
 			},
 		);
@@ -435,8 +448,7 @@ describe("durable code mode replay", () => {
 			await tools.echo({ text: "new" });`,
 			async (opened, task) => {
 				await opened.commit(async (tx) => {
-					const run = await tx.doc(CodemodeRunDoc, task);
-					required(run.start).store = { k: true };
+					await replaceReplayStore(tx, task, true);
 				}, context);
 			},
 			async (opened, task) => {
@@ -456,8 +468,7 @@ describe("durable code mode replay", () => {
 			`if (load("k")) { store("x", 1); return "early"; } await tools.hold({});`,
 			async (opened, task) => {
 				await opened.commit(async (tx) => {
-					const run = await tx.doc(CodemodeRunDoc, task);
-					required(run.start).store = { k: true };
+					await replaceReplayStore(tx, task, true);
 				}, context);
 			},
 			async (opened, task) => {
@@ -488,8 +499,7 @@ describe("durable code mode replay", () => {
 			await tools.hold({ id: k ? 2 : 1 });`,
 			async (opened, task) => {
 				await opened.commit(async (tx) => {
-					const run = await tx.doc(CodemodeRunDoc, task);
-					required(run.start).store = { k: true };
+					await replaceReplayStore(tx, task, true);
 				}, context);
 			},
 		);
@@ -531,6 +541,43 @@ describe("durable code mode replay", () => {
 			expect(result.text).toContain("cannot resume");
 			expect(chat.echo.size).toBe(0);
 			await harness.close(context);
+		}
+	});
+
+	it("rejects an incompatible start without reading its snapshot or journal (#633)", async () => {
+		const chat = codemodeChat();
+		const find = vi.spyOn(SqliteStorage.prototype, "findDocument");
+		const scan = vi.spyOn(SqliteStorage.prototype, "scanDocuments");
+		const version = CODEMODE_MODULE_VERSION - 1;
+		try {
+			const { harness, result } = await restart(
+				chat,
+				`await tools.hold({}); await tools.echo({ text: "late" });`,
+				async (opened, task) => {
+					await opened.commit(async (tx) => {
+						const start = required((await tx.doc(CodemodeRunDoc, task)).start);
+						start.version = version;
+						delete start.fingerprint;
+					}, context);
+					find.mockClear();
+					scan.mockClear();
+				},
+			);
+			try {
+				expect(result.isError).toBe(true);
+				expect(result.text).toContain(
+					`it started under code mode version ${version}, this is ${CODEMODE_MODULE_VERSION}`,
+				);
+				expect(chat.vm.starts).toBe(1);
+				expect(chat.echo.size).toBe(0);
+				expect(find.mock.calls.map(([address]) => address.kind)).not.toContain(CodemodeJournalDoc.definition.kind);
+				expect(scan.mock.calls.map(([query]) => query.kind)).not.toContain("pi.codemode.store");
+			} finally {
+				await harness.close(context);
+			}
+		} finally {
+			find.mockRestore();
+			scan.mockRestore();
 		}
 	});
 

@@ -282,9 +282,12 @@ it(
 		const main = await worker.durable.root(context);
 		const conversation = conversationKey(main.id);
 		const resumed = Promise.withResolvers<void>();
+		let resumedInput: unknown;
 		FAUX.setResponses([
 			failed.respond,
-			async () => {
+			async ({ messages }) => {
+				const last = messages.at(-1);
+				resumedInput = last?.role === "user" ? last.content : undefined;
 				resumed.resolve();
 				await finishRecovery.promise;
 				return fauxAssistantMessage("Reply received.");
@@ -317,6 +320,14 @@ it(
 		const receipt = await delivered;
 		// The worker acknowledges placement while the resumed model call is still running.
 		await awaitWithContext(resumed.promise, context);
+		assert.equal(
+			resumedInput,
+			`[pi:things] Question status update (JSON): ${JSON.stringify({
+				request: REQUEST,
+				status: "resolved",
+				answer: { text: "Tuesday" },
+			})} [/pi]`,
+		);
 		const replies = (await entries(main, context)).filter((entry) => entry.kind === REPLY);
 		assert.equal(replies.length, 1);
 		assert.deepEqual(receipt, { kind: "delivered", entry: String(replies[0]?.id) });
@@ -414,7 +425,20 @@ it("stores withdrawn replies passively without waking the model", { timeout: 15_
 		answer: { text: "Tuesday" },
 		toolCall: TOOL_CALL,
 	});
-	assert.match(JSON.stringify(replies[0]?.model), /Tuesday/);
+	assert.deepEqual(
+		replies[0]?.model?.map(({ timestamp: _timestamp, ...message }) => message),
+		[
+			{
+				role: "user",
+				content: `Question status update (JSON): ${JSON.stringify({
+					request: REQUEST,
+					status: "resolved",
+					answer: { text: "Tuesday" },
+				})}`,
+				origin: { kind: "pi", name: "things" },
+			},
+		],
+	);
 });
 
 it("delivers a non-main agent's Question and retries both acknowledgements across worker restart", async (test) => {
@@ -1048,7 +1072,13 @@ it("delivers a registered request from a real subagent tool and wakes only its c
 	assert.deepEqual(notice.data, status);
 	assert.deepEqual(
 		notice.model?.map(({ timestamp: _timestamp, ...message }) => message),
-		[{ role: "user", content: `Request status update (JSON): ${JSON.stringify(status)}` }],
+		[
+			{
+				role: "user",
+				content: `Request status update (JSON): ${JSON.stringify(status)}`,
+				origin: { kind: "pi", name: "things" },
+			},
+		],
 	);
 
 	assert.equal((await read()).delivery, "pending", "Things has not acknowledged the committed notice");

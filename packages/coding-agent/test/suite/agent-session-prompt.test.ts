@@ -258,8 +258,13 @@ describe("AgentSession prompt characterization", () => {
 			{ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" },
 		]);
 		expect(harness.session.model?.id).toBe("video");
-		expect(sent).toEqual([text, video]);
-		expect(harness.session.messages.find((message) => message.role === "user")?.content).toEqual(sent);
+		expect(sent).toEqual([
+			{ type: "text", text: "[extension]" },
+			text,
+			video,
+			{ type: "text", text: "[/extension]" },
+		]);
+		expect(harness.session.messages.find((message) => message.role === "user")?.content).toEqual([text, video]);
 	});
 
 	// Regression test for https://github.com/earendil-works/pi/issues/9631
@@ -410,7 +415,7 @@ describe("AgentSession prompt characterization", () => {
 
 		await harness.session.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
 
-		expect(expandedPrompt).toBe("Review this code: src/index.ts");
+		expect(expandedPrompt).toBe("[extension] Review this code: src/index.ts [/extension]");
 	});
 
 	it("dispatches extension commands without consuming a provider response", async () => {
@@ -552,7 +557,7 @@ describe("AgentSession prompt characterization", () => {
 		await promptPromise;
 	});
 
-	it("throws when prompted during streaming without a streamingBehavior", async () => {
+	it("throws when an idle-only prompt is submitted during streaming", async () => {
 		let releaseToolExecution: (() => void) | undefined;
 		const toolRelease = new Promise<void>((resolve) => {
 			releaseToolExecution = resolve;
@@ -589,7 +594,7 @@ describe("AgentSession prompt characterization", () => {
 		const promptPromise = harness.session.prompt("start");
 		await sawToolStart;
 
-		await expect(harness.session.prompt("second")).rejects.toThrow(
+		await expect(harness.session.prompt("second", { rejectWhenBusy: true })).rejects.toThrow(
 			"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
 		);
 
@@ -672,14 +677,14 @@ describe("AgentSession prompt characterization", () => {
 			expect(harness.getPendingResponseCount()).toBe(0);
 		});
 
-		it("rejects the second prompt without a streamingBehavior and keeps the first run", async () => {
+		it("rejects the second idle-only prompt and keeps the first run", async () => {
 			const harness = await createHarness();
 			harnesses.push(harness);
 			harness.setResponses([fauxAssistantMessage("one")]);
 
 			const [first, second] = await Promise.allSettled([
 				harness.session.prompt("first"),
-				harness.session.prompt("second"),
+				harness.session.prompt("second", { rejectWhenBusy: true }),
 			]);
 
 			expect(first.status).toBe("fulfilled");
@@ -693,7 +698,7 @@ describe("AgentSession prompt characterization", () => {
 		});
 	});
 
-	it("throws when prompted during manual compaction", async () => {
+	it("rejects an idle-only prompt during manual compaction", async () => {
 		let markCompactionStarted = () => {};
 		const compactionStarted = new Promise<void>((resolve) => {
 			markCompactionStarted = resolve;
@@ -730,7 +735,7 @@ describe("AgentSession prompt characterization", () => {
 		await compactionStarted;
 
 		try {
-			await expect(harness.session.prompt("third")).rejects.toThrow(
+			await expect(harness.session.prompt("third", { rejectWhenBusy: true })).rejects.toThrow(
 				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
 			);
 		} finally {
@@ -906,7 +911,7 @@ describe("AgentSession prompt characterization", () => {
 			deliverAs: "steer",
 		});
 		expect(harness2.session.getQueuedUserPrompts().steering).toEqual([
-			{ text: "queued with image", attachments: [audio, image] },
+			{ text: "queued with image", attachments: [audio, image], origin: { kind: "extension" } },
 		]);
 		await harness2.session.sendUserMessage("queued follow up", { deliverAs: "followUp" });
 		expect(harness2.session.getSteeringMessages()).toEqual(["queued with image"]);
@@ -1204,9 +1209,10 @@ describe("AgentSession prompt characterization", () => {
 		await compactPromise;
 		await harness.session.waitForIdle();
 
-		expect(
-			firstRequest?.filter((text) => text === "queued during compaction" || text === "background trigger"),
-		).toEqual(["queued during compaction", "background trigger"]);
+		expect(firstRequest?.slice(-2)).toEqual([
+			"[extension] queued during compaction [/extension]",
+			"[extension] background trigger [/extension]",
+		]);
 		expect(harness.session.getLastAssistantText()).toBe("continued");
 		expect(harness.session.hasPendingMessages).toBe(false);
 	});
@@ -1282,6 +1288,7 @@ describe("AgentSession prompt characterization", () => {
 			},
 			{
 				streamingBehavior: undefined,
+				rejectWhenBusy: true,
 				admission: {
 					second:
 						"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
@@ -1290,10 +1297,11 @@ describe("AgentSession prompt characterization", () => {
 				transcript: ["user: first (prepared)", "assistant: one"],
 			},
 		])(
-			"treats the second prompt as sent during the first run (streamingBehavior $streamingBehavior)",
-			async ({ streamingBehavior, admission, transcript }) => {
+			"admits the second prompt during the first run (streamingBehavior $streamingBehavior)",
+			async ({ streamingBehavior, rejectWhenBusy, admission, transcript }) => {
 				const { harness, inputs, dispositions, first, second, releaseResponse } = await submitOverlappingPrompts({
 					streamingBehavior,
+					rejectWhenBusy,
 				});
 
 				// The first prompt's run keeps the session busy until it settles.
@@ -1418,12 +1426,11 @@ describe("AgentSession prompt characterization", () => {
 			await Promise.all([first, second]);
 
 			expect(requests).toHaveLength(1);
-			const texts = requests[0].messages.flatMap((message) =>
-				message.role === "user" && typeof message.content !== "string"
-					? message.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
-					: [],
-			);
-			expect(texts).toEqual(["task one finished", "task two finished"]);
+			const texts = requests[0].messages.filter((message) => message.role === "user").map(getMessageText);
+			expect(texts).toEqual([
+				"[extension] task one finished [/extension]",
+				"[extension] task two finished [/extension]",
+			]);
 		});
 
 		it("includes a custom message sent without triggerTurn while the run starts in its first request", async () => {

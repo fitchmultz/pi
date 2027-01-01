@@ -171,6 +171,19 @@ export class DurableObjectSqliteDatabase extends DurableObjectSqliteExecutor imp
 		return this.queue.run(() => super.all<T>(sql, ...params));
 	}
 
+	forEachRow(
+		sql: string,
+		visit: (value: Readonly<Record<string, SqliteValue>>) => void,
+		...params: SqliteValue[]
+	): Promise<void> {
+		return this.queue.run(() => {
+			const cursor = this.storage.sql.exec(sql, ...bind(params));
+			for (let next = cursor.next(); next.done !== true; next = cursor.next()) {
+				visit(row(next.value));
+			}
+		});
+	}
+
 	/** `ctx.storage.transaction()` commits when the callback resolves and rolls back when it rejects. */
 	transaction<T>(callback: (transaction: SqliteExecutor) => Promise<T>): Promise<T> {
 		return this.queue.hold(() =>

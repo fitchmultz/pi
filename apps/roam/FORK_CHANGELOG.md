@@ -9,10 +9,12 @@
 
 ### Changed
 
+- Default server and agent-to-agent messages to steering. Pending steers arrive together in order, and explicit follow-ups run one at a time.
 - `MachineProcess.write()` and `MachineProcess.closeStdin()` now accept `void | Promise<void>`, with local Node processes resolving when stdin writes or `stdin.end()` complete. Terminal WebSockets now negotiate opt-in `inputAck` flow control for interactive viewers, sending one bounded input chunk at a time (coalescing queued keystroke bursts between acknowledgements) and awaiting terminal input writes while remaining compatible with older viewers.
 
 ### Fixed
 
+- Identify request and elevation notices to the model as Pi notices without changing their transcript display.
 - Keep streaming text readable when changing themes, and show thinking levels on Home only for models that support them.
 - Keep the active session name after closing a split and label the sidebar visibility menu accurately.
 - Fold repeat errors from the same Roam answer into one disclosure, show when Pi will retry, and distinguish a confirmed Stop from an interrupted partial answer.

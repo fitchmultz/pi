@@ -42,6 +42,7 @@ import type {
 import type { AssistantMessageDiagnostic } from "./utils/diagnostics.ts";
 import type { AssistantMessageEventStream } from "./utils/event-stream.ts";
 import type { ClientIdentity } from "./utils/identity.ts";
+import type { MessageOrigin } from "./utils/message-origin.ts";
 import type { DocumentOptions, DocumentSource, VideoOptions, VideoSource } from "./utils/validation.ts";
 
 export type {
@@ -74,6 +75,7 @@ export type {
 	ThinkingLevelMap,
 } from "./providers/model-schema.ts";
 export type { AssistantMessageEventStream } from "./utils/event-stream.ts";
+export type { MessageOrigin } from "./utils/message-origin.ts";
 export type { DocumentOptions, DocumentSource, VideoOptions, VideoSource } from "./utils/validation.ts";
 
 export type KnownApi =
@@ -795,6 +797,8 @@ export interface SystemMessage {
 export interface UserMessage {
 	role: "user";
 	content: string | InputContent[];
+	/** Sender metadata rendered as attribution only in model requests. */
+	origin?: MessageOrigin;
 	timestamp: number; // Unix timestamp in milliseconds
 }
 

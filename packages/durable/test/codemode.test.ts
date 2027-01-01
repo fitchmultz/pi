@@ -1,7 +1,10 @@
+import { openStore, sqliteBackend } from "@earendil-works/chord";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
 	defineTool,
 	Harness,
+	InboxDoc,
 	MemoryStorage,
 	type TaskId,
 	ToolResultEntry,
@@ -10,19 +13,18 @@ import {
 } from "@earendil-works/pi-durable";
 import { num, obj, str } from "@earendil-works/pi-schema";
 import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
-import { describe, expect, it } from "vitest";
-import {
-	CodemodeRepairDoc,
-	CodemodeStoreDoc,
-	type CodemodeToolDetails,
-	createCodemodeExtension,
-} from "../src/codemode/codemode.ts";
-import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
+import { describe, expect, it, vi } from "vitest";
+import { CodemodeRepairDoc, type CodemodeToolDetails, createCodemodeExtension } from "../src/codemode/codemode.ts";
+import { readCodemodeStore } from "../src/codemode/index.ts";
+import { applyCodemodeStoreWrites, CodemodeStoreValueDoc } from "../src/codemode/store.ts";
+import { openNodeSqliteDatabase, openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
+import { SqliteStorage } from "../src/storage/sqlite/storage.ts";
+import { StoreStorage } from "../src/storage/store/storage.ts";
 import { allEntries, chatSetup, openChat } from "./chat-support.ts";
 import { codemodeChat, DONE, nestedCount, resultText, script, sqlitePath, tool } from "./codemode-support.ts";
 import { addTool } from "./harness-support.ts";
 import { ControlledStorage, context } from "./session-support.ts";
-import { deferred, eventually } from "./task-support.ts";
+import { deferred, eventually, required } from "./task-support.ts";
 
 describe("durable code mode execution", () => {
 	it("rejects a script that asks for a background run it cannot report on", async () => {
@@ -209,6 +211,7 @@ describe("durable code mode execution", () => {
 		const firstUser = (await allEntries(root)).find((entry) => entry.kind === "pi.user")!;
 		await (await root.submit({ type: "input", content: "second" }, context)).wait(context);
 		const results = (await allEntries(root)).filter((entry) => ToolResultEntry.is(entry));
+		expect(chat.setup.reports).toEqual([]);
 		const texts = results.map((entry) => (entry.model![0] as { content: { text: string }[] }).content[1]!.text);
 		expect(texts).toEqual(["1", "[1]"]);
 		// A fork at the first input is from before the first script stored anything.
@@ -218,6 +221,50 @@ describe("durable code mode execution", () => {
 		const forkResult = (await allEntries(fork)).filter((entry) => ToolResultEntry.is(entry)).at(-1)!;
 		expect((forkResult.model![0] as { content: { text: string }[] }).content[1]!.text).toBe("[null]");
 		await harness.close(context);
+	});
+
+	it.each(["native", "Chord"] as const)("starts a script with paged %s SQLite reads (#1038)", async (backend) => {
+		const chat = codemodeChat();
+		chat.setup.faux.setResponses([script("return 1;"), DONE]);
+		const db = await openNodeSqliteDatabase(await sqlitePath());
+		const bulk = vi.spyOn(db, "forEachRow");
+		const store = backend === "Chord" ? await openStore(sqliteBackend(db), context) : undefined;
+		const storage =
+			store === undefined ? await SqliteStorage.open(db) : await StoreStorage.open(store, "harness", context);
+		const single = vi.spyOn(storage, "document");
+		const start = vi.spyOn(chat.sandbox, "start");
+		const { harness, root } = await openChat(storage, chat.setup);
+		try {
+			const special = ["", "\0", "\ud800", "\udc00", "\ufffd", "😀", "__proto__"];
+			const set = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [special[i] ?? `key_${i}`, { i }]));
+			await harness.commit((tx) => applyCodemodeStoreWrites(tx, root.id, { set, delete: [] }), context);
+			const page = await storage.scanDocuments(
+				{
+					scope: { kind: "conversation", conversationId: root.id },
+					kind: CodemodeStoreValueDoc.definition.kind,
+					at: "current",
+				},
+				400,
+				undefined,
+				context,
+			);
+			const storeIds = new Set(page.items.map(({ id }) => id));
+			expect(page.items).toHaveLength(300);
+			single.mockClear();
+			await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
+			expect(await resultText(root)).toEqual({ text: "1", isError: false });
+			expect(bulk).toHaveBeenCalledTimes(2);
+			expect(single.mock.calls.filter(([id]) => storeIds.has(id))).toHaveLength(0);
+			const [, launch] = required(start.mock.calls.at(0));
+			expect(launch.store).toBeUndefined();
+			expect(launch.serializedStore).toMatchObject({ key_299: '{"i":299}' });
+			for (const [i, key] of special.entries()) {
+				expect(launch.serializedStore?.[key]).toBe(`{"i":${i}}`);
+			}
+		} finally {
+			await harness.close(context);
+			await store?.close(context);
+		}
 	});
 
 	it("journals results that finish together in one commit", async () => {
@@ -257,10 +304,12 @@ describe("durable code mode execution", () => {
 });
 
 describe("durable code mode background runs and repair", () => {
-	it('runs // @options: {"background": true} in a background task, persists store(), and delivers completion', async () => {
+	it("persists a background script's store and steers its result into a busy run (PIF-494)", async () => {
 		const setup = chatSetup();
 		const sandbox = new CodemodeSandbox();
 		const gate = deferred<void>();
+		const activeGate = deferred<void>();
+		const activeReached = deferred<void>();
 		setup.registry.install(createCodemodeExtension({ sandbox, models: false }));
 		addTool(
 			setup.registry,
@@ -269,9 +318,18 @@ describe("durable code mode background runs and repair", () => {
 				return { output: [{ type: "text", text: "bg-done" }] };
 			}),
 		);
+		addTool(
+			setup.registry,
+			tool("active", async () => {
+				activeReached.resolve();
+				await activeGate.promise;
+				return { output: [] };
+			}),
+		);
 		setup.faux.setResponses([
 			script('// @options: {"background": true}\nconst v = await tools.slow({});\nstore("k", v);\nreturn v;'),
 			DONE,
+			fauxAssistantMessage([fauxToolCall("active", {})], { stopReason: "toolUse" }),
 			DONE,
 		]);
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
@@ -292,14 +350,21 @@ describe("durable code mode background runs and repair", () => {
 			await harness.waitForIdle(context);
 			expect((await harness.getTask(runId, context))?.state.status).not.toBe("terminal");
 
-			// Release the background task and wait for its terminal completion and delivered follow-up.
+			const active = await root.submit({ type: "input", content: "stay busy" }, context);
+			await activeReached.promise;
 			gate.resolve();
 			const terminal = await harness.waitForTask(runId, context);
 			expect(terminal.state.outcome).toEqual({ status: "completed", result: { ok: true } });
+			const origin = { kind: "job", name: "codemode" };
+			expect((await harness.snapshot(InboxDoc, root.id, context))?.items).toMatchObject([
+				{ mode: "steer", entry: { kind: "pi.user", origin } },
+			]);
+			activeGate.resolve();
+			expect(await active.wait(context)).toMatchObject({ status: "done" });
 			await harness.waitForIdle(context);
 
-			const store = await harness.snapshot(CodemodeStoreDoc, root.id, context);
-			expect(store?.values).toEqual({ k: "bg-done" });
+			const store = await readCodemodeStore(harness, root.id, context);
+			expect(store).toEqual({ k: "bg-done" });
 			const all = await allEntries(root);
 			const delivered = all.find(
 				(entry) =>
@@ -307,8 +372,12 @@ describe("durable code mode background runs and repair", () => {
 					JSON.stringify(entry.model ?? "").includes(`Background codemode script ${runId} completed`),
 			);
 			expect(delivered).toBeDefined();
+			expect(delivered?.model?.[0]).toMatchObject({ origin });
 			expect(JSON.stringify(delivered!.model)).toContain("bg-done");
+			expect(setup.faux.state.callCount).toBe(4);
 		} finally {
+			activeGate.resolve();
+			gate.resolve();
 			await harness.close(context);
 		}
 	});

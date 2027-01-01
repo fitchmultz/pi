@@ -6,7 +6,7 @@
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, InputContent, Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, InputContent, Message, MessageOrigin } from "@earendil-works/pi-ai";
 import { hasVisibleText } from "@earendil-works/pi-tui/primitives";
 
 export const COMPACTION_SUMMARY_PREFIX = `The conversation history before this point was compacted into the following summary:
@@ -49,6 +49,7 @@ export interface BashExecutionMessage {
 export interface CustomMessage<T = unknown> {
 	role: "custom";
 	customType: string;
+	origin?: MessageOrigin;
 	/** Only queued follow-ups with a key can be acknowledged at turn_end. */
 	followUpKey?: string;
 	content: string | InputContent[];
@@ -147,6 +148,7 @@ export function createCustomMessage(
 	display: boolean,
 	details: unknown | undefined,
 	timestamp: string,
+	origin?: MessageOrigin,
 ): CustomMessage {
 	return {
 		role: "custom",
@@ -155,6 +157,7 @@ export function createCustomMessage(
 		display,
 		details,
 		timestamp: new Date(timestamp).getTime(),
+		...(origin ? { origin } : {}),
 	};
 }
 
@@ -177,6 +180,7 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 					}
 					return {
 						role: "user",
+						origin: { kind: "job", name: "bash" },
 						content: [{ type: "text", text: bashExecutionToText(m) }],
 						timestamp: m.timestamp,
 					};
@@ -186,17 +190,20 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 						role: "user",
 						content,
 						timestamp: m.timestamp,
+						origin: m.origin ?? { kind: "unknown" },
 					};
 				}
 				case "branchSummary":
 					return {
 						role: "user",
+						origin: { kind: "pi", name: "branch" },
 						content: [{ type: "text" as const, text: BRANCH_SUMMARY_PREFIX + m.summary + BRANCH_SUMMARY_SUFFIX }],
 						timestamp: m.timestamp,
 					};
 				case "compactionSummary":
 					return {
 						role: "user",
+						origin: { kind: "pi", name: "compaction" },
 						content: [
 							{ type: "text" as const, text: COMPACTION_SUMMARY_PREFIX + m.summary + COMPACTION_SUMMARY_SUFFIX },
 						],

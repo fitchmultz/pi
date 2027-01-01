@@ -342,23 +342,22 @@ describe("AgentSession provider summary block", () => {
 			["msg_2", "cmp_2", "rs_3", "msg_3", "rs_4", "msg_4"],
 			["msg_4", "cmp_4"],
 		]);
-		for (const index of [3, 6]) {
+		for (const [index, summarizedTurn] of [
+			[3, 2],
+			[6, 4],
+		]) {
 			const input = requests[index];
 			const checkpoint = input.findIndex((item) => item.type === "compaction");
 			const summaryItem = input[checkpoint + 1];
 			expect(summaryItem).toMatchObject({ role: "user" });
-			const content: unknown = summaryItem.content;
-			expect(Array.isArray(content)).toBe(true);
-			expect(content).toHaveLength(1);
-			const blockItem: unknown = Array.isArray(content) ? content[0] : undefined;
-			const summaryText =
-				typeof blockItem === "object" &&
-				blockItem !== null &&
-				"text" in blockItem &&
-				typeof blockItem.text === "string"
-					? blockItem.text
-					: undefined;
-			expect(summaryText).toContain("summary before turn");
+			expect(summaryItem.content).toHaveLength(1);
+			expect(summaryItem.content).toHaveProperty("0.type", "input_text");
+			expect(summaryItem.content).toHaveProperty(
+				"0.text",
+				expect.stringMatching(
+					new RegExp(`^\\[pi:compaction\\] [\\s\\S]*summary before turn ${summarizedTurn}[\\s\\S]* \\[/pi\\]$`),
+				),
+			);
 		}
 		const retained = harness.sessionManager.buildSessionProjection().messages.find((m) => m.role === "assistant");
 		const firstBlock = retained?.content[0];
@@ -1188,7 +1187,7 @@ describe("AgentSession provider summary block", () => {
 
 			expect(describeMessages(received)).toEqual([
 				"system +lookup",
-				"user: Summary of the earlier conversation:\n\nRead the task note.",
+				"user: [pi] Summary of the earlier conversation:\n\nRead the task note. [/pi]",
 				'assistant: lookup({"key":"b"})',
 				...(reader === "a changed conversation" ? [] : ["toolResult: value of b"]),
 				expect.stringContaining("summary before turn 2"),

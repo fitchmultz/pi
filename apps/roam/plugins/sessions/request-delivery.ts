@@ -114,9 +114,10 @@ export async function placeRequestDelivery(
 		record = await waitForPlacement(durable, conversation, admitted, putAway, context);
 	} else {
 		const { content, entry } = settlementNotice(delivery);
+		const origin = { kind: "pi", name: "things" } as const;
 		const admitted = await admitWhileLive(
 			conversation,
-			{ type: "input", requestId, whenBusy: "steer", onAbort: "keep", content, entry },
+			{ type: "input", requestId, whenBusy: "steer", onAbort: "keep", content, entry: { ...entry, origin } },
 			putAway,
 			context,
 		);
@@ -129,7 +130,7 @@ export async function placeRequestDelivery(
 				{
 					type: "write",
 					requestId: `${requestId}:passive`,
-					entry: { ...entry, model: [{ role: "user", content, timestamp: epochNow() }] },
+					entry: { ...entry, model: [{ role: "user", content, timestamp: epochNow(), origin }] },
 				},
 				putAway,
 				context,

@@ -1,4 +1,5 @@
 import type { Context } from "@earendil-works/chord/context";
+import type { Draft } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { BoundedOutput } from "@earendil-works/chord/output";
 import type { WatchHandle } from "@earendil-works/chord/watch";
@@ -7,6 +8,7 @@ import type {
 	AssistantMessage,
 	CacheRetention,
 	ClientIdentity,
+	MessageOrigin,
 	Model,
 	Models,
 	ModelThinkingLevel,
@@ -26,12 +28,14 @@ import type { SignalKey, SignalResult, SignalState, SignalToken } from "../signa
 import type { ImageProcessor } from "../tools/image-processor.ts";
 import type {
 	CommitOptions,
+	ConversationDocToken,
 	ConversationId,
 	ConversationOwnership,
 	ConversationRecord,
 	Cursor,
 	DocumentObserver,
 	DocumentReader,
+	DocumentShape,
 	Entry,
 	EntryDraft,
 	EntryId,
@@ -75,7 +79,12 @@ export type UserInput = string | PersistedContent[];
  * The entry an input is placed as, instead of `pi.user`: an application kind, and data the transcript shows, such as its
  * author. Its model message is still the input's user message.
  */
-export type InputEntry = { readonly kind: string; readonly data?: JsonValue };
+export type InputEntry = {
+	readonly kind: string;
+	readonly data?: JsonValue;
+	/** Trusted sender metadata for the model message, independent of transcript data and queue mode. */
+	readonly origin?: MessageOrigin;
+};
 
 /**
  * Host submission: user input that may start a run, a passive entry write, or a continue: a run without a new user
@@ -95,6 +104,7 @@ export type SubmissionDraft = {
 			readonly type: "input";
 			readonly maxTurns?: number;
 			readonly content: UserInput;
+			/** Defaults to `"steer"`. */
 			readonly whenBusy?: "steer" | "followUp" | "reject";
 			/**
 			 * `reject`: an idle conversation (no run) rejects the input with `ConversationIdle` and writes nothing, so the input
@@ -136,6 +146,18 @@ export type SubmissionDraft = {
 );
 
 export type InputSubmissionDraft = Extract<SubmissionDraft, { readonly type: "input" }>;
+
+/** A newly admitted submission that asks for a run. A direct input using the default entry has no `entry` here. */
+export type SubmissionAdmission = {
+	readonly id: SubmissionId;
+	readonly conversationId: ConversationId;
+	readonly requestId?: string;
+} & ({ readonly type: "input"; readonly entry: InputEntry | undefined } | { readonly type: "continue" });
+
+/** Native document drafts in the admitted conversation, valid for the enclosing commit. */
+export interface SubmissionAdmissionDocuments {
+	doc<T extends DocumentShape<T>>(token: ConversationDocToken<T>): Promise<Draft<T>>;
+}
 
 export type SettledSubmissionRecord = SubmissionRecord & {
 	readonly status: "done" | "unanswered";
@@ -639,6 +661,13 @@ export interface Extension<Tool extends ToolRegistration = ToolRegistration> {
 	readonly wraps?: readonly Wrap<Tool>[];
 	/** Resolved by name for every task, whichever conversations select this extension. */
 	readonly tasks?: readonly AnyTask[];
+	/**
+	 * Project a fresh input or continue into conversation documents in its admitting commit, whether placed or queued.
+	 * Runs in registry order even when the conversation does not select the extension's tools. Receives immutable sender
+	 * metadata, not message content. It does not run on rejections, request ID retries, writes, or recovery. Await the
+	 * document work here; do not call the Harness or perform external effects. Failure rolls back the enclosing commit.
+	 */
+	onSubmissionAdmitted?(admission: SubmissionAdmission, documents: SubmissionAdmissionDocuments): void | Promise<void>;
 }
 
 /** Immutable view of one published registry state. */
@@ -916,7 +945,9 @@ export type HarnessSettings = {
 	readonly compaction?: CompactionSettings & { readonly softReminder?: CompactionSoftReminderConfig };
 	readonly progress?: Partial<ProgressPolicy>;
 	readonly toolExecution?: Exclude<ToolExecutionMode, "after-batch">;
+	/** Defaults to `"all"`. */
 	readonly steeringMode?: QueueMode;
+	/** Defaults to `"one-at-a-time"`. */
 	readonly followUpMode?: QueueMode;
 	/**
 	 * How long an inactive conversation keeps its last context read in memory, so its next run reads only newer entries.
@@ -1181,6 +1212,8 @@ export type ConversationWatch = WatchHandle<ConversationView>;
 
 /** Durable agent harness over one Session. */
 export interface Harness extends Session {
+	/** Whether installed extensions can project admission atomically via `onSubmissionAdmitted`. */
+	readonly supportsSubmissionAdmission: true;
 	/**
 	 * Enable task scheduling. Idempotent; throws after close, and `ReadOnlySession` on a read-only Harness. Calls that
 	 * ask for progress enable it too: `Conversation.submit()`, `Conversation.compact()`, `Conversation.abort()`,

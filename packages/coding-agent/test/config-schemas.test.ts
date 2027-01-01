@@ -394,13 +394,17 @@ describe("generated configuration schemas", () => {
 		).toBe(true);
 	});
 
-	it("describes legacy settings migrations accurately", () => {
+	it("describes legacy settings migrations and queue mode defaults accurately (PIF-494)", () => {
 		const schema = JSON.parse(renderConfigSchemas().get("schemas/settings.schema.json") ?? "") as {
 			properties: {
+				steeringMode: { default: string };
+				followUpMode: { default: string };
 				queueMode: { description: string };
 				retry: { properties: { maxDelayMs: { description: string } } };
 			};
 		};
+		expect(schema.properties.steeringMode.default).toBe("all");
+		expect(schema.properties.followUpMode.default).toBe("one-at-a-time");
 		expect(schema.properties.retry.properties.maxDelayMs.description).toContain("provider.maxRetryDelayMs");
 		expect(schema.properties.queueMode.description).toBe("Legacy setting migrated to steeringMode.");
 	});

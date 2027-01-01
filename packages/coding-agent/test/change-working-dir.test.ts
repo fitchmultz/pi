@@ -17,12 +17,14 @@ import {
 	fauxAssistantMessage,
 	fauxToolCall,
 	getCurrentSystemPrompt,
+	normalizeContext,
 	renderSystemMessageUpdate,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ToolResultMessage } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { convertToLlm } from "../src/core/messages.ts";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { resolveActiveSessionCwd, SessionExecutionCwdError } from "../src/core/session-cwd.ts";
@@ -591,7 +593,12 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 		await h.session.setModel(h.getModel());
 		const { messages } = await promptContext(h, "continue");
 		expect(getCurrentSystemPrompt(messages)).toBe("forced");
-		expect(messages).toContainEqual(expect.objectContaining({ role: "user", content: `<cwd>\n${sub}\n</cwd>` }));
+		expect(messages).toContainEqual(
+			expect.objectContaining({
+				role: "user",
+				content: `[pi:cwd] <cwd>\n${sub}\n</cwd> [/pi]`,
+			}),
+		);
 	});
 
 	function compactWithProviderSummary(h: Harness, kept: string): void {
@@ -604,6 +611,26 @@ describe("builtin:change-working-dir and native session executionCwd", () => {
 			block: { type: "summary" },
 		});
 	}
+
+	// PIF-494: old snapshots stay intact in the journal, while user-role fallback identifies Pi.
+	it.each(["retained", "carried"])("attributes a pre-origin cwd snapshot after compaction (%s)", async (mode) => {
+		const h = await createHarness({ extensionFactories: [createChangeWorkingDirExtension()] });
+		harnesses.push(h);
+		await promptContext(h, "start");
+		const manager = h.sessionManager;
+		const sub = makeDir();
+		const snapshot = manager.appendCustomMessageEntry("change-working-dir:context", "", false, { cwd: sub });
+		const next = manager.appendMessage(fauxAssistantMessage("retained"));
+		compactWithProviderSummary(h, mode === "retained" ? snapshot : next);
+
+		const context = await h.session.extensionRunner.emitContext(manager.buildSessionProjection().messages);
+		const expected = `[pi:cwd] <cwd>\n${sub}\n</cwd> [/pi]`;
+		const updates = normalizeContext({ messages: convertToLlm(context) }).messages.filter(
+			(message) => message.role === "user" && getMessageText(message).includes(sub),
+		);
+		expect(updates).toEqual([expect.objectContaining({ content: expected })]);
+		expect(manager.getEntry(snapshot)).not.toHaveProperty("origin");
+	});
 
 	it("replays unmarked directory snapshots byte-for-byte before signed replies on resume", async () => {
 		const h = await createHarness({ extensionFactories: [createChangeWorkingDirExtension()] });

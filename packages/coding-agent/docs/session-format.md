@@ -267,6 +267,7 @@ Fields:
 - `content`: String or [`InputContent[]`](message-types.md#documentattachment) (same as UserMessage)
 - `display`: `true` = show in TUI with distinct styling, `false` = hidden
 - `details`: Optional extension-specific metadata (not sent to LLM)
+- `origin`: Optional [`MessageOrigin`](message-types.md#messageorigin) recording the sender separately from role and content
 
 ### LabelEntry
 

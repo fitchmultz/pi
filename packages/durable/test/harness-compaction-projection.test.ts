@@ -7,6 +7,7 @@ import {
 	type EntryId,
 	type EntryRecord,
 	estimateContentTokens,
+	GenerationTask,
 	type JsonObject,
 	UsageDoc,
 } from "@earendil-works/pi-durable";
@@ -31,7 +32,7 @@ import {
 	user,
 	userText,
 } from "./harness-compaction-support.ts";
-import { addSection, addTool } from "./harness-support.ts";
+import { addHooks, addSection, addTool } from "./harness-support.ts";
 import { context } from "./session-support.ts";
 import { required } from "./task-support.ts";
 
@@ -260,7 +261,7 @@ describe("range selection", () => {
 		];
 		const selected = view(kept, marker);
 		expect(selectCut(selected, 150)).toBe(3);
-		expect(serializeConversation(selected.contributions.slice(0, 3).flat())).toMatch(/^\[User\]: EARLIER/);
+		expect(serializeConversation(selected.contributions.slice(0, 3).flat())).toMatch(/^\[Input\]: EARLIER/);
 	});
 });
 
@@ -368,6 +369,12 @@ describe("native summaries", () => {
 				next.filter((message) => message.role === "system" && message.sections?.preamble !== undefined),
 			).toHaveLength(1);
 			expect(next.at(-1)).toMatchObject({ role: "user", content: "next" });
+			let hookStandIn: unknown;
+			addHooks(setup.registry, GenerationTask, {
+				beforeRequest: ({ messages }) => {
+					hookStandIn = messages.find((message) => message.role === "user");
+				},
+			});
 			Object.assign(model, { underlyingProvider: "another" });
 			await turn(chat, "after switch", "ok");
 			const switched = required(chat.faux.agentRequests.at(-1)).messages;
@@ -376,7 +383,12 @@ describe("native summaries", () => {
 					(m) => m.role === "system" && (m.providerSummary !== undefined || m.providerSummaryBoundary === true),
 				),
 			).toBe(false);
-			expect(firstUserText(switched)).toContain(mode === "prefix" ? "summary" : "not available to this model");
+			const fallback =
+				mode === "prefix"
+					? "Summary of the earlier conversation:\n\nsummary"
+					: "The earlier conversation was summarized. Its summary is not available to this model.";
+			expect(hookStandIn).toMatchObject({ role: "user", content: fallback, origin: { kind: "pi" } });
+			expect(firstUserText(switched)).toBe(`[pi] ${fallback} [/pi]`);
 			expect((await chat.root.context(context)).messages[0]).toMatchObject({ providerSummary: { block } });
 		});
 	}
@@ -526,7 +538,9 @@ describe("serialization", () => {
 		const call = fauxToolCall("read", { path: "a.ts" }, { id: "c" });
 		const messages: Message[] = [
 			{ role: "system", content: "", sections: { s: "hidden" }, timestamp: 0 },
-			user("hello"),
+			{ ...user("hello"), origin: { kind: "human" } },
+			user("no sender"),
+			{ ...user("build passed"), origin: { kind: "agent", name: "reviewer" } },
 			{
 				...fauxAssistantMessage([{ type: "thinking", thinking: "hmm" }, { type: "text", text: "sure" }, call]),
 			},
@@ -535,6 +549,8 @@ describe("serialization", () => {
 		const serialized = serializeConversation(messages);
 		expect(serialized).not.toContain("hidden");
 		expect(serialized).toContain("[User]: hello");
+		expect(serialized).toContain("[Input]: no sender");
+		expect(serialized).toContain("\n\n[agent:reviewer] build passed [/agent]\n\n");
 		expect(serialized).not.toContain("hmm");
 		expect(serialized).not.toContain("[Assistant thinking]");
 		expect(serialized).toContain("[Assistant]: sure");
@@ -546,8 +562,22 @@ describe("serialization", () => {
 describe("context contributions", () => {
 	it("apply edits carried by an older head marker in the range", async () => {
 		const chat = await open();
+		const sender = '<sender kind="agent" session="s2" name="Reviewer"/>';
+		const said = "The build passed.";
 		const ids = await chat.root.commit(async (tx) => {
-			const a = await tx.appendEntry(chat.root.id, { kind: "app.note", model: [user("a")] });
+			const a = await tx.appendEntry(chat.root.id, {
+				kind: "pi.harness.input",
+				data: { author: { kind: "agent", session: "s2", name: "Reviewer" } },
+				model: [
+					{
+						...user(""),
+						content: [
+							{ type: "text", text: sender },
+							{ type: "text", text: said },
+						],
+					},
+				],
+			});
 			const b = await tx.appendEntry(chat.root.id, { kind: "app.note", model: [user("b")] });
 			// An older marker that omits b, then a newer one whose range still contains the older marker.
 			await tx.appendEntry(chat.root.id, {
@@ -561,13 +591,14 @@ describe("context contributions", () => {
 		}, context);
 		const state = await chat.root.context(context);
 		expect(state.entries.map((record) => record.id).slice(1)).toEqual([ids.a, ids.b, ids.c]);
-		expect(state.contributions.map((messages) => messages.map(userText))).toEqual([["H"], ["a"], [], ["c"]]);
-		expect(state.messages.map(userText)).toEqual(["H", "a", "c"]);
+		const report = `${sender}\n${said}`;
+		expect(state.contributions.map((messages) => messages.map(userText))).toEqual([["H"], [report], [], ["c"]]);
+		expect(state.messages.map(userText)).toEqual(["H", report, "c"]);
 		// The summarizer sees the same contributions: the omitted entry stays out.
 		chat.setup.settings.compaction = { ...MANUAL, keepRecentTokens: 1 };
 		chat.faux.summaries.push(summary());
 		await result(chat, await chat.root.compact(undefined, context));
 		const prompt = userText(chat.faux.summaryRequests[0].messages[1]);
-		expect(prompt).toContain("<conversation>\n[User]: H\n\n[User]: a\n</conversation>");
+		expect(prompt).toContain(`<conversation>\n[Input]: H\n\n[Input]: ${report}\n</conversation>`);
 	});
 });

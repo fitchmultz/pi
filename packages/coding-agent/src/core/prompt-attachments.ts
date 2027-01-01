@@ -1,4 +1,5 @@
 import { type ImageContent, isDocumentAttachment, isVideoContent, type MediaContent } from "@earendil-works/pi-ai";
+import { isMessageOrigin } from "@earendil-works/pi-ai/utils/message-origin";
 import type { QueuedPrompt } from "./agent-session.ts";
 
 export interface PromptAttachments {
@@ -43,6 +44,7 @@ export function isQueuedPrompt(value: unknown): value is QueuedPrompt {
 		typeof value === "object" &&
 		"text" in value &&
 		typeof value.text === "string" &&
+		(!("origin" in value) || value.origin === undefined || isMessageOrigin(value.origin)) &&
 		(!("images" in value) || isOptionalMedia(value.images, true)) &&
 		(!("attachments" in value) || isOptionalMedia(value.attachments, false))
 	);

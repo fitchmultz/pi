@@ -16,6 +16,24 @@ import {
 } from "./utils/loop-fixtures.ts";
 
 describe("queued request input (PSA-330)", () => {
+	it("clears matching user prompts without removing nonhuman input or changing its queue", () => {
+		const report = { ...createUserMessage("reviewed"), origin: { kind: "agent" } } as const;
+		const human = { ...createUserMessage("change direction"), origin: { kind: "human" } } as const;
+		const job = { ...createUserMessage("checked"), origin: { kind: "job" } } as const;
+		const agent = new Agent({ streamFn: createTurnStreamFn([]) });
+		agent.steer(report);
+		agent.steer(human);
+		agent.steer(job);
+		agent.followUp(human);
+		agent.followUp(report);
+
+		agent.clearQueuedUserMessages((message) => message.origin?.kind === "human");
+		expect(agent.getQueuedMessages()).toEqual({ steering: [report, job], followUp: [report] });
+
+		agent.clearQueuedUserMessages();
+		expect(agent.hasQueuedMessages()).toBe(false);
+	});
+
 	it("does not poll queues or prepare a new turn after an awaited turn_end stops the run", async () => {
 		const controller = new AbortController();
 		const calls: string[] = [];
@@ -124,6 +142,7 @@ describe("queued request input (PSA-330)", () => {
 		const requests: string[][] = [];
 		let preview: readonly AgentMessage[] | undefined;
 		const agent = new Agent({
+			steeringMode: "one-at-a-time",
 			streamFn: createTurnStreamFn([() => createDoneStream(createTextAssistantMessage("done"))], (_index, context) =>
 				requests.push(extractUserTexts(context.messages)),
 			),
@@ -142,18 +161,30 @@ describe("queued request input (PSA-330)", () => {
 		expect(requests).toEqual([["follow-up"], ["follow-up", "late steering"]]);
 	});
 
-	it("includes steering from awaited turn_start after the selected input on a normal tool continuation", async () => {
+	it("sends all default steering in FIFO order on a tool continuation, including late steering", async () => {
 		const tool = createNoopTool();
 		const response = createAssistantMessage([createToolCall("1", tool.name, {})], "toolUse");
+		const report = {
+			...createUserMessage("Review finished"),
+			origin: { kind: "agent", name: "reviewer" },
+		} as const;
+		const human = {
+			...createUserMessage("Continue"),
+			origin: { kind: "human" },
+		} as const;
+		const completion = {
+			...createUserMessage("Check finished"),
+			origin: { kind: "job" },
+		} as const;
 		const requests: string[][] = [];
 		const agent = new Agent({
-			steeringMode: "all",
 			initialState: {
 				tools: [
 					{
 						...tool,
 						execute: (id) => {
-							agent.steer(createUserMessage("selected"));
+							agent.steer(report);
+							agent.steer(human);
 							return tool.execute(id, {});
 						},
 					},
@@ -167,11 +198,20 @@ describe("queued request input (PSA-330)", () => {
 		agent.subscribe(async (event) => {
 			if (event.type === "turn_start" && requests.length === 1) {
 				await Promise.resolve();
-				agent.steer(createUserMessage("late steering"));
+				agent.steer(completion);
 			}
 		});
 		await agent.prompt(createUserMessage("start"));
-		expect(requests).toEqual([["start"], ["start", "selected", "late steering"]]);
+		expect(requests).toEqual([
+			["start"],
+			["start", "[agent:reviewer] Review finished [/agent]", "Continue", "[job] Check finished [/job]"],
+		]);
+		expect(agent.state.messages.filter((message) => message.role === "user").slice(1)).toEqual([
+			report,
+			human,
+			completion,
+		]);
+		expect(agent.hasQueuedMessages()).toBe(false);
 	});
 
 	it("only returns unjournaled input if Stop interrupts selected message application", async () => {

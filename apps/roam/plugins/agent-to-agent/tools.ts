@@ -75,12 +75,12 @@ export function brokerTools(held: Held) {
 			name: agentTool(MessagesKind.name, "send"),
 			description:
 				`Sends \`message\` to another session's main agent (${SESSION_FROM}): one way, answers at once, no report. ` +
-				"The message waits for that agent's run to end, or steers the run under way with `steer: true`. Answers " +
+				"The message steers the run under way by default. Set `steer: false` to wait for the run to end. Answers " +
 				'`{ as }`: `"message"` (it may send you one reply) or `"reply"` (a send back to a session that wrote to you).',
 			parameters: obj({
 				session: SessionId,
 				message: Message,
-				steer: opt(described(bool(), "true: into the run under way instead of after it.")),
+				steer: opt(described(bool(), "false: wait for the run to end instead of steering it.")),
 			}),
 			structuredOutputSchema: Sent,
 			scope: "main",

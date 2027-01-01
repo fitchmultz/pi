@@ -10,10 +10,12 @@ import {
 	getCurrentSystemMessage,
 	getProviderSummaryStandIn,
 	type MediaContent,
+	type MessageOrigin,
 	type Model,
 	type Provider,
 	type ProviderHeaders,
 } from "@earendil-works/pi-ai";
+import { isMessageOrigin } from "@earendil-works/pi-ai/utils/message-origin";
 import type { Component, KeyId, MarkdownOptions } from "@earendil-works/pi-tui";
 import type { BackgroundWork, BackgroundWorkEvent, BackgroundWorkEventResult } from "../background-work.ts";
 import type { CacheWarmingAction } from "../cache-warmer.ts";
@@ -37,7 +39,7 @@ import { copyToolVisibility } from "../tool-visibility-usage.ts";
 import type { VirtualModelDefinition } from "../virtual-models.ts";
 import type { WorkingSessionReadiness, WorkingSessionSaveEvent } from "../working-session.ts";
 import { registeredFlags } from "./flags.ts";
-import { getStreamFilter, isContextProjection } from "./loader.ts";
+import { extensionMessageOrigin, getStreamFilter, isContextProjection } from "./loader.ts";
 import { settledHandler } from "./settled-handler.ts";
 import type {
 	AgentBeforeSettleEvent,
@@ -184,7 +186,7 @@ function isUserBashEventResult(value: unknown): value is UserBashEventResult {
 
 /** The message that starts a run: the before_agent_start event without its prompt fields. */
 export type BeforeAgentStartTrigger =
-	| Pick<BeforeAgentStartUserEvent, "messageType" | "prompt" | "images" | "attachments">
+	| Pick<BeforeAgentStartUserEvent, "messageType" | "prompt" | "images" | "attachments" | "origin">
 	| Pick<BeforeAgentStartCustomEvent, "messageType" | "message">;
 
 /** Combined result from all before_agent_start handlers. */
@@ -1784,6 +1786,11 @@ export class ExtensionRunner {
 					continue;
 				}
 				try {
+					entries = entries.map((entry) => {
+						if (entry?.type !== "custom_message") return entry;
+						if (entry.origin === undefined) return { ...entry, origin: extensionMessageOrigin(ext) };
+						return isMessageOrigin(entry.origin) ? entry : { ...entry, origin: { kind: "unknown" } };
+					});
 					const context = buildContext(entries);
 					getContext = () => context;
 					valid = true;
@@ -2281,7 +2288,12 @@ export class ExtensionRunner {
 
 					if (handlerResult) {
 						const result = handlerResult as BeforeAgentStartEventResult;
-						if (result.message) messages.push(result.message);
+						if (result.message) {
+							messages.push({
+								...result.message,
+								origin: result.message.origin ?? extensionMessageOrigin(ext),
+							});
+						}
 						if (result.systemPrompt !== undefined) {
 							currentOptions.forceSystemPrompt = result.systemPrompt;
 						}
@@ -2359,6 +2371,7 @@ export class ExtensionRunner {
 		attachments: MediaContent[] | undefined,
 		source: InputSource,
 		streamingBehavior?: "steer" | "followUp",
+		origin?: MessageOrigin,
 	): Promise<InputEventResult> {
 		if (!this.hasHandlers("input")) return { action: "continue" };
 		const ctx = this.createContext();
@@ -2374,6 +2387,7 @@ export class ExtensionRunner {
 						...eventAttachments(currentAttachments),
 						source,
 						streamingBehavior,
+						origin,
 					};
 					const result = (await this.callHandler(ext, handler, event, ctx)) as InputEventResult | undefined;
 					if (result?.action === "handled") return result;

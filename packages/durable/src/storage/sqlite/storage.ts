@@ -1,3 +1,4 @@
+import { visitDocumentContents } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
 import { apply, type Op } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -637,6 +638,48 @@ export class SqliteStorage implements Storage {
 		return this.db.transaction((transaction) => this.materializeDocument(transaction, id, at));
 	}
 
+	async visitDocuments(
+		records: readonly DocumentRecord[],
+		at: DocumentPoint,
+		visit: (stored: StoredDocument) => void,
+		_context: Context,
+	): Promise<void> {
+		this.assertOpen();
+		if (records.length === 0) {
+			return;
+		}
+		if (at !== "current") {
+			for (const record of records) {
+				if (isCurrentOnly(record)) {
+					throw new StorageRequestError(`Document ${record.id} does not retain historical content`);
+				}
+			}
+		}
+		const { documents, documentRevisions: revisions } = this.schema.tables;
+		const visited = await visitDocumentContents(
+			this.db,
+			records,
+			at,
+			(record, content) => {
+				const { value } = content;
+				if (value === null || typeof value !== "object" || Array.isArray(value)) {
+					throw new TypeError(`Document ${record.id} is not a JSON object`);
+				}
+				visit({ record, ...content, value });
+			},
+			{ documents, revisions },
+		);
+		if (!visited) {
+			// Drivers without a cursor still amortize transaction setup without buffering the page's values.
+			const upper = at === "current" ? Number.MAX_SAFE_INTEGER : at;
+			await this.db.transaction(async (executor) => {
+				for (const record of records) {
+					visit(await this.readDocumentContent(executor, record, upper));
+				}
+			});
+		}
+	}
+
 	async scanDocuments(
 		query: DocumentQuery,
 		limit: number,
@@ -716,7 +759,15 @@ export class SqliteStorage implements Storage {
 			throw new StorageRequestError(`Document ${id} does not retain historical content`);
 		}
 		if (!isAliveAt(record, at)) return undefined;
-		const upper = at === "current" ? Number.MAX_SAFE_INTEGER : at;
+		return this.readDocumentContent(executor, record, at === "current" ? Number.MAX_SAFE_INTEGER : at);
+	}
+
+	private async readDocumentContent(
+		executor: SqliteExecutor,
+		record: DocumentRecord,
+		upper: number,
+	): Promise<StoredDocument> {
+		const { id } = record;
 		const base = await executor.get<RevisionRow>(
 			`SELECT seq, kind, version, content FROM ${this.schema.tables.documentRevisions}
 				WHERE document_id = ? AND kind = 'base' AND seq <= ? ORDER BY seq DESC LIMIT 1`,
@@ -736,7 +787,7 @@ export class SqliteStorage implements Storage {
 			if (revision.kind !== "delta" || revision.version !== base.version) {
 				throw new Error(`Document ${id} crosses a stored version boundary without a base`);
 			}
-			value = apply(value, parseJson<readonly Op[]>(revision.content)) as JsonObject;
+			value = apply<JsonObject>(value, parseJson<readonly Op[]>(revision.content));
 		}
 		return { record, version: base.version, value, deltasSinceBase: tail.length };
 	}

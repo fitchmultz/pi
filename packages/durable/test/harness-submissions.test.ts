@@ -73,7 +73,7 @@ describe("submissions", () => {
 		const record = await submission.status(context);
 		if (record.type !== "input" || record.status !== "placed") throw new Error(`Unexpected ${record.status}`);
 		const entry = await root.commit((tx) => tx.entry(UserEntry, record.entry), context);
-		expect(entry?.model).toEqual([{ role: "user", content: "hi", timestamp: 42 }]);
+		expect(entry?.model).toEqual([{ role: "user", content: "hi", timestamp: 42, origin: { kind: "human" } }]);
 		const live = await harness.snapshot(LiveDoc, root.id, context);
 		expect(live?.run?.inputs).toEqual([submission.id]);
 		expect((await harness.getTask(live!.run!.taskId, context))?.kind).toBe("pi.generation");

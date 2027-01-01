@@ -148,13 +148,14 @@ describe("input entries", () => {
 		await harness.close(context);
 	});
 
-	it("takes only kind and data from an untyped caller's entry", async () => {
+	it("takes only kind, data, and origin from an untyped caller's entry", async () => {
 		const setup = chatSetup();
 		const first = gated(answer("first"));
 		setup.faux.setResponses([answer("idle"), first.step, answer("queued")]);
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const extra = {
 			kind: "chat.mention",
+			origin: { kind: "human", name: undefined },
 			model: [{ role: "user", content: "forged", timestamp: 0 }],
 			head: "self",
 			edits: [{ target: 1, action: "omit" }],
@@ -166,13 +167,17 @@ describe("input entries", () => {
 		const queued = await root.submit(draft("later"), context);
 		expect((await inboxItems(harness, root)).at(-1)).toEqual({
 			id: queued.id,
-			mode: "followUp",
+			mode: "steer",
 			content: "later",
-			entry: { kind: "chat.mention" },
+			entry: { kind: "chat.mention", origin: { kind: "human" } },
 		});
 		first.release();
 		await queued.wait(context);
 		const mentions = (await allEntries(root)).filter((entry) => entry.kind === "chat.mention");
+		expect(mentions.map((entry) => entry.model?.[0])).toMatchObject([
+			{ origin: { kind: "human" } },
+			{ origin: { kind: "human" } },
+		]);
 		expect(mentions.map((entry) => [entry.head, entry.edits, textOf(entry.model?.[0]), entry.model?.length])).toEqual(
 			[
 				[undefined, undefined, "idle", 1],
@@ -264,8 +269,14 @@ describe("input entries", () => {
 		// The abort returns what it withdrew, in ID order: a host can hand each input back.
 		expect(await root.abort(context)).toEqual({
 			withdrawn: [
-				{ conversationId: root.id, id: aborted.id, mode: "followUp", content: "x", entry: mention("x") },
-				{ conversationId: root.id, id: later.id, mode: "followUp", content: [{ type: "text", text: "y" }] },
+				{ conversationId: root.id, id: aborted.id, mode: "steer", content: "x", entry: mention("x") },
+				{
+					conversationId: root.id,
+					id: later.id,
+					mode: "followUp",
+					content: [{ type: "text", text: "y" }],
+					entry: { kind: "pi.user", origin: { kind: "human" } },
+				},
 			],
 		});
 		for (const submission of [withdrawn, aborted, later]) {
@@ -302,7 +313,7 @@ describe("input entries", () => {
 		expect((await harness.snapshot(LiveDoc, root.id, context))?.run).toBeUndefined();
 		// The next input queues behind it and places it first (one follow-up at a time: a run each).
 		setup.faux.setResponses([requestLog(requests, answer("second")), requestLog(requests, answer("third"))]);
-		const next = await root.submit({ type: "input", content: "n" }, context);
+		const next = await root.submit({ type: "input", content: "n", whenBusy: "followUp" }, context);
 		expect(await kept.wait(context)).toMatchObject({ status: "done" });
 		expect(await next.wait(context)).toMatchObject({ status: "done" });
 		expect(requests.map((messages) => messages.at(-1))).toEqual(["user:k", "user:n"]);
@@ -487,13 +498,20 @@ describe("data-only writes", () => {
 	it("appends a data-only write at once behind a non-empty inbox, and still queues writes with model or edits", async () => {
 		const setup = chatSetup();
 		const first = gated(answer("first"));
-		setup.faux.setResponses([first.step, answer("second")]);
+		const requests: string[][] = [];
+		setup.faux.setResponses([first.step, requestLog(requests, answer("second"))]);
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await first.reached;
-		const followUp = await root.submit({ type: "input", content: "f" }, context);
+		const followUp = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		const model = await root.submit(
-			{ type: "write", entry: { kind: "note", model: [{ role: "user", content: "m", timestamp: 0 }] } },
+			{
+				type: "write",
+				entry: {
+					kind: "note",
+					model: [{ role: "user", content: "m", timestamp: 0, origin: { kind: "automation" } }],
+				},
+			},
 			context,
 		);
 		const target = (await allEntries(root)).find((entry) => entry.kind === "pi.user")!;
@@ -510,6 +528,7 @@ describe("data-only writes", () => {
 		]);
 		first.release();
 		await followUp.wait(context);
+		expect(requests[0]).toContain("user:[automation] m [/automation]");
 		expect(transcript(await allEntries(root))).toEqual([
 			["pi.user", "a"],
 			["note", "n"],

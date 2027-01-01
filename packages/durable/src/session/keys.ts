@@ -259,6 +259,30 @@ export class GatedStorage implements Storage {
 		return this.#after(incarnationKey(id), () => this.#storage.document(id, at, context));
 	}
 
+	async visitDocuments(
+		records: readonly DocumentRecord[],
+		at: DocumentPoint,
+		visit: (document: StoredDocument) => void,
+		context: Context,
+	): Promise<void> {
+		const visitDocuments = this.#storage.visitDocuments?.bind(this.#storage);
+		for (const { id } of records) {
+			if (visitDocuments === undefined) {
+				const document = await this.document(id, at, context);
+				if (document === undefined) {
+					throw new Error(`Snapshot document ${id} cannot be read`);
+				}
+				visit(document);
+			} else {
+				const pending = this.#touch(incarnationKey(id));
+				if (pending !== undefined) {
+					await pending;
+				}
+			}
+		}
+		await visitDocuments?.(records, at, visit, context);
+	}
+
 	scanDocuments(
 		query: DocumentQuery,
 		limit: number,

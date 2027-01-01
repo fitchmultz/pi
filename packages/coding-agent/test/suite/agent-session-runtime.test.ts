@@ -502,7 +502,10 @@ describe("AgentSessionRuntime characterization", () => {
 		finish();
 		const hold = await acquisition;
 		expect(hold.sleepReady).toBe(true);
-		expect(hold.state.mode).toEqual({ kind: "json", data: [{ text: "second input" }] });
+		expect(hold.state.mode).toEqual({
+			kind: "json",
+			data: [{ text: "second input", origin: { kind: "unknown" } }],
+		});
 		expect(faux.state.callCount).toBe(1);
 		await hold.release();
 		expect(await run).toBe(0);
@@ -1453,6 +1456,8 @@ describe("AgentSessionRuntime characterization", () => {
 		const runner = session.extensionRunner;
 		const resources = session.resourceLoader.getExtensions();
 		const settings = join(runtime.services.agentDir, "settings.json");
+		session.settingsManager.setSteeringMode("one-at-a-time");
+		await session.settingsManager.flush();
 		const dispose = vi.fn();
 		ctx.ui.setFooter(() => ({ render: () => [], invalidate() {}, dispose }));
 		const prompt = ctx.ui.confirm("Keep this open?", "?");

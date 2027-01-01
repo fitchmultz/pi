@@ -245,11 +245,13 @@ describe("blocking threshold compaction", () => {
 	});
 
 	// PSA-328: a correction and a kept peer message queued during summarization belong in the first request in all mode.
-	it.each(["all", "one-at-a-time"] as const)("preserves %s steering across a blocking summary", async (mode) => {
+	it.each(["default", "one-at-a-time"] as const)("preserves %s steering across a blocking summary", async (mode) => {
 		const chat = await open({ contextWindow: 1000 });
 		await history(chat);
 		chat.setup.settings.compaction = BLOCKING;
-		chat.setup.settings.steeringMode = mode;
+		if (mode !== "default") {
+			chat.setup.settings.steeringMode = mode;
+		}
 		const gate = deferred();
 		const reached = deferred();
 		const original = text("u4", 200);
@@ -259,11 +261,11 @@ describe("blocking threshold compaction", () => {
 		const first = input.wait(context);
 		expect(await Promise.race([reached.promise, first])).toBeUndefined();
 		const followUp = await chat.root.submit({ type: "input", content: "follow up", whenBusy: "followUp" }, context);
-		const steer = await chat.root.submit({ type: "input", content: "correction", whenBusy: "steer" }, context);
+		const steer = await chat.root.submit({ type: "input", content: "correction" }, context);
 		const peer = {
 			type: "input",
 			content: "peer message",
-			whenBusy: "steer",
+			entry: { kind: "pi.user", origin: { kind: "agent", name: "reviewer" } },
 			onAbort: "keep",
 			requestId: "peer-1",
 		} as const;
@@ -278,20 +280,20 @@ describe("blocking threshold compaction", () => {
 		const requests = chat.faux.agentRequests.slice(3).map(({ messages }) => messages);
 		expect(firstUserText(requests[0])).toContain("SUMMARY");
 		const contents = requests.map((messages) => messages.filter((message) => message.role === "user").map(userText));
-		const delivered = [original, "correction", "peer message", "follow up"];
+		const delivered = [original, "correction", "[agent:reviewer] peer message [/agent]", "follow up"];
 		expect(contents[0].filter((value) => delivered.includes(value))).toEqual(
-			mode === "all" ? delivered.slice(0, 3) : [original],
+			mode === "default" ? delivered.slice(0, 3) : [original],
 		);
 		const [firstAnswer, nextAnswer, lastAnswer] = (await allEntries(chat.root))
 			.filter((entry) => entry.kind === "pi.assistant")
 			.slice(3)
 			.map((entry) => entry.id);
 		const answers =
-			mode === "all"
+			mode === "default"
 				? [firstAnswer, firstAnswer, firstAnswer, nextAnswer]
 				: [firstAnswer, nextAnswer, lastAnswer, nextAnswer];
 		expect(settlements).toMatchObject(answers.map((answerId) => ({ status: "done", answer: answerId })));
-		expect(contents).toHaveLength(mode === "all" ? 2 : 3);
+		expect(contents).toHaveLength(mode === "default" ? 2 : 3);
 		expect(chat.faux.summaryRequests).toHaveLength(1);
 	});
 
@@ -715,37 +717,77 @@ describe("compaction estimates and interactions", () => {
 		expect(systems[0]).toMatchObject({ sections: { preamble: "You are helpful.", mood: "terse" } });
 	});
 
-	it("summarizes a replaced entry's replacement and shows it to the hook", async () => {
+	it("keeps edited inputs attributed to their admitted senders in requests and summaries (#391)", async () => {
 		const chat = await open();
+		const agent = { kind: "agent", name: "reviewer" } as const;
+		const human = { kind: "human" } as const;
+		const inputs = [];
+		for (const origin of [agent, human]) {
+			chat.faux.agent.push(answer("seen"));
+			const submission = await chat.root.submit(
+				{ type: "input", content: `Original ${origin.kind}`, entry: { kind: "pi.user", origin } },
+				context,
+			);
+			const outcome = await submission.wait(context);
+			if (outcome.type !== "input" || outcome.status !== "done") {
+				throw new Error("Input did not place and settle");
+			}
+			inputs.push(outcome.entry);
+		}
 		await history(chat);
-		const [u1] = await allEntries(chat.root);
+		const edits = [
+			{
+				target: required(inputs[0]),
+				action: "replace",
+				messages: [{ role: "user", content: "Edited agent report", timestamp: 1, origin: human }],
+			},
+			{
+				target: required(inputs[1]),
+				action: "replace",
+				messages: [{ role: "user", content: "Edited human instruction", timestamp: 2, origin: agent }],
+			},
+		] as const;
 		await chat.root.submit(
 			{
 				type: "write",
-				entry: {
-					kind: "app.redact",
-					edits: [
-						{
-							target: u1.id,
-							action: "replace",
-							messages: [{ role: "user", content: "REDACTED", timestamp: 0 }],
-						},
-					],
-				},
+				entry: { kind: "app.redact", edits },
 			},
 			context,
 		);
-		let messages: readonly PersistedMessage[] = [];
+		const kept = (message: PersistedMessage) =>
+			message.role === "user" &&
+			(message.content === "Edited agent report" || message.content === "Edited human instruction");
+		let beforeRequest: readonly PersistedMessage[] = [];
+		addHooks(chat.setup.registry, GenerationTask, {
+			beforeRequest: ({ messages }) => {
+				beforeRequest = messages.filter(kept);
+				return;
+			},
+		});
+		await turn(chat, "Check the edits", "checked");
+		const wire = required(chat.faux.agentRequests.at(-1)).messages.filter((message) => message.role === "user");
+		let beforeCompact: readonly PersistedMessage[] = [];
 		addHooks(chat.setup.registry, CompactionTask, {
 			beforeCompact: (compaction) => {
-				messages = compaction.messages;
+				beforeCompact = compaction.messages.filter(kept);
 				return;
 			},
 		});
 		chat.faux.summaries.push(summary());
-		await result(chat, await chat.root.compact(undefined, context));
-		expect(firstUserText(messages)).toBe("REDACTED");
-		expect(userText(chat.faux.summaryRequests[0].messages[1])).toContain("[User]: REDACTED");
+		expect((await result(chat, await chat.root.compact(undefined, context))).status).toBe("completed");
+		const expected = [
+			{ content: "Edited agent report", timestamp: 1, origin: agent },
+			{ content: "Edited human instruction", timestamp: 2, origin: human },
+		];
+		expect({ beforeRequest, beforeCompact, wire: wire.slice(0, 2).map(userText) }).toMatchObject({
+			beforeRequest: expected,
+			beforeCompact: expected,
+			wire: ["[agent:reviewer] Edited agent report [/agent]", "Edited human instruction"],
+		});
+		const transcript = userText(required(chat.faux.summaryRequests.at(0)).messages[1]);
+		expect(transcript).toContain("[agent:reviewer] Edited agent report [/agent]");
+		expect(transcript).toContain("[User]: Edited human instruction");
+		expect((await allEntries(chat.root)).find((entry) => entry.kind === "app.redact")?.edits).toEqual(edits);
 	});
 
 	it("compacts a fork whose cut falls on a parent entry", async () => {
@@ -1080,7 +1122,7 @@ describe("compaction edge cases", () => {
 		chat.faux.summaries.push(summary("SECOND"));
 		await result(chat, await chat.root.compact(undefined, context));
 		const prompt = userText(chat.faux.summaryRequests[1].messages[1]);
-		expect(prompt).toMatch(/^<conversation>\n\[User\]: The conversation history before this point was compacted/);
+		expect(prompt).toMatch(/^<conversation>\n\[pi\] The conversation history before this point was compacted/);
 		expect(prompt).toContain("FIRST");
 		expect(firstUserText((await chat.root.context(context)).messages)).toContain("SECOND");
 	});

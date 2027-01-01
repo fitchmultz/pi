@@ -4,7 +4,7 @@ This reference lists commands accepted on stdin in [RPC mode](rpc.md). Each comm
 
 ## Prompting
 
-`prompt`, `steer` and `follow_up` accept an ordered `attachments` array of [image, audio, video and document blocks](message-types.md#documentattachment). For [video](usage.md#ask-about-video), send base64 `data` with a `mimeType` such as `video/mp4`. The `images` field still works for images alone.
+`prompt`, `steer` and `follow_up` accept an ordered `attachments` array of [image, audio, video and document blocks](message-types.md#documentattachment) and an optional `origin` ([`MessageOrigin`](message-types.md#messageorigin)) recording the sender separately from transport and role. Omitted RPC origins default to `{"kind": "client"}`. For [video](usage.md#ask-about-video), send base64 `data` with a `mimeType` such as `video/mp4`. The `images` field still works for images alone.
 
 For an inline [document](usage.md#ask-about-documents), include its filename:
 
@@ -29,16 +29,16 @@ With images:
 {"type": "prompt", "message": "What's in this image?", "images": [{"type": "image", "data": "base64-encoded-data", "mimeType": "image/png"}]}
 ```
 
-**During streaming**: If the agent is already streaming, you must specify `streamingBehavior` to queue the message:
+**During streaming**: If the agent is already streaming or manually compacting, omitting `streamingBehavior` queues the message as `"steer"` by default. Specify `streamingBehavior` explicitly to choose steering or follow-up:
 
 ```json
 {"type": "prompt", "message": "New instruction", "streamingBehavior": "steer"}
 ```
 
-- `"steer"`: [Redirect the active task](#steer).
+- `"steer"` (default while busy): [Redirect the active task](#steer).
 - `"followUp"`: Wait until the agent finishes. Message is delivered only when agent stops.
 
-If the agent is streaming and no `streamingBehavior` is specified, the command returns an error.
+**Origin**: Include `"origin": {"kind": "...", "name": "..."}` to attribute the sender (for example `"human"`, `"agent"`, `"automation"`, or `"client"`). Omitted origins default to `{"kind": "client"}`.
 
 **Extension commands**: If the message is an extension command (e.g., `/mycommand`), it executes immediately even during streaming. Extension commands manage their own LLM interaction via `pi.sendMessage()`.
 
@@ -363,8 +363,8 @@ Control how steering messages (from `steer`) are delivered.
 ```
 
 Modes:
-- `"all"`: Deliver all queued steering messages together
-- `"one-at-a-time"`: Deliver one queued steering message per response (default)
+- `"all"`: Deliver all queued steering messages together in FIFO order (default)
+- `"one-at-a-time"`: Deliver one queued steering message per response
 
 Response:
 ```json

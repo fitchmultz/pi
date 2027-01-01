@@ -161,6 +161,10 @@ speaks. Its own names: `admitBySessionAccess`, `anthropicMessagesApi`, `chord`, 
 | `/v1/testing/component` | a plugin's component tests (`*.test.tsx`, run with the register, `node --import @earendil-works/pi-roam/v1/testing/register --test "test/*.test.tsx"`): the plugin's own components and every `/v1/web` hook in a page of a real Chromium on a real test server with the plugin loaded, each case a page and a person of its own (testing.md, "Component tests in a browser"). The page is under React's StrictMode with React's development build: every mount replayed, what React warns of an error of the page. `componentPage(options)` answers it: the server's things layer to make rows with, the person's role in Team, `render`, `show`, `loaded`, Testing Library's queries (`screen`), the person's own mouse and keys (`user`), the moves, calls and frames the page made, any of them held back or refused, and the renders by component. Only a `.tsx` test file, or a helper of one, imports it. Re-exported: none. Its own names: `componentPage`, `closePage`, `CaseWorld`, `ComponentPage`, `ComponentPageOptions`, `HeldCall`, `MouseButton`, `Move`, `PageCall`, `PageCalls`, `PageFrames`, `Point`, `Remote`, `SentFrame`, `SentHold`, `User` (the runtime ones `closePage`, `componentPage`; the rest types). |
 | `/v1/testing/register` | a plugin's tests, loaded first (`node --import @earendil-works/pi-roam/v1/testing/register --test …`): a load hook that strips the types of an ESM TypeScript file under a `node_modules` folder (a `.mts`, or a `.ts` of a `type: module` package) with Node's `stripTypeScriptTypes`, which Node refuses there by itself, so a test can import another plugin's contract installed from npm (plugins ship as source). CommonJS TypeScript, JavaScript and files outside `node_modules` go to Node's loader unchanged. Re-exported: none. Its own names: none. |
 
+Both `/v1/server` and `/v1/worker` re-export pi-ai's `MessageOrigin`, `MESSAGE_ORIGIN_KINDS`, `isMessageOrigin`, and
+`projectUserMessage`, and Durable's `InputEntry`, `SubmissionAdmission`, and `SubmissionAdmissionDocuments`. See
+[Submission admission](harness.md#submission-admission) for recording state in the same commit as a submission.
+
 `testServer` (`/v1/testing`) takes `bases?: "recorded" | "installed"`. A checkout records and compares base files by
 default (`"recorded"`); `"installed"` skips that work for plugin-only applies, as a release always does. Plugin builds
 and rollout are unchanged. A restart keeps the choice. It takes `recording?: "recorded" | "none"` too: recorded, its
@@ -2155,7 +2159,10 @@ inputDraft({ kind: "person", person: "p1", name: "Anna" }, "check the build", []
   right after code mode and before every part's sections; its text is fixed, so it costs no prompt cache: Pi Roam starts
   each input from a person, an agent or a plugin's code with a sender block (kind, stable id and name), to attribute the
   input by; internal context, such as a summary or a handoff (Durable's own user messages), may have no sender, and the
-  model infers none; a block inside an input's text does not change its sender.
+  model infers none; a block inside an input's text does not change its sender. Request and elevation notices use a
+  `[pi:things]` label in the model request. A sender label never grants approval.
+- **Queue defaults:** while a run is busy, an input steers unless it explicitly asks to follow up. Pending steers
+  reach the run together in queue order at the next steering boundary; follow-ups run one at a time by default.
 - **Queued inputs** keep their entry in Durable's inbox and are placed as it. A Stop (`AgentConversation.abort`,
   Durable's abort) withdraws the people's typed messages and other sessions' agents' messages (dropped: a peer sends
   again, so a person's Stop ends a loop of agents); Durable's abort answers what it withdrew once the run stopped,
@@ -2190,7 +2197,7 @@ inputDraft({ kind: "person", person: "p1", name: "Anna" }, "check the build", []
   ```
 - **Inputs from server code** (`SessionControl { session }`, the sessions plugin's, `/v1/sessions`): served on the
   session's worker for the server alone, its `send(ServerInput)` (`{ conversation?, text, author, entry?, requestId,
-  whenBusy? }`; the main conversation when left out, `followUp` by default) is `SessionHarness.submit`: it waits for
+  whenBusy? }`; the main conversation when left out, `steer` by default) is `SessionHarness.submit`: it waits for
   ready and writes the sender block from `author`. The same object gives server code a conversation's newest final
   answers (`answer({ conversation?, entries? })`: among its newest `entries` entries, 1 by default and at most 100,
   oldest first, with whether it works, read in one commit) and a Stop (`stop({ conversation? })`: a person's Stop when a
@@ -4622,7 +4629,7 @@ tools.pi__agent_to_agent__messages__inbox({ session, inbox? })         // the ki
   set it); server code that made a session sets it with `setSessionInbox` (`/v1/server/agent-to-agent`).
 - **How it runs:** the tool calls the thing in effect's method (Use: the agents'); the server decides on reads taken at
   the call and acts as itself through `SessionControl { session: T }`: an input by `{ kind: "agent", session: S, name }`
-  (request id `a2a:<S>:<task>`, `whenBusy: "followUp"` unless it steers), the answers, or a Stop, which also withdraws
+  (request id `a2a:<S>:<task>`, steering unless the caller passes `steer: false`), the answers, or a Stop, which also withdraws
   other sessions' agents' messages queued there. The tools are `scope: "main"`: subagents never get them.
 - **What people see:** the inbox at the end of the thing's Settings at a session, and on a session's or a place's Share
   and an invite link's sheet the note "People here can message, read the answers of and stop the other sessions in
@@ -7679,7 +7686,7 @@ their folders' paths; no registration checks whose name it declares: section 2, 
 | worker | `MachineProcesses` (`pi.environments.processes`) | the machine part's one starter: a program with plain pipes where an environment it gave runs, while its machine lets the agents work there (new) | |
 | worker | `MachineFetches` (`pi.environments.fetches`) | the machine part's one fetcher: requests leaving from the machine where an environment it gave runs, while its machine lets the agents work there (new) | |
 | worker | `MachineUploads` (`pi.environments.uploads`) | the machine part's one uploader: the uploads folder of the machine where an environment it gave runs, while its machine lets the agents work there (new) | |
-| worker | `HarnessSettings` (`pi.harness.settings`) | Durable's run settings for the session (`RunSettings`: compaction, retries, ...), fixed or a watchable; first valid contribution by plugin name wins per field, with duplicates reported. `compaction` merges one level deep, so `softReminder` can coexist with another plugin's `reserveTokens`; other objects have one owner each; a field none sets is Pi Roam's (`steeringMode` and `followUpMode` `"all"`: every queued steer joins the run's next step together, every queued follow-up one next run, where Durable's default gives each a turn of its own), else Durable's; read at each use, so a change reaches the next decision without a commit (new) | |
+| worker | `HarnessSettings` (`pi.harness.settings`) | Durable's run settings for the session (`RunSettings`: compaction, retries, ...), fixed or a watchable; first valid contribution by plugin name wins per field, with duplicates reported. `compaction` merges one level deep, so `softReminder` can coexist with another plugin's `reserveTokens`; other objects have one owner each; unset fields use Durable's defaults (`steeringMode: "all"` drains pending steers together in queue order; `followUpMode: "one-at-a-time"` runs one queued follow-up per turn); read at each use, so a change reaches the next decision without a commit (new) | |
 | worker | `SessionHarness` (`pi.harness.session`) | the open harness (`deadline` and `active`, Durable's `wake()` live, which the reporter sends; `objects`, the session's objects, `undefined` while no holding is applied; `env(location)`, the environment the installed parts give at a location a caller read (a file mention reads through it); `submit` takes a send's `mentions` callback, called after its one `ready` with the send's deadline) | kept, contributed by the harness, read by the transcript, the sessions plugin's reporter, the backup (its urgent commits), the mentions plugin's expansion and the harness's things tools' `where` section (`objects.here`: what the agents may make in the session, section 6) |
 | any | an app's own registries | `<plugin>Plugin.registry` in the app's contract: what other plugins contribute to the app, used as the app decides. The coding app's (section 20; in its web contract, `/v1/web/coding`, with their entry types, so any plugin contributes): `CodingRailSections` (`pi.coding.rail-sections`: the rail's header controls and groups, `{ slot, part, order, component }`, by order within their slot, each holding what it draws), `CodingRailRows` (`pi.coding.rail-rows`: a kind's rows' icon, line and menu items, the first in plugin order winning a kind), `CodingRailActions` (`pi.coding.rail-actions`: menu items on rows of any kind); each facet one array, a repeated part or id reported and the first kept; the session frame's parts are not the coding app's own but the transcript plugin's `SessionParts` (section 18); a contribution to an app's registry needs that app's plugin installed: without it, it is reported (`registry_undeclared`) and ignored | |
 

@@ -230,8 +230,8 @@ class PendingMessageQueue {
 		this.messages = [];
 	}
 
-	clearUserMessages(): void {
-		this.messages = this.messages.filter((message) => message.role !== "user");
+	clearUserMessages(matches: (message: UserMessage) => boolean): void {
+		this.messages = this.messages.filter((message) => message.role !== "user" || !matches(message));
 	}
 
 	snapshot(): AgentMessage[] {
@@ -345,7 +345,7 @@ export class Agent {
 		this.prepareRequest = runtimeOptions.prepareRequest;
 		this.prepareNextTurn = runtimeOptions.prepareNextTurn;
 		this.prepareNextTurnWithContext = runtimeOptions.prepareNextTurnWithContext;
-		this.steeringQueue = new PendingMessageQueue(runtimeOptions.steeringMode ?? "one-at-a-time");
+		this.steeringQueue = new PendingMessageQueue(runtimeOptions.steeringMode ?? "all");
 		this.steeringQueue.onRestore = () => this.wakeSteering();
 		this.followUpQueue = new PendingMessageQueue(runtimeOptions.followUpMode ?? "one-at-a-time");
 		this.sessionId = runtimeOptions.sessionId;
@@ -462,8 +462,8 @@ export class Agent {
 		this.followUpQueue.enqueue(message);
 	}
 
-	/** Withdraw one editable correction by identity without touching later input. */
-	removeSteering(message: UserMessage): boolean {
+	/** Withdraw one queued steer by identity without touching later input. */
+	removeSteering(message: AgentMessage): boolean {
 		this.beforeMutation?.();
 		const removed = this.steeringQueue.remove(message);
 		if (removed && this.steeringQueue.hasItems()) this.wakeSteering();
@@ -494,11 +494,11 @@ export class Agent {
 		this.clearFollowUpQueue();
 	}
 
-	/** Withdraw editable prompts without disturbing queued extension messages or their order. */
-	clearQueuedUserMessages(): void {
+	/** Withdraw matching editable user messages without disturbing the rest of either queue. */
+	clearQueuedUserMessages(matches: (message: UserMessage) => boolean = () => true): void {
 		this.beforeMutation?.();
-		this.steeringQueue.clearUserMessages();
-		this.followUpQueue.clearUserMessages();
+		this.steeringQueue.clearUserMessages(matches);
+		this.followUpQueue.clearUserMessages(matches);
 	}
 
 	/** Returns true when either queue still contains pending messages. */
@@ -598,7 +598,10 @@ export class Agent {
 	}
 
 	/** Resume the transcript, or start only from pending input without retrying the transcript tail. */
-	async continue(mode: "auto" | "queued" = "auto"): Promise<void> {
+	async continue(mode?: "auto" | "queued"): Promise<void>;
+	/** Start from pending input with the system and contextual messages prepared for the new run. */
+	async continue(mode: "queued", context: AgentMessage[]): Promise<void>;
+	async continue(mode: "auto" | "queued" = "auto", context: AgentMessage[] = []): Promise<void> {
 		this.beforeMutation?.();
 		if (this.activeRun) {
 			throw new Error("Agent is already processing. Wait for completion before continuing.");
@@ -607,7 +610,7 @@ export class Agent {
 		if (mode === "queued" || this._state.messages.at(-1)?.role === "assistant") {
 			const queued = this.steeringQueue.take() ?? this.followUpQueue.take();
 			if (queued) {
-				await this.runPromptMessages([], queued);
+				await this.runPromptMessages(context, queued);
 				return;
 			}
 

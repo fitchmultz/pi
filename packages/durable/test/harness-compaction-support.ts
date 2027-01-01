@@ -21,7 +21,7 @@ import {
 	type TaskRecord,
 } from "@earendil-works/pi-durable";
 import { expect, onTestFinished } from "vitest";
-import { allEntries, type ChatSetup, chatSetup, openChat, textOf } from "./chat-support.ts";
+import { allEntries, type ChatSetup, chatSetup, openChat } from "./chat-support.ts";
 import { addSection } from "./harness-support.ts";
 import { context } from "./session-support.ts";
 import { aborted, type Deferred, required } from "./task-support.ts";
@@ -166,7 +166,13 @@ export async function live(chat: Chat): Promise<LiveState> {
 }
 
 export function userText(message: PersistedMessage | undefined): string {
-	return textOf(message) ?? "";
+	if (message === undefined || message.role === "system") {
+		return "";
+	}
+	if (typeof message.content === "string") {
+		return message.content;
+	}
+	return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 }
 
 /** Text of the first user message; a leading baseline system message comes before it. */

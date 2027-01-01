@@ -1818,6 +1818,7 @@ pi.sendMessage({
   content: "Message text",
   display: true,
   details: { ... },
+  origin: { kind: "agent", name: "reviewer" }, // optional; defaults to extension origin
 }, {
   triggerTurn: true,
   deliverAs: "steer",
@@ -1831,6 +1832,7 @@ pi.sendMessage({
   - `"nextTurn"` - Queued for next user prompt. Does not interrupt or trigger anything.
 - `triggerTurn: true` - If agent is idle, trigger an LLM response immediately. Only applies to `"steer"` and `"followUp"` modes (ignored for `"nextTurn"`). Without it, an idle session stores the message without starting a turn.
 - `triggerTurn: false` while streaming - The message is not steered or queued as a follow-up; it is appended after the current turn ends.
+- `origin` on the message object - Optional [`MessageOrigin`](message-types.md#messageorigin) attributed at ingress; defaults to `{ kind: "extension", name }` when omitted.
 
 On Fitch Pi, a custom message sent as a follow-up can include a `followUpKey`.
 Use a unique key per result within your `customType`. If a direct tool result
@@ -1859,7 +1861,7 @@ pi.sendUserMessage([
   { type: "image", data: "...", mimeType: "image/png" },
 ]);
 
-// During streaming - must specify delivery mode
+// During streaming - defaults to "steer"; pass deliverAs explicitly for follow-up
 pi.sendUserMessage("Focus on error handling", { deliverAs: "steer" });
 pi.sendUserMessage("And then summarize", { deliverAs: "followUp" });
 
@@ -1868,13 +1870,15 @@ pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
 ```
 
 **Options:**
-- `deliverAs` - Required when agent is streaming:
+- `deliverAs` - Delivery mode while busy (defaults to `"steer"` when omitted):
   - `"steer"` - [Redirects the active response](usage.md#change-direction) when supported, or queues the message for after the current tool calls
   - `"followUp"` - Waits for agent to finish all tools
+- `rejectWhenBusy` (Fitch Pi) - Reject the message instead of queueing it when the session is already streaming or compacting.
+- `origin` (Fitch Pi) - Optional [`MessageOrigin`](message-types.md#messageorigin) attributed at ingress; defaults to `{ kind: "extension", name }` when omitted.
 - `expandPromptTemplates` - Dispatch extension commands and expand skill commands and prompt templates. Defaults to `false`.
 - `onResult` (Fitch Pi) - Called once when Pi knows how the input was dispatched, without waiting for a model response. `"started"` means Pi started a run; `"queued"` means Pi accepted the input into a queue, including during compaction. Neither guarantees completion. `"handled"` means an input handler or command took over, so model input is unconfirmed. `"rejected"` means Pi did not submit the input. Pi still reports extension errors.
 
-`pi.sendUserMessage()` returns `void`. When streaming without `deliverAs`, the message is rejected and Pi reports an extension error. Sends from `agent_settled` are dispatched after the handlers finish, so do not wait for `onResult` inside the handler. A host without callback support can still accept the message. If no result arrives, treat submission as unknown and do not resend automatically.
+`pi.sendUserMessage()` returns `void`. Omitting `deliverAs` while streaming queues the message as steering unless `rejectWhenBusy: true` is set. Sends from `agent_settled` are dispatched after the handlers finish, so do not wait for `onResult` inside the handler. A host without callback support can still accept the message. If no result arrives, treat submission as unknown and do not resend automatically.
 
 See [send-user-message.ts](../examples/extensions/send-user-message.ts) for a complete example.
 
@@ -3280,7 +3284,7 @@ If the method is absent, the host does not support command dispatch. Do not fall
 - `handled`: A command or input hook took over without confirming an outcome. Check the terminal for details.
 - `rejected`: Pi refused the request, for example because a restart would lose an unsent draft.
 
-`result.detail`, when present, is a short message for the caller. Registered commands can supply an explicit outcome with `ctx.reportCommandResult?.({ kind: "applied", detail: "Paused" })`. Only the first result counts. Use fixed messages or known safe values, never raw arguments, errors or session contents.
+`result.detail`, when present, is a short message for the caller. Registered commands receive `ctx.inputOrigin` (`{ kind: "extension" }` for `ctx.ui.runSlashCommand()`, `{ kind: "human" }` for direct TUI editor invocations) and can supply an explicit outcome with `ctx.reportCommandResult?.({ kind: "applied", detail: "Paused" })`. Only the first result counts. Use fixed messages or known safe values, never raw arguments, errors or session contents.
 
 As with `pi.sendUserMessage()`, don't await dispatch inside `agent_settled`: Pi defers prompts until its handlers finish. If confirmation is lost, check the session before trying again.
 

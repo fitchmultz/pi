@@ -228,4 +228,34 @@ describe("SettingsSelectorComponent", () => {
 
 		expect(onSelect).toHaveBeenCalledWith("theme-10");
 	});
+
+	it("toggles steering and follow-up modes explicitly (PIF-494)", () => {
+		const onSteeringModeChange = vi.fn();
+		const onFollowUpModeChange = vi.fn();
+		const config = {
+			steeringMode: "all",
+			followUpMode: "one-at-a-time",
+			warnings: {},
+			defaultModel: "not set",
+			availableDefaultModels: [],
+			availableThinkingLevels: [],
+			modelThinkingLevels: {},
+			availableThemes: [],
+		} as unknown as SettingsConfig;
+		const callbacks = {
+			onSteeringModeChange,
+			onFollowUpModeChange,
+		} as unknown as SettingsCallbacks;
+
+		const list = new SettingsSelectorComponent(config, callbacks).getSettingsList();
+		list.selectItem("steering-mode");
+		list.handleInput("\r");
+		list.handleInput("\r");
+		list.selectItem("follow-up-mode");
+		list.handleInput("\r");
+		list.handleInput("\r");
+
+		expect(onSteeringModeChange.mock.calls.flat()).toEqual(["one-at-a-time", "all"]);
+		expect(onFollowUpModeChange.mock.calls.flat()).toEqual(["all", "one-at-a-time"]);
+	});
 });

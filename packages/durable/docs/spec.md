@@ -316,6 +316,10 @@ Context derivation:
 3. Scan visible entries from `from` through the cutoff.
 4. For each target, the newest edit in that range wins. `omit` contributes no
    model messages; `replace` contributes its `messages` instead of the target's.
+   A single replacement user message for a single original user message keeps
+   the original sender when known. Replacement metadata cannot supply a sender:
+   an unverified replacement sender or ambiguous attributed source projects as
+   `unknown`. The stored entries and edits do not change.
 5. If `H` exists, context entries are `H` followed by non-head entries in the
    range. Otherwise they are the range.
 6. Keep every positional system message and its tool/section changes.
@@ -364,6 +368,8 @@ type ModelRef = {
 
 type UserInput = UserMessage["content"];
 
+type InputEntry = { readonly kind: string; readonly data?: JsonValue; readonly origin?: MessageOrigin };
+
 type SubmissionDraft = {
   readonly requestId?: string;
   /** Deliver `SubmissionSettled` to this task under this key in the commit that settles the submission (section 5.7). */
@@ -372,12 +378,13 @@ type SubmissionDraft = {
   | {
       readonly type: "input";
       readonly content: UserInput;
+      /** Defaults to `steer`. */
       readonly whenBusy?: "steer" | "followUp" | "reject";
       /** `reject`: an idle conversation rejects the input with `ConversationIdle` (section 6). */
       readonly whenIdle?: "reject";
       /** `keep`: a conversation abort or abort cascade leaves the input queued (section 6). */
       readonly onAbort?: "withdraw" | "keep";
-      /** Place the input as this entry (`{ kind, data? }`); default `pi.user` without data; `pi.` kinds are reserved for pi core. */
+      /** Place the input as this entry; default `pi.user` without data; `pi.` kinds are reserved for pi core. */
       readonly entry?: InputEntry;
     }
   | {
@@ -540,7 +547,7 @@ type Settings = {
   readonly retry: ConversationRetryPolicy; // { enabled: true, maxRetries: 3, baseDelayMs: 2000, maxAgentDelayMs: 60000 }
   readonly compaction: CompactionPolicy & Pick<CompactionSettings, "modelOverrides">; // { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000, backgroundTokens: 32768 }
   readonly toolExecution: ToolExecutionMode; // "parallel"
-  readonly steeringMode: QueueMode; // "one-at-a-time"
+  readonly steeringMode: QueueMode; // "all"
   readonly followUpMode: QueueMode; // "one-at-a-time"
   readonly contextRetentionMs: number; // 600000
   readonly documentRetentionMs: number; // 600000
@@ -3144,7 +3151,7 @@ wait in the built-in inbox document, an ordered list of tagged items:
 
 ```ts
 type InboxItem =
-  /** `entry` is the input's `InputEntry` (`kind` and optional `data`), present when given; `onAbort` only as `keep`. */
+  /** `entry` carries the input's `InputEntry`, including origin if known; legacy entries can omit it. `onAbort` only as `keep`. */
   | { readonly id: SubmissionId; readonly mode: "steer" | "followUp"; readonly content: UserInput; readonly entry?: InputEntry; readonly onAbort?: "keep" }
   /** `entry` is the write's `EntryDraft`, stored as plain JSON. */
   | { readonly id: SubmissionId; readonly mode: "write"; readonly entry: JsonObject };
@@ -3233,8 +3240,14 @@ the inbox holds queued items, so the input never starts a run of its own: with
 `whenBusy: "steer"` it steers the current run or is refused, except as below. Idle means
 `run === undefined`, the inverse of `busy` above. A run that answered and waits
 for its after-run tasks is busy, so such an input queues there; it starts the
-next run when that run ends, as every item queued behind a final answer does. An idle input queues with
-mode `steer` when `whenBusy` is `steer` and `followUp` otherwise.
+next run when that run ends, as every item queued behind a final answer does. Queued
+inputs default to `steer`. If an idle inbox already has items, an input submitted
+with `whenBusy: "reject"` queues as a follow-up.
+
+`InputEntry.origin` describes the actual sender of the placed model message, independent of queue mode
+and entry data. It is persisted with the queued input and the placed message, and rendered only for the
+model. Direct host inputs without an entry use `human`; task and tool inputs without an entry use `job`.
+Legacy entries without origin remain readable.
 
 `Conversation.admit(tx, draft)` runs the same admission inside the caller's
 commit instead of one of its own and returns the submission's ID; a task or tool
@@ -3254,6 +3267,21 @@ its `result` is provisional (a later throw in the callback or a storage failure
 leaves no submission), and the commit's events (`pi.durable.entry`,
 `pi.durable.submission`) go to the caller's commit context. A first argument
 that is not a draft is taken as a transaction; one of another Session throws.
+
+An installed extension's `onSubmissionAdmitted(admission, documents)` projects a
+fresh input or continue in the enclosing commit after admission stages the
+submission. It runs in registry order, independent of the conversation's
+extension selection. The immutable admission contains the conversation ID,
+submission ID, optional request ID, and submission type. For an input, it
+includes the explicit entry's kind, data, and origin, or `undefined` for the
+default direct input. It does not include input content. The callback may await
+`documents.doc(token)` for native drafts in that conversation, without calling
+the Harness or performing external effects from the commit. A failure rolls back
+the enclosing transaction, even if the caller catches the admission error.
+The hook does not run for passive writes, rejected admissions, request ID
+retries, later placement or settlement, or replay. A consumer can store the
+submission ID on admission, then read its exact placement and terminal receipt
+with `Tx.submission(id)`, including after restart.
 
 A continue starts a run on the context as it is, without a user message, for
 example after a run that ended without an answer. It is admitted only while the
@@ -5283,20 +5311,41 @@ subject. A timed-out script's list takes each subject from its call's stored
 result, copied out of the transaction that reads it. While the
 script runs, UIs show its nested calls from `pi.live.nestedTools`.
 
-Three documents, two of them scoped to the code mode call's task:
+The code mode call uses these documents:
 
 - `pi.codemode.run`: `start`, written once before the VM starts (module
   version, `startedAt`, seed, the VM's fingerprint once reported, the deadline
-  from `timeout_ms`, the tools and globals the script sees, the store
-  snapshot), and `result`, the outcome, written once.
+  from `timeout_ms`, and the tools and globals the script sees), and
+  `result`, the outcome, written once.
 - `pi.codemode.journal`: `entries`, one per result delivered to the VM, in
   delivery order: the call's ID, the clock value, `issuedAfter` (the calls the VM
   had issued after processing it, from its acknowledgment), and for a global its
   name, arguments, and outcome; and `firstIssued`, the calls the VM had issued
   after the script's first run.
-- `pi.codemode.store`: conversation-scoped, `history: "rewindable"`,
-  `fork: "asOf"`; a successful script's `store()` writes are applied per key in
-  the transaction that writes its `result`.
+- `pi.codemode.store.snapshot`: a task-scoped marker created in the same
+  commit as `start`. Its creation sequence identifies the store state for
+  that invocation and every replay without copying values into the run
+  document. A start from an incompatible module version is rejected before
+  reading the journal or the store snapshot.
+- `pi.codemode.store`: one conversation document per key, with
+  `history: "rewindable"` and `fork: "asOf"`. The document address encodes UTF-16
+  code units as Base64 so escape-heavy keys stay within SQLite's row limit.
+  A successful script's `store()`
+  writes and deletions commit with its `result`, preserving other keys
+  written by concurrent scripts. Unchanged values in the old singleton
+  remain readable; rewriting or deleting one removes it from that singleton.
+
+`load()` reads from the start snapshot plus the script's pending writes. A key's
+JSON value may use up to 262,144 UTF-16 code units, and one script's pending
+sets (keys and JSON values) may use up to 1,048,576. Values already committed
+on the branch do not use that budget. Hosts still transport the launch
+snapshot to the sandbox, which remains subject to sandbox and transport limits.
+
+For host-side inspection, use
+`readCodemodeStore(session, conversationId, context, at?)` from
+`@earendil-works/pi-durable/codemode`. It returns a detached map of keys to JSON
+values, either at the latest commit or at the optional visible entry `at`.
+This replaces reading the `CodemodeStoreDoc` singleton directly.
 
 Live, a finished call's result is appended to the journal and then delivered as
 result number `entry index + 1`, with the clock at the entry's time; one journal

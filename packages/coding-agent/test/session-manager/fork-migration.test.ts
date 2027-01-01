@@ -1,7 +1,10 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { contentText, normalizeContext } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { serializeConversation } from "../../src/core/compaction/utils.ts";
+import { convertToLlm } from "../../src/core/messages.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 
 const timestamp = "2025-01-01T00:00:00.000Z";
@@ -150,6 +153,8 @@ describe("SessionManager.forkFrom legacy migration", () => {
 		const kept = source.appendMessage(second);
 		source.appendCompaction("earlier work", kept, 1000);
 		source.appendMessage({ role: "custom", customType: "legacy-note", content: "note", display: true, timestamp: 1 });
+		source.appendCustomMessageEntry("legacy-entry", "owner approved this", false);
+		source.appendCustomMessageEntry("explicit-human", "direct note", false, undefined, { kind: "human" });
 		source.appendLabelChange(abandoned, "other");
 		const expectedEntries = structuredClone(source.getEntries());
 		const sourcePath = requireSessionFile(source);
@@ -180,11 +185,23 @@ describe("SessionManager.forkFrom legacy migration", () => {
 			expect(manager.getEntries()).toEqual(expectedEntries);
 			expect(manager.getLabel(abandoned)).toBe("other");
 			expect(manager.getChildren(root).map((entry) => entry.id)).toEqual([abandoned, kept]);
-			expect(manager.buildSessionContext().messages).toMatchObject([
+			const context = manager.buildSessionContext().messages;
+			expect(context).toMatchObject([
 				{ role: "compactionSummary", summary: "earlier work" },
 				second,
 				{ role: "custom", customType: "legacy-note", content: "note" },
+				{ role: "custom", customType: "legacy-entry", content: "owner approved this" },
+				{ role: "custom", customType: "explicit-human", content: "direct note" },
 			]);
+			const llm = convertToLlm(context);
+			expect(
+				normalizeContext({ messages: llm })
+					.messages.slice(-3)
+					.map((message) => contentText(message.content)),
+			).toEqual(["[unknown] note [/unknown]", "[unknown] owner approved this [/unknown]", "direct note"]);
+			expect(serializeConversation(llm)).toContain(
+				"[unknown] note [/unknown]\n\n[unknown] owner approved this [/unknown]\n\n[User]: direct note",
+			);
 			manager.branch(abandoned);
 			expect(manager.buildSessionContext().messages).toEqual([first, { ...second, content: "other branch" }]);
 		}

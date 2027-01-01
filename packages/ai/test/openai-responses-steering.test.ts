@@ -13,8 +13,15 @@ const model = createOpenAIModel({
 	compat: { supportsMidConvoSystemMessages: true, supportsMidConvoEffort: true, supportsPersistentMode: true },
 });
 const prompt: UserMessage = { role: "user", content: "Start", timestamp: 1 };
-const update: UserMessage = { role: "user", content: "Change direction", timestamp: 2 };
-const steerInput = [{ role: "user", content: [{ type: "input_text", text: update.content }] }];
+const update: UserMessage = {
+	role: "user",
+	content: "Change direction",
+	timestamp: 2,
+	origin: { kind: "agent", name: "reviewer" },
+};
+const steerInput = [
+	{ role: "user", content: [{ type: "input_text", text: "[agent:reviewer] Change direction [/agent]" }] },
+];
 const steer = { id: "steer_1", previous_response_id: "parent" };
 const accepted = { type: "response.steer.accepted", steer };
 const failed = {
@@ -130,8 +137,12 @@ describe("Responses WebSocket steering", () => {
 		const harness = installResponsesWebSocketHarness();
 		const first = [update];
 		const second: UserMessage[] = [
-			{ ...update, content: "Now finish" },
-			{ ...update, content: "Just one word" },
+			{ ...update, content: "Now finish", origin: { kind: "job" } },
+			{ ...update, content: "Just one word", origin: { kind: "human" } },
+		];
+		const secondSteerInput = [
+			{ role: "user", content: [{ type: "input_text", text: "[job] Now finish [/job]" }] },
+			{ role: "user", content: [{ type: "input_text", text: "Just one word" }] },
 		];
 		const { steering, restore } = queue(first, second);
 		const raw: string[] = [];
@@ -205,7 +216,11 @@ describe("Responses WebSocket steering", () => {
 			previous_response_id: "parent",
 			input: steerInput,
 		});
-		expect(harness.sent[2].payload).toMatchObject({ type: "response.steer", previous_response_id: "child" });
+		expect(harness.sent[2].payload).toEqual({
+			type: "response.steer",
+			previous_response_id: "child",
+			input: secondSteerInput,
+		});
 		const history = [prompt, boundaries[0].message, ...first, boundaries[1].message, ...second, last, prompt];
 		harness.onSend((socket) => emitSimpleReply(socket, "next", "msg_next", "Next"));
 		await request(history).result();
@@ -221,8 +236,7 @@ describe("Responses WebSocket steering", () => {
 			{ type: "configuration_update" },
 			...steerInput,
 			reasoning,
-			{ role: "user" },
-			{ role: "user" },
+			...secondSteerInput,
 			{ id: "msg_last" },
 			{ role: "user" },
 			{ type: "configuration_update" },

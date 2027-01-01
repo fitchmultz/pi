@@ -15,6 +15,7 @@ import type {
 import { isGemini3OrLaterById } from "./gemini.ts";
 import { googleVideoOptions } from "./google-video.ts";
 import { isResponsesApi } from "./media.ts";
+import { projectUserMessage } from "./message-origin.ts";
 import { getContextToolSupport } from "./model-operations.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "./text.ts";
 import {
@@ -230,7 +231,9 @@ function estimateVisibleContent(message: Message, model: Model<Api> | undefined,
 	if (message.role === "system") {
 		return estimateSystemMessageTokens(message);
 	}
-	if (message.role === "user") return estimateTextAndImageContentTokens(message.content, model);
+	if (message.role === "user") {
+		return estimateTextAndImageContentTokens(projectUserMessage(message).content, model);
+	}
 	if (message.role === "toolResult") return estimateTextAndImageContentTokens(message.content, model);
 	return estimateAssistantTokens(message, false, !model || canBudgetAssistantReasoning(message, model, provider));
 }
@@ -582,7 +585,7 @@ export function estimateContextTokens(
 		if (usageInfo && reconcileTools) {
 			const latest = { index: usageInfo.index, marker: fallback.indexOf(usageInfo.message) };
 			const matched = matchingToolReceipt(
-				messages,
+				source.messages,
 				fallback,
 				latest,
 				(index) => budget({ ...source, messages: source.messages.slice(0, index) }),

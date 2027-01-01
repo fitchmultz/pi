@@ -4,6 +4,7 @@
 
 ### Added
 
+- `UserMessage.origin` records the sender separately from the message role. Model requests show nonhuman sender labels without changing the saved message or labeling human input.
 - `isSkippedAssistantTurn()` in `@earendil-works/pi-ai/utils/transform-messages` exposes the provider replay rule for aborted, errored, and empty truncated turns.
 - Responses WebSocket pools and provider continuation state can use a separate `connectionKey` while conversations share prompt-cache affinity.
 

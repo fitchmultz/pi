@@ -89,6 +89,7 @@ function seedCompactableSession(harness: Harness): void {
 		role: "user",
 		content: [{ type: "text", text: "message to compact" }],
 		timestamp: now - 1000,
+		origin: { kind: "human" },
 	});
 	const assistant = createAssistant(harness, {
 		stopReason: "stop",
@@ -816,6 +817,14 @@ describe("AgentSession compaction characterization", () => {
 			const ownerReport = "owner report";
 			const followUp = "finish after steering";
 			const markers = [earlier, during, afterCommit, atTurnStart, ownerReport, followUp];
+			const wireMarkers = [
+				earlier,
+				during,
+				afterCommit,
+				atTurnStart,
+				`[agent:reviewer] ${ownerReport} [/agent]`,
+				followUp,
+			];
 			const previews: Array<string[] | undefined> = [];
 			const admitted: string[][] = [];
 			let nextTurnAfterCut = false;
@@ -844,7 +853,12 @@ describe("AgentSession compaction characterization", () => {
 								admitted.push(pendingMessages.map(getMessageText));
 								if (steeringMode === "all") {
 									pi.sendMessage(
-										{ customType: "owner", content: ownerReport, display: false },
+										{
+											customType: "owner",
+											content: ownerReport,
+											display: false,
+											origin: { kind: "agent", name: "reviewer" },
+										},
 										{ deliverAs: "steer" },
 									);
 								}
@@ -899,9 +913,9 @@ describe("AgentSession compaction characterization", () => {
 					result: expect.objectContaining({ summary: expect.stringContaining("compacted history") }),
 				}),
 			]);
-			expect(requests.map((texts) => texts.filter((text) => markers.includes(text)))).toEqual(
+			expect(requests.map((texts) => texts.filter((text) => wireMarkers.includes(text)))).toEqual(
 				steeringMode === "all"
-					? [markers.slice(0, -1), markers]
+					? [wireMarkers.slice(0, -1), wireMarkers]
 					: [
 							[earlier],
 							[earlier, during],
@@ -932,6 +946,7 @@ describe("AgentSession compaction characterization", () => {
 			let registered = 0;
 			let expired = 0;
 			let stop: Promise<void> | undefined;
+			const report = "[agent:reviewer] ready report [/agent]";
 			const harness = await createHarness({
 				models: [{ id: "faux-1", contextWindow: 6000, maxTokens: 100 }],
 				settings: { compaction: { enabled: false, reserveTokens: 1500, keepRecentTokens: 1 } },
@@ -945,7 +960,12 @@ describe("AgentSession compaction characterization", () => {
 									live: !ctx.isIdle() && ctx.signal?.aborted === false,
 								});
 								pi.sendMessage(
-									{ customType: "report", content: "ready report", display: false },
+									{
+										customType: "report",
+										content: "ready report",
+										display: false,
+										origin: { kind: "agent", name: "reviewer" },
+									},
 									{ deliverAs: "steer" },
 								);
 							});
@@ -989,15 +1009,17 @@ describe("AgentSession compaction characterization", () => {
 			expect(admissions).toEqual(
 				phase === "pre-prompt" || phase === "post-run" ? [{ pending: [], live: true }] : [],
 			);
+			const expected = {
+				"pre-prompt": ["continue after cut", "late correction", report],
+				"post-run": ["late correction", report],
+				settled: ["unrelated next run"],
+				stopped: ["unrelated next run", "late correction"],
+			};
 			expect(
-				nextRequest.filter((text) => ["unrelated next run", "late correction", "ready report"].includes(text)),
-			).toEqual(
-				phase === "settled"
-					? ["unrelated next run"]
-					: phase === "stopped"
-						? ["unrelated next run", "late correction"]
-						: ["late correction", "ready report"],
-			);
+				nextRequest.filter((text) =>
+					["continue after cut", "unrelated next run", "late correction", report].includes(text),
+				),
+			).toEqual(expected[phase]);
 		},
 	);
 
@@ -1006,15 +1028,16 @@ describe("AgentSession compaction characterization", () => {
 		const previews: Array<string[] | undefined> = [];
 		const rawFields: boolean[] = [];
 		const requests: string[][] = [];
+		const origin = { kind: "extension", name: "startup" } as const;
 		const harness = await createHarness({
 			extensionFactories: [
 				(pi) => {
 					pi.on("before_agent_start", () => ({
-						message: { customType: "starter", content: "Custom starter", display: false },
+						message: { customType: "starter", content: "Custom starter", display: false, origin },
 					}));
 					pi.on("agent_start", async () => {
 						await pi.sendMessage(
-							{ customType: "steer", content: "Startup steer", display: false },
+							{ customType: "steer", content: "Startup steer", display: false, origin },
 							{ deliverAs: "steer" },
 						);
 					});
@@ -1047,7 +1070,9 @@ describe("AgentSession compaction characterization", () => {
 			["Owner prompt", "Custom starter", "Startup steer"],
 			["Owner continuation", "Startup steer"],
 		]);
-		expect(requests).toEqual([[...(previews[0] ?? [])], [...(previews[0] ?? []), ...(previews[1] ?? [])]]);
+		const startupSteer = "[extension:startup] Startup steer [/extension]";
+		const initialInput = ["Owner prompt", "[extension:startup] Custom starter [/extension]", startupSteer];
+		expect(requests).toEqual([initialInput, [...initialInput, "Owner continuation", startupSteer]]);
 		expect(startEvents.map((event) => event.pendingMessages)).toEqual([undefined, undefined]);
 		expect(rawFields).toEqual([false, false]);
 	});

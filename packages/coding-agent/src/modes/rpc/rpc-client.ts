@@ -6,7 +6,7 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { MediaContent } from "@earendil-works/pi-ai";
+import type { MediaContent, MessageOrigin } from "@earendil-works/pi-ai";
 import type { PromptDisposition, QueuedInputDisposition, SessionStats } from "../../core/agent-session.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
 import type { CompactionResult } from "../../core/compaction/index.ts";
@@ -207,12 +207,14 @@ export class RpcClient {
 		message: string,
 		attachments?: MediaContent[],
 		streamingBehavior?: "steer" | "followUp",
+		options?: { origin?: MessageOrigin },
 	): Promise<PromptDisposition> {
 		const response = await this.send({
 			type: "prompt",
 			message,
 			...promptAttachments(attachments),
 			streamingBehavior,
+			...(options?.origin !== undefined ? { origin: options.origin } : {}),
 		});
 		return this.getData<{ disposition: PromptDisposition }>(response).disposition;
 	}
@@ -220,16 +222,34 @@ export class RpcClient {
 	/**
 	 * Queue a steering message to interrupt the agent mid-run.
 	 */
-	async steer(message: string, attachments?: MediaContent[]): Promise<QueuedInputDisposition> {
-		const response = await this.send({ type: "steer", message, ...promptAttachments(attachments) });
+	async steer(
+		message: string,
+		attachments?: MediaContent[],
+		options?: { origin?: MessageOrigin },
+	): Promise<QueuedInputDisposition> {
+		const response = await this.send({
+			type: "steer",
+			message,
+			...promptAttachments(attachments),
+			...(options?.origin !== undefined ? { origin: options.origin } : {}),
+		});
 		return this.getData<{ disposition: QueuedInputDisposition }>(response).disposition;
 	}
 
 	/**
 	 * Queue a follow-up message to be processed after the agent finishes.
 	 */
-	async followUp(message: string, attachments?: MediaContent[]): Promise<QueuedInputDisposition> {
-		const response = await this.send({ type: "follow_up", message, ...promptAttachments(attachments) });
+	async followUp(
+		message: string,
+		attachments?: MediaContent[],
+		options?: { origin?: MessageOrigin },
+	): Promise<QueuedInputDisposition> {
+		const response = await this.send({
+			type: "follow_up",
+			message,
+			...promptAttachments(attachments),
+			...(options?.origin !== undefined ? { origin: options.origin } : {}),
+		});
 		return this.getData<{ disposition: QueuedInputDisposition }>(response).disposition;
 	}
 
@@ -510,6 +530,7 @@ export class RpcClient {
 		message: string,
 		attachments?: MediaContent[],
 		timeout = 60000,
+		options?: { origin?: MessageOrigin },
 	): Promise<JsonAgentSessionEvent[]> {
 		const events: JsonAgentSessionEvent[] = [];
 		const wait = this.startSettlementWait(timeout, events);
@@ -517,7 +538,7 @@ export class RpcClient {
 			// Settlement can precede the prompt response. Observe both promises from the start.
 			await Promise.all([
 				wait.promise,
-				this.prompt(message, attachments).then((disposition) => {
+				this.prompt(message, attachments, undefined, options).then((disposition) => {
 					if (disposition === "handled") wait.finish();
 				}),
 			]);

@@ -103,7 +103,7 @@ describe("branch summarization", () => {
 	it.each([
 		{ budget: 0, expected: ["old", "important summary", "middle", "last"] },
 		{ budget: 6, expected: ["last"] },
-		{ budget: 7, expected: ["middle", "last"] },
+		{ budget: 8, expected: ["middle", "last"] },
 		{ budget: 10, expected: ["important summary", "middle", "last"] },
 	])("keeps newest admitted history chronological with budget $budget", ({ budget, expected }) => {
 		const history: SessionEntry[] = [

@@ -122,7 +122,7 @@ describe("inbox", () => {
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await first.reached;
-		const f1 = await root.submit({ type: "input", content: "f1" }, context);
+		const f1 = await root.submit({ type: "input", content: "f1", whenBusy: "followUp" }, context);
 		const write = await root.submit({ type: "write", entry: queuedNote("w") }, context);
 		const f2 = await root.submit({ type: "input", content: "f2", whenBusy: "followUp" }, context);
 		for (const submission of [f1, write, f2]) expect((await status(submission)).status).toBe("queued");
@@ -162,8 +162,8 @@ describe("inbox", () => {
 		setup.settings.followUpMode = "all";
 		await root.submit({ type: "input", content: "a" }, context);
 		await first.reached;
-		const f1 = await root.submit({ type: "input", content: "f1" }, context);
-		const f2 = await root.submit({ type: "input", content: "f2" }, context);
+		const f1 = await root.submit({ type: "input", content: "f1", whenBusy: "followUp" }, context);
+		const f2 = await root.submit({ type: "input", content: "f2", whenBusy: "followUp" }, context);
 		first.release();
 		const settled = await f2.wait(context);
 		expect(await status(f1)).toEqual({ ...settled, id: f1.id, entry: expect.any(Number) });
@@ -188,8 +188,8 @@ describe("inbox", () => {
 		const { harness, root } = await openChat(storage, setup);
 		await root.submit({ type: "input", content: "a" }, context);
 		await first.reached;
-		const f1 = await root.submit({ type: "input", content: "f1" }, context);
-		const f2 = await root.submit({ type: "input", content: "f2" }, context);
+		const f1 = await root.submit({ type: "input", content: "f1", whenBusy: "followUp" }, context);
+		const f2 = await root.submit({ type: "input", content: "f2", whenBusy: "followUp" }, context);
 		// Occupy the line with a commit whose callback waits, let the answer queue its boundary commit behind it, then
 		// change the mode.
 		const entered = deferred();
@@ -220,7 +220,7 @@ describe("inbox", () => {
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await toolRunning(harness, root);
 		const steer = await root.submit({ type: "input", content: "s", whenBusy: "steer" }, context);
-		const followUp = await root.submit({ type: "input", content: "f" }, context);
+		const followUp = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		gate.resolve();
 		await followUp.wait(context);
 		expect(transcript(await allEntries(root))).toEqual([
@@ -248,7 +248,7 @@ describe("inbox", () => {
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await toolRunning(harness, root);
-		const followUp = await root.submit({ type: "input", content: "f" }, context);
+		const followUp = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		await root.reset(undefined, context);
 		gate.resolve();
 		await followUp.wait(context);
@@ -283,7 +283,7 @@ describe("inbox", () => {
 		expect(await status(input)).toMatchObject({ status: "done" });
 		expect(transcript(await allEntries(root))).toEqual(["pi.user:a", "pi.assistant:first", "pi.reset:handoff"]);
 		expect((await root.context(context)).messages).toEqual([
-			{ role: "user", content: "handoff", timestamp: expect.any(Number) },
+			{ role: "user", content: "handoff", timestamp: expect.any(Number), origin: { kind: "human" } },
 		]);
 		await harness.close(context);
 	});
@@ -301,7 +301,7 @@ describe("inbox", () => {
 		await root.reset("carry on", context);
 		view = await root.context(context);
 		expect(view.head?.head).toBe(view.head?.id);
-		expect(view.messages).toEqual([{ role: "user", content: "carry on", timestamp: 7 }]);
+		expect(view.messages).toEqual([{ role: "user", content: "carry on", timestamp: 7, origin: { kind: "human" } }]);
 		await harness.close(context);
 	});
 
@@ -369,7 +369,7 @@ describe("inbox", () => {
 		]);
 		const reset = entries.find((entry) => ResetEntry.is(entry))!;
 		expect(reset.head).toBe(reset.id);
-		expect(requests).toEqual([["system:", "user:continue here"]]);
+		expect(requests).toEqual([["system:", "user:[extension] continue here [/extension]"]]);
 		expect(setup.faux.state.callCount).toBe(2);
 		expect(await harness.snapshot(LiveDoc, root.id, context)).toEqual({});
 		await harness.close(context);
@@ -398,7 +398,7 @@ describe("inbox", () => {
 			"pi.user:s",
 			"pi.assistant:after handoff",
 		]);
-		expect(requests).toEqual([["system:", "user:continue here", "user:w", "user:s"]]);
+		expect(requests).toEqual([["system:", "user:[extension] continue here [/extension]", "user:w", "user:s"]]);
 		for (const submission of [input, steer]) {
 			expect(await status(submission)).toMatchObject({ status: "done", answer: entries.at(-1)!.id });
 		}
@@ -415,7 +415,7 @@ describe("inbox", () => {
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await toolRunning(harness, root);
-		const followUp = await root.submit({ type: "input", content: "f" }, context);
+		const followUp = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		gate.resolve();
 		await after.reached;
 		expect((await status(input)).status).toBe("placed");
@@ -447,7 +447,7 @@ describe("inbox", () => {
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await toolRunning(harness, root);
-		const followUp = await root.submit({ type: "input", content: "f" }, context);
+		const followUp = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		await root.reset(undefined, context);
 		gate.resolve();
 		await followUp.wait(context);
@@ -530,7 +530,7 @@ describe("inbox", () => {
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await first.reached;
-		const followUp = await root.submit({ type: "input", content: "f" }, context);
+		const followUp = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		first.release();
 		await followUp.wait(context);
 		expect(await status(input)).toMatchObject({ status: "done" });
@@ -551,7 +551,7 @@ describe("inbox", () => {
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await first.reached;
 		const kept = await root.submit({ type: "write", entry: queuedNote("kept") }, context);
-		const withdrawn = await root.submit({ type: "input", content: "f" }, context);
+		const withdrawn = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		expect(await withdrawn.abort(context)).toBe("aborted");
 		expect(await withdrawn.wait(context)).toMatchObject({ status: "unanswered", reason: "aborted" });
 		expect(await inbox(harness, root)).toEqual([[kept.id, "write"]]);
@@ -569,7 +569,7 @@ describe("inbox", () => {
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await failing.reached;
-		const f = await root.submit({ type: "input", content: "f" }, context);
+		const f = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		failing.release();
 		expect(await input.wait(context)).toMatchObject({ status: "unanswered", reason: "model_error" });
 		await harness.waitForIdle(context);
@@ -599,7 +599,7 @@ describe("inbox", () => {
 		let opened = await openChat(await openNodeSqliteStorage(path), setup);
 		await opened.root.submit({ type: "input", content: "a" }, context);
 		await first.reached;
-		const f = (await opened.root.submit({ type: "input", content: "f" }, context)).id;
+		const f = (await opened.root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context)).id;
 		await opened.harness.close(context);
 
 		opened = await openChat(await openNodeSqliteStorage(path), setup);
@@ -626,15 +626,31 @@ describe("inbox", () => {
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await first.reached;
 		const w1 = await root.submit({ type: "write", entry: queuedNote("w") }, context);
-		const f1 = await root.submit({ type: "input", content: "f1" }, context);
+		const f1 = await root.submit({ type: "input", content: "f1", whenBusy: "followUp" }, context);
 		const w2 = await root.submit({ type: "write", entry: queuedNote("w") }, context);
-		const f2 = await root.submit({ type: "input", content: "f2" }, context);
+		const f2 = await root.submit({ type: "input", content: "f2", whenBusy: "followUp" }, context);
 		const w3 = await root.submit({ type: "write", entry: queuedNote("w") }, context);
 		expect(ops).toEqual([
 			[["p", ["items"], 0, 0, [{ id: w1.id, mode: "write", entry: queuedNote("w") }]]],
-			[["p", ["items"], 1, 0, [{ id: f1.id, mode: "followUp", content: "f1" }]]],
+			[
+				[
+					"p",
+					["items"],
+					1,
+					0,
+					[{ id: f1.id, mode: "followUp", content: "f1", entry: { kind: "pi.user", origin: { kind: "human" } } }],
+				],
+			],
 			[["p", ["items"], 2, 0, [{ id: w2.id, mode: "write", entry: queuedNote("w") }]]],
-			[["p", ["items"], 3, 0, [{ id: f2.id, mode: "followUp", content: "f2" }]]],
+			[
+				[
+					"p",
+					["items"],
+					3,
+					0,
+					[{ id: f2.id, mode: "followUp", content: "f2", entry: { kind: "pi.user", origin: { kind: "human" } } }],
+				],
+			],
 			[["p", ["items"], 4, 0, [{ id: w3.id, mode: "write", entry: queuedNote("w") }]]],
 		]);
 		first.release();
@@ -662,7 +678,7 @@ describe("inbox", () => {
 		// After a failed run, a follow-up waits; a stale write queues behind it and the boundary rejects it.
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await failing.reached;
-		const f = await root.submit({ type: "input", content: "f" }, context);
+		const f = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		failing.release();
 		await input.wait(context);
 		await harness.waitForIdle(context);
@@ -717,26 +733,39 @@ describe("inbox", () => {
 		await harness.close(context);
 	});
 
-	it("adds every steer to the run at the postTools boundary with steeringMode all", async () => {
+	it("adds every default steer in order at the next tool boundary (PIF-494)", async () => {
 		const setup = chatSetup();
 		const gate = deferred();
 		holdTool(setup, gate);
-		setup.faux.setResponses([HOLD, answer("after tools"), answer("follow-up")]);
+		const requests: string[][] = [];
+		setup.faux.setResponses([HOLD, recordRequest(requests, "after tools"), answer("follow-up")]);
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
-		setup.settings.steeringMode = "all";
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await toolRunning(harness, root);
-		const s1 = await root.submit({ type: "input", content: "s1", whenBusy: "steer" }, context);
-		const f = await root.submit({ type: "input", content: "f" }, context);
-		const s2 = await root.submit({ type: "input", content: "s2", whenBusy: "steer" }, context);
+		const s1 = await root.submit({ type: "input", content: "[agent:reviewer] s1" }, context);
+		const f = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
+		const s2 = await root.submit(
+			{ type: "input", content: "s2", entry: { kind: "pi.user", origin: { kind: "agent", name: "reviewer" } } },
+			context,
+		);
 		gate.resolve();
 		await f.wait(context);
 		const entries = await allEntries(root);
+		expect(requests).toEqual([
+			[
+				"system:",
+				"user:a",
+				"assistant:",
+				"toolResult:",
+				"user:[agent:reviewer] s1",
+				"user:[agent:reviewer] s2 [/agent]",
+			],
+		]);
 		expect(transcript(entries)).toEqual([
 			"pi.user:a",
 			"pi.assistant",
 			"pi.tool-result",
-			"pi.user:s1",
+			"pi.user:[agent:reviewer] s1",
 			"pi.user:s2",
 			"pi.assistant:after tools",
 			"pi.user:f",
@@ -756,7 +785,7 @@ describe("inbox", () => {
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await failing.reached;
-		const f = await root.submit({ type: "input", content: "f" }, context);
+		const f = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		failing.release();
 		await input.wait(context);
 		await harness.waitForIdle(context);
@@ -775,7 +804,7 @@ describe("inbox", () => {
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await toolRunning(harness, root);
-		const f = await root.submit({ type: "input", content: "f" }, context);
+		const f = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		gate.resolve();
 		await f.wait(context);
 		const calling = (await allEntries(root)).find((entry) => entry.kind === "pi.assistant")!;
@@ -815,7 +844,7 @@ describe("inbox", () => {
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await toolRunning(harness, root);
-		const f = await root.submit({ type: "input", content: "f" }, context);
+		const f = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		secondGate.resolve();
 		await waitFor(async () => (await harness.snapshot(LiveDoc, root.id, context))?.tools?.[1]?.status === "done");
 		firstGate.resolve();
@@ -843,7 +872,7 @@ describe("inbox", () => {
 		const { harness, root } = await openChat(new MemoryStorage(), setup);
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await first.reached;
-		const f = await root.submit({ type: "input", content: "f" }, context);
+		const f = await root.submit({ type: "input", content: "f", whenBusy: "followUp" }, context);
 		const taskId = (await harness.snapshot(LiveDoc, root.id, context))!.run!.taskId;
 		await harness.abortTask(taskId, context);
 		expect(await input.wait(context)).toMatchObject({ status: "unanswered", reason: "aborted" });
@@ -863,7 +892,7 @@ describe("inbox", () => {
 		const queued = await root.submit({ type: "input", content: "f", requestId: "r" }, context);
 		const again = await root.submit({ type: "input", content: "f", requestId: "r" }, context);
 		expect(again.id).toBe(queued.id);
-		expect(await inbox(harness, root)).toEqual([[queued.id, "followUp"]]);
+		expect(await inbox(harness, root)).toEqual([[queued.id, "steer"]]);
 		await harness.close(context);
 	});
 
@@ -888,8 +917,8 @@ describe("inbox", () => {
 		await items[1]!.abort(context);
 		expect(ops).toEqual([[["p", ["items"], 1, 1, []]]]);
 		expect(await inbox(harness, root)).toEqual([
-			[items[0]!.id, "followUp"],
-			[items[2]!.id, "followUp"],
+			[items[0]!.id, "steer"],
+			[items[2]!.id, "steer"],
 		]);
 		await harness.close(context);
 	});
@@ -925,8 +954,8 @@ describe("inbox", () => {
 		});
 		const input = await root.submit({ type: "input", content: "a" }, context);
 		await first.reached;
-		await root.submit({ type: "input", content: "f1" }, context);
-		const f2 = await root.submit({ type: "input", content: "f2" }, context);
+		await root.submit({ type: "input", content: "f1", whenBusy: "followUp" }, context);
+		const f2 = await root.submit({ type: "input", content: "f2", whenBusy: "followUp" }, context);
 		first.release();
 		await input.wait(context);
 		await f2.wait(context);

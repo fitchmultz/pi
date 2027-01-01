@@ -10,6 +10,7 @@ import {
 	isHostedPersistentReply,
 	type JsonObject,
 	type Message,
+	type MessageOrigin,
 	type Model,
 	type ProviderSummaryScope,
 	type SystemMessage,
@@ -272,6 +273,7 @@ export interface SessionInfoEntry extends SessionEntryBase {
 export interface CustomMessageEntry<T = unknown> extends SessionEntryBase {
 	type: "custom_message";
 	customType: string;
+	origin?: MessageOrigin;
 	content: string | InputContent[];
 	details?: T;
 	display: boolean;
@@ -655,7 +657,14 @@ export function sessionEntryToContextMessages(entry: SessionEntry): AgentMessage
 	}
 	if (entry.type === "custom_message") {
 		return [
-			createCustomMessage(entry.customType, entry.content ?? [], entry.display, entry.details, entry.timestamp),
+			createCustomMessage(
+				entry.customType,
+				entry.content ?? [],
+				entry.display,
+				entry.details,
+				entry.timestamp,
+				entry.origin,
+			),
 		];
 	}
 	if (entry.type === "branch_summary" && entry.summary) {
@@ -3497,6 +3506,7 @@ export class SessionManager {
 	 * @param content Message content (string or InputContent array)
 	 * @param display Whether to show in TUI (true = styled display, false = hidden)
 	 * @param details Optional extension-specific metadata (not sent to LLM)
+	 * @param origin Sender attribution for model context
 	 * @returns Entry id
 	 */
 	appendCustomMessageEntry<T = unknown>(
@@ -3504,6 +3514,7 @@ export class SessionManager {
 		content: string | InputContent[],
 		display: boolean,
 		details?: T,
+		origin?: MessageOrigin,
 	): string {
 		const entry: CustomMessageEntry<T> = {
 			type: "custom_message",
@@ -3511,6 +3522,7 @@ export class SessionManager {
 			content,
 			display,
 			details,
+			...(origin ? { origin } : {}),
 			id: generateId(this.byId),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),

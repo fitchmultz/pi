@@ -1,14 +1,17 @@
 import { type Context, withTelemetry } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
+import { isMessageOrigin } from "@earendil-works/pi-ai/utils/message-origin";
 import {
 	createTypedSpanStarter,
 	NOOP_TELEMETRY_CONTEXT,
 	type TelemetryContext,
 	type TelemetrySpan,
 } from "@earendil-works/pi-telemetry";
+import { UserEntry } from "../entries.ts";
 import { ConversationBusy, ConversationIdle, ReadAfterWrite } from "../errors.ts";
 import { entryMediaRefs, externalizeContent, externalizeEntry, mediaRefsInContent } from "../media/content.ts";
 import type { ObservedCommit, SessionImpl } from "../session/session.ts";
+import type { Transaction } from "../session/transaction.ts";
 import { isSettled } from "../signals.ts";
 import type { ConversationId, EntryDraft, JsonObject, SubmissionId, SubmissionRecord, Tx } from "../types.ts";
 import { checkMaxTurns, placedHead } from "./agent.ts";
@@ -28,11 +31,22 @@ import {
 } from "./inbox.ts";
 import { LiveDoc } from "./live.ts";
 import { DURABLE_TELEMETRY_SCHEMA } from "./telemetry.ts";
-import type { InputEntry, SettledSubmissionRecord, Submission, SubmissionDraft, UserInput } from "./types.ts";
-import { closedError, Waiters } from "./util.ts";
+import type {
+	Extension,
+	InputEntry,
+	SettledSubmissionRecord,
+	Submission,
+	SubmissionAdmission,
+	SubmissionAdmissionDocuments,
+	SubmissionDraft,
+	UserInput,
+} from "./types.ts";
+import { closedError, freezeJson, Waiters } from "./util.ts";
 
 type AbortResult = "aborted" | "already_placed" | "settled";
 type Admission = { readonly id: SubmissionId; readonly status: "queued" | "placed" | "done" };
+
+const DIRECT_INPUT_ENTRY = { kind: UserEntry.kind, origin: { kind: "human" } } satisfies InputEntry;
 
 /** Admission, waits, and withdrawal of the durable submissions of one Harness. */
 export class Submissions {
@@ -43,6 +57,7 @@ export class Submissions {
 	readonly #queueModes: () => QueueModes;
 	/** Enable task scheduling; submitting or waiting asks for progress. */
 	readonly #resume: () => void;
+	readonly #extensions: () => readonly Pick<Extension, "onSubmissionAdmitted">[];
 	readonly #waiters = new Waiters<SubmissionId, SettledSubmissionRecord>();
 	#closed = false;
 
@@ -51,6 +66,7 @@ export class Submissions {
 		now: () => number,
 		queueModes: () => QueueModes,
 		resume: () => void,
+		extensions: () => readonly Pick<Extension, "onSubmissionAdmitted">[],
 		telemetry: TelemetryContext = NOOP_TELEMETRY_CONTEXT,
 	) {
 		this.#telemetry = telemetry;
@@ -58,6 +74,7 @@ export class Submissions {
 		this.#now = now;
 		this.#queueModes = queueModes;
 		this.#resume = resume;
+		this.#extensions = extensions;
 		session.followCommits((publication) => this.#observe(publication));
 		session.subscribeClose(() => {
 			this.#closed = true;
@@ -69,7 +86,7 @@ export class Submissions {
 	async submit(conversationId: ConversationId, draft: SubmissionDraft, context: Context): Promise<Submission> {
 		const { id } = await this.#traced(conversationId, draft, context, (span) =>
 			this.#session.commitWith(
-				(tx) => admitSubmission(tx, conversationId, draft, this.#now(), this.#queueModes(), span, false),
+				(tx) => this.#admit(tx, conversationId, draft, span, false),
 				withTelemetry(span, context),
 				undefined,
 				{ admission: true },
@@ -87,9 +104,24 @@ export class Submissions {
 		// Enforced on every path: admission reads tables only on some (request IDs, an idle boundary, a steer's trace).
 		if (tx.hasTableWrite) throw new ReadAfterWrite("submit(tx, draft)");
 		const admission = await this.#traced(conversationId, draft, tx.context, (span) =>
-			admitSubmission(tx, conversationId, draft, this.#now(), this.#queueModes(), span),
+			this.#admit(tx, conversationId, draft, span, true),
 		);
 		return admission.id;
+	}
+
+	#admit(
+		tx: Transaction,
+		conversationId: ConversationId,
+		draft: SubmissionDraft,
+		span: TelemetrySpan,
+		entryAdmission: boolean,
+	): Promise<Admission> {
+		const extensions = draft.type === "write" ? [] : this.#extensions();
+		const project = extensions.some((extension) => extension.onSubmissionAdmitted !== undefined)
+			? (admission: SubmissionAdmission) =>
+					tx.requireSubmissionProjection(projectAdmission(tx, admission, extensions))
+			: undefined;
+		return admitSubmission(tx, conversationId, draft, this.#now(), this.#queueModes(), span, entryAdmission, project);
 	}
 
 	/** Run one admission in its `pi.durable.submit` span, asking for progress first, as the run it starts needs it. */
@@ -205,9 +237,24 @@ class SubmissionHandle implements Submission {
  * convention (spec section 12, "Reserved `pi.` names"), not checked.
  */
 function checkInputEntry(entry: InputEntry): void {
-	const { kind } = entry;
+	const { kind, origin } = entry;
 	if (typeof kind !== "string" || kind.length === 0) {
 		throw new TypeError(`An input entry's kind must be a non-empty string, got ${String(kind)}`);
+	}
+	if (origin !== undefined && !isMessageOrigin(origin)) throw new TypeError("Invalid input entry origin");
+}
+
+async function projectAdmission(
+	tx: Tx,
+	admission: SubmissionAdmission,
+	extensions: readonly Pick<Extension, "onSubmissionAdmitted">[],
+): Promise<void> {
+	const documents: SubmissionAdmissionDocuments = {
+		doc: (token) => tx.doc(token, admission.conversationId),
+	};
+	Object.freeze(documents);
+	for (const extension of extensions) {
+		if (extension.onSubmissionAdmitted !== undefined) await extension.onSubmissionAdmitted(admission, documents);
 	}
 }
 
@@ -232,6 +279,7 @@ export async function admitSubmission(
 	queueModes: QueueModes,
 	span?: TelemetrySpan,
 	entryAdmission = true,
+	project?: (admission: SubmissionAdmission) => Promise<void>,
 ): Promise<Admission> {
 	if (draft.type === "input" && draft.entry !== undefined) checkInputEntry(draft.entry);
 	if (draft.type === "input" && draft.maxTurns !== undefined) checkMaxTurns(draft.maxTurns);
@@ -244,6 +292,42 @@ export async function admitSubmission(
 			return { id: existing.id, status: existing.status === "unanswered" ? "done" : existing.status };
 		}
 	}
+	if (project === undefined || draft.type === "write") {
+		return stageSubmission(tx, conversationId, draft, now, queueModes, span, entryAdmission);
+	}
+	// Give the projection the same immutable sender snapshot that the inbox or placed entry uses.
+	const entry =
+		draft.type === "input" && draft.entry !== undefined ? freezeJson(pickInputEntry(draft.entry)) : undefined;
+	const admitted = await stageSubmission(
+		tx,
+		conversationId,
+		draft.type === "input" && entry !== undefined ? { ...draft, entry } : draft,
+		now,
+		queueModes,
+		span,
+		entryAdmission,
+	);
+	const fields = {
+		id: admitted.id,
+		conversationId,
+		...(draft.requestId === undefined ? {} : { requestId: draft.requestId }),
+	};
+	await project(
+		Object.freeze(draft.type === "input" ? { ...fields, type: "input", entry } : { ...fields, type: "continue" }),
+	);
+	return admitted;
+}
+
+/** Stage a fresh admission after validation and deduplication. */
+async function stageSubmission(
+	tx: Tx,
+	conversationId: ConversationId,
+	draft: SubmissionDraft,
+	now: number,
+	queueModes: QueueModes,
+	span: TelemetrySpan | undefined,
+	entryAdmission: boolean,
+): Promise<Admission> {
 	const fields = {
 		conversationId,
 		requestId: draft.requestId,
@@ -261,16 +345,12 @@ export async function admitSubmission(
 	}
 	const live = await tx.doc(LiveDoc, conversationId);
 	const busy = live.run !== undefined;
-	if (
-		draft.type === "input" &&
-		draft.whenBusy === "steer" &&
-		live.run !== undefined &&
-		span?.propagation !== undefined
-	) {
+	const whenBusy = draft.type === "input" ? (draft.whenBusy ?? "steer") : undefined;
+	if (whenBusy === "steer" && live.run !== undefined && span?.propagation !== undefined) {
 		const run = await tx.task(live.run.taskId);
 		if (run?.trace !== undefined) span.addLink({ context: span.propagation.extract(run.trace) });
 	}
-	if (busy && draft.type === "input" && draft.whenBusy === "reject") throw new ConversationBusy(conversationId);
+	if (busy && whenBusy === "reject") throw new ConversationBusy(conversationId);
 	if (!busy && draft.type === "input" && draft.whenIdle === "reject") throw new ConversationIdle(conversationId);
 	if (draft.type === "continue") {
 		// Never queued: whether a run can continue depends on how the current one ends. Rejected before any write.
@@ -312,14 +392,13 @@ export async function admitSubmission(
 		const items = (boundary?.inbox ?? (await tx.doc(InboxDoc, conversationId))).items;
 		if (draft.type === "write") items.push({ id, mode: "write", entry: value as JsonObject });
 		else {
-			const mode = draft.whenBusy === "steer" ? "steer" : "followUp";
+			const mode = whenBusy === "steer" ? "steer" : "followUp";
 			const content = value as InboxContent;
-			const entry = draft.entry === undefined ? {} : { entry: pickInputEntry(draft.entry) };
 			items.push({
 				id,
 				mode,
 				content,
-				...entry,
+				entry: pickInputEntry(draft.entry ?? DIRECT_INPUT_ENTRY),
 				...(draft.maxTurns === undefined ? {} : { maxTurns: draft.maxTurns }),
 				...(draft.onAbort === "keep" ? { onAbort: "keep" as const } : {}),
 			});
@@ -342,7 +421,14 @@ export async function admitSubmission(
 		const write = { ...fields, type: "write", status: "done", entry: entry.id } as const;
 		return { id: (await tx.createSubmission(write)).id, status: "done" };
 	}
-	const entry = await appendInput(tx, conversationId, draft.content, draft.entry, now, entryAdmission);
+	const entry = await appendInput(
+		tx,
+		conversationId,
+		draft.content,
+		draft.entry ?? DIRECT_INPUT_ENTRY,
+		now,
+		entryAdmission,
+	);
 	const input = { ...fields, type: "input", status: "placed", entry: entry.id } as const;
 	const { id } = await tx.createSubmission(input);
 	await startRun(tx, conversationId, live, { inputs: [id], first: entry.id, maxTurns: draft.maxTurns, freshAt: now });

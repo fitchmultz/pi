@@ -480,7 +480,9 @@ describe("Native working sessions: validation and boundaries", () => {
 					...hold.state,
 					entries: conversation.getEntries(),
 					leafId: conversation.getLeafId(),
-					steering: [{ role: "user" as const, content: "new accepted queue", timestamp: 1 }],
+					steering: [
+						{ role: "user" as const, content: "new accepted queue", origin: { kind: "human" }, timestamp: 1 },
+					],
 					steeringText: ["new accepted queue"],
 				};
 			} else if (change === "settings") {

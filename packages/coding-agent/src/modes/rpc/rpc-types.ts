@@ -6,7 +6,7 @@
  */
 
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Model } from "@earendil-works/pi-ai";
+import type { MessageOrigin, Model } from "@earendil-works/pi-ai";
 import type { PromptDisposition, QueuedInputDisposition, SessionStats } from "../../core/agent-session.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
 import type { CompactionResult } from "../../core/compaction/index.ts";
@@ -21,9 +21,15 @@ import type { SourceInfo } from "../../core/source-info.ts";
 
 export type RpcCommand =
 	// Prompting
-	| ({ id?: string; type: "prompt"; message: string; streamingBehavior?: "steer" | "followUp" } & PromptAttachments)
-	| ({ id?: string; type: "steer"; message: string } & PromptAttachments)
-	| ({ id?: string; type: "follow_up"; message: string } & PromptAttachments)
+	| ({
+			id?: string;
+			type: "prompt";
+			message: string;
+			streamingBehavior?: "steer" | "followUp";
+			origin?: MessageOrigin;
+	  } & PromptAttachments)
+	| ({ id?: string; type: "steer"; message: string; origin?: MessageOrigin } & PromptAttachments)
+	| ({ id?: string; type: "follow_up"; message: string; origin?: MessageOrigin } & PromptAttachments)
 	| { id?: string; type: "abort" }
 	| { id?: string; type: "clear_queue" }
 	| { id?: string; type: "new_session"; parentSession?: string }

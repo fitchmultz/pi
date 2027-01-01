@@ -119,6 +119,9 @@
 			"@earendil-works/pi-codemode/source": [
 				"../../../packages/codemode/src/source.ts"
 			],
+			"@earendil-works/pi-codemode/store-limits": [
+				"../../../packages/codemode/src/store-limits.ts"
+			],
 			"@earendil-works/pi-codemode/worker": [
 				"../../../packages/codemode/src/runtime/worker.ts"
 			],

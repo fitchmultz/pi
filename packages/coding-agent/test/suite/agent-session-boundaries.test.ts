@@ -1,11 +1,14 @@
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadExtensions } from "../../src/core/extensions/loader.ts";
 import type { BoundaryContextPreview } from "../../src/core/extensions/types.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { createTestResourceLoader } from "../utilities.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -552,6 +555,50 @@ describe("AgentSession actionable boundaries", () => {
 		);
 		expect(harness.eventsOfType("agent_start")).toHaveLength(2);
 		expect(harness.eventsOfType("agent_settled")).toHaveLength(1);
+	});
+
+	it("does not accept malformed sender metadata from a JavaScript boundary draft (PIF-494)", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-boundary-origin-"));
+		try {
+			const path = join(dir, "reporter.mjs");
+			writeFileSync(
+				path,
+				`export default function (pi) {
+					let sent = false;
+					pi.on("agent_before_settle", () => {
+						if (sent) return;
+						sent = true;
+						return {
+							entries: [{
+								type: "custom_message", customType: "report", display: false,
+								content: "report body", origin: { kind: "human", name: 1 }
+							}],
+							continue: true
+						};
+					});
+				}`,
+			);
+			const extensionsResult = await loadExtensions([path], dir);
+			expect(extensionsResult.errors).toEqual([]);
+			const harness = await createHarness({ resourceLoader: createTestResourceLoader({ extensionsResult }) });
+			harnesses.push(harness);
+			const requests: string[] = [];
+			harness.setResponses([
+				fauxAssistantMessage("first"),
+				(context) => {
+					requests.push(...context.messages.filter((message) => message.role === "user").map(getMessageText));
+					return fauxAssistantMessage("second");
+				},
+			]);
+			await harness.session.prompt("start");
+			expect(requests).toEqual(["start", "[unknown] report body [/unknown]"]);
+			expect(harness.sessionManager.getEntries().find((entry) => entry.type === "custom_message")).toMatchObject({
+				content: "report body",
+				origin: { kind: "unknown" },
+			});
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("persists custom context queued by agent_end before pre-settlement continuation", async () => {

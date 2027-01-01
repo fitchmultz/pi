@@ -18,15 +18,15 @@ type SubmitContext = {
 	};
 	flushPendingBashComponents: () => void;
 	takeDraft: InteractiveMode["takeDraft"];
-	onInputCallback?: (text: string) => void;
-	pendingUserInputs: string[];
+	onInputCallback?: (text: unknown) => void;
+	pendingUserInputs: unknown[];
 	asWorkingSessionActivity: unknown;
 };
 
 type InputContext = {
 	session: { workingSessionGate: WorkingSessionGate };
-	onInputCallback?: (text: string) => void;
-	pendingUserInputs: string[];
+	onInputCallback?: (text: unknown) => void;
+	pendingUserInputs: unknown[];
 };
 
 type StartupSubmitContext = {
@@ -133,9 +133,31 @@ describe("InteractiveMode startup input", () => {
 
 		await context.defaultEditor.onSubmit?.(" early prompt ");
 
-		expect(context.pendingUserInputs).toEqual(["early prompt"]);
+		expect(context.pendingUserInputs).toEqual([{ text: "early prompt", origin: { kind: "human" } }]);
 		expect(context.flushPendingBashComponents).toHaveBeenCalledTimes(1);
 		expect(context.editor.addToHistory).toHaveBeenCalledWith("early prompt");
+	});
+
+	it("keeps legacy unattributed pendingUserInputs unknown instead of promoting them to human (PIF-494)", async () => {
+		const context = createSubmitContext();
+		const submitUserInput = Reflect.get(InteractiveMode.prototype, "submitUserInput") as (
+			this: SubmitContext,
+			input: unknown,
+		) => Promise<void>;
+
+		await submitUserInput.call(context, "legacy restored input");
+		await submitUserInput.call(context, { text: "restored startup", origin: { kind: "unknown" } });
+		await submitUserInput.call(context, { text: "restored editor", origin: { kind: "human" } });
+
+		expect(context.session.prompt).toHaveBeenNthCalledWith(1, "legacy restored input", {
+			origin: { kind: "unknown" },
+		});
+		expect(context.session.prompt).toHaveBeenNthCalledWith(2, "restored startup", {
+			origin: { kind: "unknown" },
+		});
+		expect(context.session.prompt).toHaveBeenNthCalledWith(3, "restored editor", {
+			origin: { kind: "human" },
+		});
 	});
 
 	it("returns queued startup input before installing a new input callback", async () => {

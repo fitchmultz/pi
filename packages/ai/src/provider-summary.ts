@@ -1,7 +1,7 @@
 export { getProviderSummaryScope, supportsProviderSummary } from "./utils/model-operations.ts";
 
-import type { Api, Model, ProviderSummary, SystemMessage, TranscriptContext, UserMessage } from "./types.ts";
-import { getInitialSystemMessage, type TranscriptMessages } from "./utils/transcript.ts";
+import type { Api, Message, Model, ProviderSummary, SystemMessage, TranscriptContext, UserMessage } from "./types.ts";
+import { getInitialSystemMessage, normalizeContext, type TranscriptMessages } from "./utils/transcript.ts";
 
 /** Whether `model` wrote the summary block. Only the provider, API and model that wrote a block can read it. */
 export function wroteProviderSummary(model: Model<Api>, summary: ProviderSummary): boolean {
@@ -16,6 +16,7 @@ function buildStandIn(lead: SystemMessage, summary: ProviderSummary): UserMessag
 			typeof text === "string" && text.length > 0
 				? `Summary of the earlier conversation:\n\n${text}`
 				: "The earlier conversation was summarized. Its summary is not available to this model.",
+		origin: { kind: "pi" },
 		timestamp: summary.timestamp ?? lead.timestamp,
 	};
 }
@@ -33,28 +34,25 @@ export function getProviderSummaryStandIn(messages: TranscriptMessages): UserMes
 }
 
 /**
- * Make a transcript whose leading system message carries a summary block sendable to `model`.
+ * Replace an unreadable summary block with a raw user message before the first kept message.
+ * Hosts can pass this result through request hooks and normalize it before provider dispatch.
  *
- * The model that wrote the block gets the transcript as it is. For every other model the transcript
- * would start with the first kept assistant message, which most APIs reject, so the stand-in user
- * message is put before that message.
+ * Returns undefined when there is no block to replace or when the model wrote the block.
  */
-export function resolveProviderSummary(model: Model<Api>, context: TranscriptContext): TranscriptContext {
-	const lead = getInitialSystemMessage(context.messages);
+export function resolveProviderSummaryMessages(model: Model<Api>, messages: readonly Message[]): Message[] | undefined {
+	const lead = getInitialSystemMessage(messages);
 	if (!lead?.providerSummary || wroteProviderSummary(model, lead.providerSummary)) {
-		return context;
+		return undefined;
 	}
 	const plainLead: SystemMessage = { ...lead };
 	delete plainLead.providerSummary;
-	const firstKept = context.messages.findIndex((message) => message.role !== "system");
-	const index = firstKept < 0 ? context.messages.length : firstKept;
-	return {
-		...context,
-		messages: [
-			plainLead,
-			...context.messages.slice(1, index),
-			buildStandIn(lead, lead.providerSummary),
-			...context.messages.slice(index),
-		],
-	};
+	const firstKept = messages.findIndex((message) => message.role !== "system");
+	const index = firstKept < 0 ? messages.length : firstKept;
+	return [plainLead, ...messages.slice(1, index), buildStandIn(lead, lead.providerSummary), ...messages.slice(index)];
+}
+
+/** Resolve an unreadable summary block in a normalized transcript ready for provider dispatch. */
+export function resolveProviderSummary(model: Model<Api>, context: TranscriptContext): TranscriptContext {
+	const messages = resolveProviderSummaryMessages(model, context.messages);
+	return messages === undefined ? context : normalizeContext({ messages });
 }
