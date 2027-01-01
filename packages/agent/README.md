@@ -131,7 +131,7 @@ agent.prepareRequest = async ({ context }) => ({
 });
 ```
 
-`prepareRequest` does not poll queues. Steering queued while it runs waits for the next normal steering poll.
+Ordinary `prepareRequest` work does not poll queues. Steering queued while it runs waits for the next normal steering poll. If Fitch Pi's coding agent commits automatic compaction while preparing a request, it can admit late steering before rebuilding the request. When the new input comes from the user, a selected virtual model can choose a new physical model for that request.
 
 `finishTurn` runs after the assistant and all tool results are finalized, but before `turn_end`. It runs for normal, error, and aborted responses:
 
@@ -175,7 +175,7 @@ agent.followUp({ role: "user", content: "After the retry", timestamp: Date.now()
 await agent.continue(); // The first request retries the existing user/toolResult tail.
 ```
 
-An assistant tail cannot be sent directly, so `continue()` falls back to one queued steering batch, then one queued follow-up batch. Queue mode still controls whether that selected batch contains one message or all messages:
+An assistant tail cannot be sent directly, so `continue()` falls back to one queued steering batch, then one queued follow-up batch. If a steering batch starts the run, `"all"` includes steering queued by awaited `agent_start` handlers after the selected input. `"one-at-a-time"` defers that new steering to the next turn:
 
 ```typescript
 agent.steer({ role: "user", content: "Continue from here", timestamp: Date.now() });

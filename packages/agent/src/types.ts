@@ -187,6 +187,11 @@ export interface PrepareRequestContext {
 /** Replacement runtime state for the provider request being prepared. */
 export type AgentRequestUpdate = Omit<AgentLoopTurnUpdate, "messages">;
 
+/** @internal Input owned by the loop for the duration of an awaited preparation callback. */
+export type PendingRequestInput =
+	| { kind: "preview"; peek: () => readonly AgentMessage[] }
+	| { kind: "preflight"; peek: () => readonly AgentMessage[]; admit: () => Promise<readonly AgentMessage[]> };
+
 /**
  * Called immediately before every conversational provider request, including the first.
  * Pending messages have already been appended and emitted when this callback runs.

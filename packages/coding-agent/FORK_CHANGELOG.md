@@ -14,6 +14,7 @@
 
 ### Added
 
+- Extension `agent_start` and `session_compact` events can preview unjournaled input selected for the next request through `event.pendingMessages`.
 - [Native run lifecycle observations](docs/extensions.md#native-run-lifecycle-fitch-pi) report foreground run boundaries, retry waits and outcomes, and automatic compaction on `pi.events` without writing to the session journal.
 - [`SessionShutdownEvent.processExiting`](docs/extensions.md#session_shutdown) tells extensions when interactive shutdown will terminate the process, including after terminal loss.
 - `stay_silent` lets the top-level terminal agent skip an unnecessary follow-up on automated wakes or after it has visibly replied to the user. It waits for sibling calls to succeed and stays out of the transcript view.
@@ -154,6 +155,8 @@
 
 ### Fixed
 
+- Preserve late steering when SDK middleware wraps request preparation, and reroute virtual models when user steering joins during request-preflight compaction.
+- In `"all"` mode, steering queued during auto-compaction reaches the first request after compaction, including compaction for a routed model or pending attachments. When earlier steering starts a post-run continuation, steering queued at startup can join that request too. `"one-at-a-time"` retains its delivery order.
 - Extensions can type-check against current Node path definitions without importing browser-only image or Google SDK types.
 - Added POSIX parent-directory `fsync` to `atomicWriteFileSync` and `background_command` job persistence so renamed state files survive crashes cleanly.
 - Managed restart reconciles saved extension flags with the current definitions and launch overrides, preserves the current session if a handoff is canceled, and rolls back once if the replacement fails to start.

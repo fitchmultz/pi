@@ -262,7 +262,7 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 		 * Render the system prompt and tool loadout and append the positional `pi.system` entry they need, then move to
 		 * `request`. The agent and settings resolved here are fixed for this request. Only the Harness writes model
 		 * context to a busy conversation, so the context read here is still current at the commit; display-only entries
-		 * may land meanwhile.
+		 * may land meanwhile. After a blocking summary, that commit can also place queued steering.
 		 */
 		prepare: async (task, runtime, context) => {
 			if (cutOffTooOften(task, runtime)) return endCutOff(runtime, task, context);
@@ -273,20 +273,17 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			const resolved = model === undefined ? undefined : runtime.models.getModel(model.provider, model.modelId);
 			if (model === undefined || resolved === undefined) return failNoModel(runtime, model, context);
 			const { attempt, compacted, overflow, threshold: blocked } = task.state.checkpoint;
-			if (compacted !== undefined && overflow !== undefined) {
-				const [outcome] = await runtime.outcomes([compacted], context);
-				if (outcome?.status !== "completed" || outcome.result.entryId === undefined) {
-					return failModelError(runtime, overflow, context);
-				}
-			}
+			const outcome =
+				compacted !== undefined && (overflow !== undefined || blocked === true)
+					? (await runtime.outcomes([compacted], context))[0]
+					: undefined;
+			const resumedAfterSummary = outcome?.status === "completed" && outcome.result.entryId !== undefined;
+			if (compacted !== undefined && overflow !== undefined && !resumedAfterSummary)
+				return failModelError(runtime, overflow, context);
 			// A threshold compaction that found nothing to compact or was declined leaves a request that may still fit. One
 			// that failed left a context it judged too large: sending it would at best leave no room for the answer.
-			if (compacted !== undefined && blocked === true) {
-				const [outcome] = await runtime.outcomes([compacted], context);
-				if (outcome !== undefined && outcome.status !== "completed") {
-					return failModelError(runtime, compactionFailure(outcome), context);
-				}
-			}
+			if (blocked === true && outcome !== undefined && outcome.status !== "completed")
+				return failModelError(runtime, compactionFailure(outcome), context);
 			const view = await runtime.context(conversationId, context);
 			// The model owes an answer only to a context ending in a user message or tool results; system messages say
 			// nothing it answers. Otherwise, as for a continue after an answer or in an empty conversation, end the run
@@ -349,23 +346,38 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				return;
 			}
 			await runtime.commit(async (tx) => {
+				const live = await tx.doc(LiveDoc, conversationId);
+				const run = live.run;
+				const modes = resumedAfterSummary ? runtime.settings : undefined;
+				if (modes?.steeringMode === "all" && run?.taskId === runtime.taskId) {
+					const boundary = await prepareBoundary(tx, conversationId, modes);
+					// As with live steering, a queued write takes precedence. Do not move that write or
+					// its inputs ahead of their normal boundary (in particular, an explicit reset).
+					if (selectSteerableInputs(boundary.inbox.items, modes.steeringMode).length > 0) {
+						const { users, first, maxTurns } = await applyBoundary(tx, boundary, "postTools", runtime.now());
+						run.inputs.push(...users);
+						if (first !== undefined) run.first ??= first;
+						if (maxTurns !== undefined) run.maxTurns = maxTurns;
+					}
+				}
 				// The context ends in a message the model answers, so the conversation has an entry.
-				let cutoff = (await tx.latestEntryId(conversationId))!;
-				if (entry !== undefined) cutoff = (await tx.appendEntry(SystemEntry, conversationId, entry)).id;
+				const cutoff =
+					entry === undefined
+						? (await conversationTail(tx, conversationId))!
+						: (await tx.appendEntry(SystemEntry, conversationId, entry)).id;
 				// Checked in this commit, so a compaction admitted during preparation counts.
 				if (
 					threshold === "background" &&
-					(await tx.doc(LiveDoc, conversationId)).compactions === undefined &&
+					live.compactions === undefined &&
 					!(await tx.doc(InboxDoc, conversationId)).items.some(
 						(item) => item.mode === "write" && item.entry.kind === CompactionEntry.kind,
 					)
 				) {
 					await createCompaction(tx, conversationId, { reason: "threshold" });
 				}
-				const live = await tx.doc(LiveDoc, conversationId);
 				if (pin) await configure(tx, conversationId, { setPersistentReasoning: pin });
 				const policy = snapshotPolicy(agent.policy);
-				if (live.run) live.run.policy ??= policy;
+				if (run) run.policy ??= policy;
 				const request = {
 					...(pin ? { pin } : {}),
 					policy,

@@ -740,6 +740,78 @@ describe("Agent", () => {
 		expect(sawAbortSignal).toBe(true);
 	});
 
+	it("keeps steering queued when stopping during next-turn preparation", async () => {
+		const late = createUserMessage("queued during compaction");
+		const agent = new Agent({
+			initialState: { tools: [createTool("noop")] },
+			steeringMode: "all",
+			prepareNextTurn: () => {
+				agent.steer(late);
+				agent.abort();
+			},
+			streamFn: (_model, _context, options) =>
+				options?.signal?.aborted
+					? createErrorStream({ ...createTextAssistantMessage("aborted"), stopReason: "aborted" }, "aborted")
+					: createDoneStream(
+							createAssistantToolUseMessage([{ type: "toolCall", id: "tool-1", name: "noop", arguments: {} }]),
+							"toolUse",
+						),
+		});
+
+		await agent.prompt("start");
+
+		expect(agent.getQueuedMessages().steering).toEqual([late]);
+		expect(agent.state.messages).not.toContain(late);
+	});
+
+	it("keeps newly queued steering available when stopping during startup", async () => {
+		const late = createUserMessage("queued during startup");
+		const agent = new Agent({
+			streamFn: (_model, _context, options) =>
+				options?.signal?.aborted
+					? createErrorStream({ ...createTextAssistantMessage("aborted"), stopReason: "aborted" }, "aborted")
+					: createDoneStream(createTextAssistantMessage("done")),
+		});
+		const unsubscribe = agent.subscribe((event) => {
+			if (event.type !== "agent_start") return;
+			agent.steer(late);
+			agent.abort();
+		});
+
+		await agent.prompt("start");
+		unsubscribe();
+		expect(agent.getQueuedMessages().steering).toEqual([late]);
+		expect(agent.state.messages).not.toContain(late);
+
+		await agent.continue("queued");
+		expect(agent.getQueuedMessages().steering).toEqual([]);
+		expect(agent.state.messages).toContain(late);
+		expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+	});
+
+	it.each(["all", "one-at-a-time"] as const)(
+		"keeps a selected follow-up first with %s steering",
+		async (steeringMode) => {
+			const requests: string[][] = [];
+			const agent = new Agent({
+				steeringMode,
+				prepareNextTurn: () => {
+					if (requests.length === 1) agent.steer(createUserMessage("Late steering"));
+				},
+				streamFn: createRecordingStreamFn(requests),
+			});
+			agent.followUp(createUserMessage("Queued follow-up"));
+
+			await agent.prompt(createUserMessage("Start"));
+
+			expect(requests).toEqual(
+				steeringMode === "all"
+					? [["Start"], ["Start", "Queued follow-up", "Late steering"]]
+					: [["Start"], ["Start", "Queued follow-up"], ["Start", "Queued follow-up", "Late steering"]],
+			);
+		},
+	);
+
 	it("forwards finishTurn through AgentOptions with the active abort signal", async () => {
 		let requestCount = 0;
 		let sawAbortSignal = false;
@@ -835,6 +907,38 @@ describe("Agent", () => {
 		expect(requests[0]).not.toContain("follow-up");
 		expect(requests[1]).toContain("follow-up");
 	});
+
+	it.each([
+		{ name: "all", mode: "all", abort: false, expected: [["owner", "startup"]] },
+		{ name: "one-at-a-time", mode: "one-at-a-time", abort: false, expected: [["owner"], ["owner", "startup"]] },
+		{ name: "aborted", mode: "all", abort: true, expected: [] },
+	] as const)(
+		"keeps $name steering order at queued continuation startup (PSA-328)",
+		async ({ mode, abort, expected }) => {
+			const requests: string[][] = [];
+			const record = createRecordingStreamFn(requests);
+			const startup = createUserMessage("startup");
+			const agent = new Agent({
+				steeringMode: mode,
+				initialState: { messages: [createTextAssistantMessage("previous turn")] },
+				streamFn: (model, context, options) =>
+					options?.signal?.aborted
+						? createErrorStream({ ...createTextAssistantMessage("aborted"), stopReason: "aborted" }, "aborted")
+						: record(model, context, options),
+			});
+			agent.steer(createUserMessage("owner"));
+			agent.subscribe((event) => {
+				if (event.type !== "agent_start") return;
+				agent.steer(startup);
+				if (abort) agent.abort();
+			});
+
+			await agent.continue("queued");
+
+			expect(requests).toEqual(expected);
+			expect(agent.getQueuedMessages().steering).toEqual(abort ? [startup] : []);
+		},
+	);
 
 	it.each([
 		{ mode: "one-at-a-time" as const, expectedRequests: 2 },

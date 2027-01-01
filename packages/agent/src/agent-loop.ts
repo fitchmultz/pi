@@ -25,15 +25,44 @@ import type {
 	AgentEvent,
 	AgentLoopConfig,
 	AgentMessage,
+	AgentRequestUpdate,
 	AgentTool,
 	AgentToolCall,
 	AgentToolCallOutcome,
 	AgentToolResult,
+	PendingRequestInput,
 	PrepareNextTurnContext,
 	StreamFn,
 } from "./types.ts";
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
+
+interface AgentRunConfig extends AgentLoopConfig {
+	/** The initial prompt is already a selected queue batch, rather than a new user prompt. */
+	initialQueue?: "steering" | "followUp";
+	/** Resolve the steering batch eligible for a preparation boundary without consuming it. */
+	steeringForSlot?: (slot: "first" | "additional") => { peek(): AgentMessage[]; drain(): AgentMessage[] } | undefined;
+	setPendingRequestInput?: (input: PendingRequestInput | undefined) => void;
+}
+
+interface RequestState {
+	model: AgentLoopConfig["model"];
+	reasoning: AgentLoopConfig["reasoning"];
+	renewPersistentDeadline: AgentLoopConfig["renewPersistentDeadline"];
+}
+
+async function withPendingRequestInput<T>(
+	setInput: AgentRunConfig["setPendingRequestInput"],
+	input: PendingRequestInput,
+	run: () => T | Promise<T>,
+): Promise<T> {
+	setInput?.(input);
+	try {
+		return await run();
+	} finally {
+		setInput?.(undefined);
+	}
+}
 
 /**
  * Request identity of agent loops: pi-ai's defaults with `client: "pi-agent-core"` and provider attribution to pi.
@@ -138,7 +167,7 @@ function streamAgentRun(
 export async function runAgentLoop(
 	prompts: AgentMessage[],
 	context: AgentContext,
-	config: AgentLoopConfig,
+	config: AgentRunConfig,
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
@@ -150,7 +179,17 @@ export async function runAgentLoop(
 		messages: [...context.messages, ...initialMessages],
 	};
 
-	await emit({ type: "agent_start" });
+	await withPendingRequestInput(
+		config.setPendingRequestInput,
+		{
+			kind: "preview",
+			peek: () => [
+				...initialMessages,
+				...(config.steeringForSlot?.(config.initialQueue === "steering" ? "additional" : "first")?.peek() ?? []),
+			],
+		},
+		() => emit({ type: "agent_start" }),
+	);
 	await emit({ type: "turn_start" });
 	for (const message of initialMessages) {
 		await emit({ type: "message_start", message });
@@ -163,7 +202,7 @@ export async function runAgentLoop(
 
 export async function runAgentLoopContinue(
 	context: AgentContext,
-	config: AgentLoopConfig,
+	config: AgentRunConfig,
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
@@ -179,7 +218,11 @@ export async function runAgentLoopContinue(
 	const newMessages: AgentMessage[] = [];
 	const currentContext: AgentContext = { ...context };
 
-	await emit({ type: "agent_start" });
+	await withPendingRequestInput(
+		config.setPendingRequestInput,
+		{ kind: "preview", peek: () => config.steeringForSlot?.("first")?.peek() ?? [] },
+		() => emit({ type: "agent_start" }),
+	);
 	await emit({ type: "turn_start" });
 
 	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
@@ -192,41 +235,52 @@ export async function runAgentLoopContinue(
 async function runLoop(
 	initialContext: AgentContext,
 	newMessages: AgentMessage[],
-	initialConfig: AgentLoopConfig,
+	config: AgentRunConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
 ): Promise<void> {
 	let currentContext = initialContext;
-	let config = initialConfig;
+	const { initialQueue, steeringForSlot, setPendingRequestInput } = config;
+	// Keep the caller's config as the receiver for hooks; only request state changes during a run.
+	const request: RequestState = {
+		model: config.model,
+		reasoning: config.reasoning,
+		renewPersistentDeadline: config.renewPersistentDeadline,
+	};
+	const applyRequestUpdate = ({ context, model, thinkingLevel }: AgentRequestUpdate) => {
+		currentContext = context ?? currentContext;
+		request.model = model ?? request.model;
+		if (thinkingLevel !== undefined) request.reasoning = thinkingLevel === "off" ? undefined : thinkingLevel;
+	};
 	let lastCompletedTurn: PrepareNextTurnContext | undefined;
 	let receipts: ResultReceipt[] = [];
 	// Check for steering messages at start (user may have typed while waiting)
-	let pendingMessages: AgentMessage[] = (await config.getSteeringMessages?.()) || [];
+	let pendingMessages = signal?.aborted ? [] : ((await config.getSteeringMessages?.()) ?? []);
 
 	while (true) {
 		let preparedMessages: AgentMessage[] = [];
 		if (lastCompletedTurn) {
-			const nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
+			const turn = lastCompletedTurn;
+			const slot = pendingMessages.length === 0 ? "first" : "additional";
+			const nextTurnSnapshot = await withPendingRequestInput(
+				setPendingRequestInput,
+				{ kind: "preview", peek: () => [...pendingMessages, ...(steeringForSlot?.(slot)?.peek() ?? [])] },
+				() => config.prepareNextTurn?.(turn),
+			);
 			if (nextTurnSnapshot) {
-				currentContext = nextTurnSnapshot.context ?? currentContext;
+				applyRequestUpdate(nextTurnSnapshot);
 				preparedMessages = nextTurnSnapshot.messages ?? [];
-				config = {
-					...config,
-					model: nextTurnSnapshot.model ?? config.model,
-					reasoning:
-						nextTurnSnapshot.thinkingLevel === undefined
-							? config.reasoning
-							: nextTurnSnapshot.thinkingLevel === "off"
-								? undefined
-								: nextTurnSnapshot.thinkingLevel,
-				};
 			}
-			// Preparation can be long-running (for example, compaction). Pick up steering
-			// queued while it ran. Only poll again if the earlier poll returned nothing;
-			// otherwise one-at-a-time mode would deliver two messages in this turn.
-			if (pendingMessages.length === 0) {
-				pendingMessages = (await config.getSteeringMessages?.()) || [];
+			// Preparation can wait on compaction. Join late steering to the selected
+			// input in all mode, without spending a second one-at-a-time slot.
+			if (!signal?.aborted) {
+				if (pendingMessages.length === 0) {
+					pendingMessages = (await config.getSteeringMessages?.()) || [];
+				} else if (config.prepareNextTurn) {
+					const additional = steeringForSlot?.("additional")?.drain();
+					if (additional) pendingMessages = pendingMessages.concat(additional);
+				}
 			}
 			await emit({ type: "turn_start" });
 		}
@@ -235,41 +289,45 @@ async function runLoop(
 		for (const message of declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages])) {
 			await appendInput(message, currentContext, newMessages, emit);
 		}
+		const queuedInputSelected = pendingMessages.length > 0 || (!lastCompletedTurn && initialQueue !== undefined);
 		pendingMessages = [];
 
-		const requestUpdate = await config.prepareRequest?.(
+		const slot = queuedInputSelected ? "additional" : "first";
+		const requestUpdate = await withPendingRequestInput(
+			setPendingRequestInput,
 			{
-				context: currentContext,
-				model: config.model,
-				thinkingLevel: config.reasoning ?? "off",
+				kind: "preflight",
+				peek: () => steeringForSlot?.(slot)?.peek() ?? [],
+				admit: async () => {
+					const steering = !signal?.aborted ? (steeringForSlot?.(slot)?.drain() ?? []) : [];
+					for (const message of steering) await appendInput(message, currentContext, newMessages, emit);
+					return steering;
+				},
 			},
-			signal,
+			() =>
+				config.prepareRequest?.(
+					{
+						context: currentContext,
+						model: request.model,
+						thinkingLevel: request.reasoning ?? "off",
+					},
+					signal,
+				),
 		);
-		if (requestUpdate) {
-			currentContext = requestUpdate.context ?? currentContext;
-			config = {
-				...config,
-				model: requestUpdate.model ?? config.model,
-				reasoning:
-					requestUpdate.thinkingLevel === undefined
-						? config.reasoning
-						: requestUpdate.thinkingLevel === "off"
-							? undefined
-							: requestUpdate.thinkingLevel,
-			};
-		}
+		if (requestUpdate) applyRequestUpdate(requestUpdate);
 
 		// Stream assistant response
 		const { message, submittedToolResults } = await streamAssistantResponse(
 			currentContext,
 			newMessages,
 			config,
+			request,
 			signal,
 			emit,
 			streamFunction,
 			receipts,
 		);
-		if (config.renewPersistentDeadline) config = { ...config, renewPersistentDeadline: false };
+		if (request.renewPersistentDeadline) request.renewPersistentDeadline = false;
 
 		if (message.stopReason === "error" || message.stopReason === "aborted") {
 			lastCompletedTurn = {
@@ -407,7 +465,8 @@ interface ResultReceipt {
 async function streamAssistantResponse(
 	context: AgentContext,
 	newMessages: AgentMessage[],
-	config: AgentLoopConfig,
+	config: AgentRunConfig,
+	{ model, reasoning, renewPersistentDeadline: renewal }: RequestState,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
@@ -421,25 +480,28 @@ async function streamAssistantResponse(
 	const llmContext = normalizeContext({ messages: await config.convertToLlm(messages) });
 
 	// Resolve API key (important for expiring tokens)
-	const resolvedApiKey =
-		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
+	const resolvedApiKey = (config.getApiKey ? await config.getApiKey(model.provider) : undefined) || config.apiKey;
 
 	const {
 		getSteering,
 		getPersistentOptions,
 		persistent: requested,
-		renewPersistentDeadline: renewal,
+		renewPersistentDeadline: _renewPersistentDeadline,
 		resolveNativeTool: _resolveNativeTool,
+		initialQueue: _initialQueue,
+		steeringForSlot: _steeringForSlot,
+		setPendingRequestInput: _setPendingRequestInput,
 		...options
 	} = config;
-	const live = getPersistentOptions?.(config.model, context, llmContext);
-	const persistent = (live?.persistent ?? requested) && supportsPersistentMode(config.model);
+	options.model = model;
+	const live = getPersistentOptions?.(model, context, llmContext);
+	const persistent = (live?.persistent ?? requested) && supportsPersistentMode(model);
 	const renewPersistentDeadline = live?.renewPersistentDeadline ?? renewal;
 	const prepare = persistent && (live?.preparePersistent ?? options.preparePersistent);
 	const requestAbort = prepare || getSteering || options.steering ? new AbortController() : undefined;
 	const requestSignal =
 		requestAbort && signal ? AbortSignal.any([signal, requestAbort.signal]) : (requestAbort?.signal ?? signal);
-	const queue = getSteering?.(config.model, requestSignal!);
+	const queue = getSteering?.(model, requestSignal!);
 	let prepared = !prepare;
 	const requirePrepared = () => {
 		if (!prepared)
@@ -470,7 +532,7 @@ async function streamAssistantResponse(
 	const finish = async (message: AssistantMessage) => {
 		if (message.stopReason !== "error" && message.stopReason !== "aborted") requirePrepared();
 		Object.assign(message, {
-			thinkingLevel: config.reasoning ?? "off",
+			thinkingLevel: reasoning ?? "off",
 			...(persistent ? { persistent: true } : {}),
 		});
 		if (started) {
@@ -484,8 +546,9 @@ async function streamAssistantResponse(
 	};
 
 	try {
-		const response = await streamFunction(config.model, llmContext, {
+		const response = await streamFunction(model, llmContext, {
 			...options,
+			reasoning,
 			...(queue ? { steering: queue.steering } : {}),
 			...(persistent ? { persistent: true, reasoning: undefined, renewPersistentDeadline } : {}),
 			preparePersistent: prepare

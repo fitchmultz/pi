@@ -29,6 +29,7 @@ import type {
 	BeforeToolCallContext,
 	BeforeToolCallResult,
 	FinishTurn,
+	PendingRequestInput,
 	PrepareNextTurnContext,
 	PrepareRequest,
 	QueueMode,
@@ -237,6 +238,7 @@ export class Agent {
 	private readonly listeners = new Set<(event: AgentEvent, signal: AbortSignal) => Promise<void> | void>();
 	private readonly steeringQueue: PendingMessageQueue;
 	private readonly followUpQueue: PendingMessageQueue;
+	private pendingRequestInput?: PendingRequestInput;
 	private steeringWakeup?: AbortController;
 	private steeringRevision = 0;
 	private readonly submissions = new Map<
@@ -480,6 +482,19 @@ export class Agent {
 		return { steering: this.steeringQueue.snapshot(), followUp: this.followUpQueue.snapshot() };
 	}
 
+	/** @internal Read the next unjournaled input during an awaited startup or preparation callback. */
+	peekPendingRequestInput(): readonly AgentMessage[] | undefined {
+		return this.signal?.aborted ? undefined : this.pendingRequestInput?.peek();
+	}
+
+	/** @internal Admit late steering once after automatic request-preflight compaction commits. */
+	async admitPendingRequestSteering(): Promise<readonly AgentMessage[]> {
+		const input = this.pendingRequestInput;
+		if (input?.kind !== "preflight") return [];
+		this.pendingRequestInput = undefined;
+		return await input.admit();
+	}
+
 	restoreQueuedMessages(queues: { steering: AgentMessage[]; followUp: AgentMessage[] }): void {
 		this.beforeMutation?.();
 		if (this.activeRun) throw new Error("Cannot restore queues during an active run");
@@ -549,13 +564,13 @@ export class Agent {
 		if (mode === "queued" || this._state.messages.at(-1)?.role === "assistant") {
 			const queuedSteering = this.steeringQueue.drain();
 			if (queuedSteering.length > 0) {
-				await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true });
+				await this.runPromptMessages(queuedSteering, "steering");
 				return;
 			}
 
 			const queuedFollowUps = this.followUpQueue.drain();
 			if (queuedFollowUps.length > 0) {
-				await this.runPromptMessages(queuedFollowUps);
+				await this.runPromptMessages(queuedFollowUps, "followUp");
 				return;
 			}
 
@@ -584,15 +599,12 @@ export class Agent {
 		return [{ role: "user", content: [{ type: "text", text: input }, ...attachments], timestamp: Date.now() }];
 	}
 
-	private async runPromptMessages(
-		messages: AgentMessage[],
-		options: { skipInitialSteeringPoll?: boolean } = {},
-	): Promise<void> {
+	private async runPromptMessages(messages: AgentMessage[], initialQueue?: "steering" | "followUp"): Promise<void> {
 		await this.runWithLifecycle(async (signal) => {
 			await runAgentLoop(
 				messages,
 				this.createContextSnapshot(),
-				this.createLoopConfig(options),
+				this.createLoopConfig(initialQueue),
 				(event) => this.processEvents(event),
 				signal,
 				this.streamFunction,
@@ -619,8 +631,8 @@ export class Agent {
 		};
 	}
 
-	private createLoopConfig(options: { skipInitialSteeringPoll?: boolean } = {}): AgentLoopConfig {
-		let skipInitialSteeringPoll = options.skipInitialSteeringPoll === true;
+	private createLoopConfig(initialQueue?: "steering" | "followUp"): Parameters<typeof runAgentLoop>[2] {
+		let initialSteeringSelected = initialQueue === "steering";
 		return {
 			model: this._state.model,
 			reasoning: this._state.thinkingLevel === "off" ? undefined : this._state.thinkingLevel,
@@ -661,11 +673,20 @@ export class Agent {
 			transformContext: this.transformContext,
 			getApiKey: this.getApiKey,
 			getSteeringMessages: async () => {
-				if (skipInitialSteeringPoll) {
-					skipInitialSteeringPoll = false;
-					return [];
+				if (initialSteeringSelected) {
+					initialSteeringSelected = false;
+					// In all mode, include any steering queued by the awaited startup handlers.
+					if (this.steeringQueue.mode === "one-at-a-time" || this.signal?.aborted) return [];
 				}
 				return this.steeringQueue.drain();
+			},
+			initialQueue,
+			steeringForSlot: (slot) =>
+				(slot === "first" || this.steeringQueue.mode === "all") && this.steeringQueue.hasItems()
+					? this.steeringQueue
+					: undefined,
+			setPendingRequestInput: (input) => {
+				this.pendingRequestInput = input;
 			},
 			getFollowUpMessages: async () => this.followUpQueue.drain(),
 		};

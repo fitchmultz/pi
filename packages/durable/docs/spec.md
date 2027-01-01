@@ -3311,6 +3311,11 @@ user items, in ID order. A user item queued before a reset or compaction summary
 therefore lands after it and runs in the new context. Queued user items never
 become stale because of a head.
 
+The first request after a blocking compaction places queued steers in `all`
+mode, in ID order, in the same commit that fixes the request cutoff. A queued
+write, including a reset, keeps those steers waiting for the ordinary boundary.
+This early placement never selects follow-ups or changes `one-at-a-time` mode.
+
 A head write, queued or placed at once, whose target is older than the start of
 the active range, the newest head marker's `head`, is stale: placing it would bring back history that
 head cut. Heads placed earlier in the same boundary count: after a queued reset,
@@ -5816,7 +5821,10 @@ The run's inputs live in `pi.live.run`, not in the task input.
   the planned `pi.system` entry, if any, and moves to `request` with the new tail as
   `cutoff`, the agent's model and thinking level, and the settings' stream
   options. These stay fixed for this request attempt; a retry prepares again. `compacted` carries over to
-  `request`, `retry`, `poll`, and the next `prepare`.
+  `request`, `retry`, `poll`, and the next `prepare`. When `prepare` resumes
+  directly from a blocking threshold or overflow compaction that produced a
+  summary, that commit also places any eligible steering inputs (section 6)
+  and adds them to the active run before it records the cutoff.
 - Before that commit, `prepare` checks the compaction thresholds (section 8.7)
   when the compaction policy (section 8.7) is enabled, the model's
   `contextWindow` is positive, and `compacted` is absent. The estimate starts at

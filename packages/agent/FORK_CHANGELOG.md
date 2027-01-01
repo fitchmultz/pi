@@ -19,6 +19,8 @@
 
 ### Fixed
 
+- Stop leaves newly queued steering available during startup or next-turn preparation instead of appending it to the cancelled run.
+- In `"all"` steering mode, late steering joins the next request after any input already selected, including during automatic compaction or startup of a queued continuation.
 - A refused live correction stays editable without blocking the next steering wakeup.
 - Preserved in-flight steering, persistent deadline renewal, and native tool execution hooks across `ProxyAgent` adapters and `agentLoopContinue()` calls, and stopped executing trailing tool calls after a live WebSocket steering submission redirects the turn.
 - `Agent.reset()` now drops queued deadline renewals without disabling persistent mode. `preparePersistentRequest` can decline a queued renewal with `renewPersistentDeadline: false`.

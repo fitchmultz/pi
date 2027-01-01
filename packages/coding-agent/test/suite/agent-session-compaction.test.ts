@@ -14,7 +14,7 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { estimateTokens } from "../../src/core/compaction/index.ts";
 import type { CompactionEntry } from "../../src/core/session-manager.ts";
-import { createToolSearchExtension, type ExtensionAPI } from "../../src/index.ts";
+import { type AgentStartEvent, createToolSearchExtension, type ExtensionAPI } from "../../src/index.ts";
 import { createHarness, getMessageText, getUserTexts, type Harness } from "./harness.ts";
 import { createTestInteractiveView } from "./ui-harness.ts";
 
@@ -800,6 +800,149 @@ describe("AgentSession compaction characterization", () => {
 
 		expect(resumedUsers).toContain("change direction");
 		expect(harness.faux.state.callCount).toBe(4);
+	});
+
+	it.each([
+		{ steeringMode: "all", earlierDelivery: "steer" },
+		{ steeringMode: "one-at-a-time", earlierDelivery: "steer" },
+		{ steeringMode: "all", earlierDelivery: "followUp" },
+	] as const)(
+		"previews and admits $steeringMode steering across compaction after a selected $earlierDelivery (PSA-329)",
+		async ({ steeringMode, earlierDelivery }) => {
+			const earlier = "steering before compaction";
+			const during = "correction during summary";
+			const afterCommit = "steering after compaction commit";
+			const followUp = "finish after steering";
+			const markers = [earlier, during, afterCommit, followUp];
+			const previews: Array<string[] | undefined> = [];
+			const largeTool: AgentTool = {
+				name: "large_result",
+				label: "Large result",
+				description: "Crosses the compaction threshold",
+				parameters: Type.Object({}),
+				execute: async () => {
+					await harness.session.prompt(earlier, { streamingBehavior: earlierDelivery });
+					return {
+						content: [{ type: "text", text: `large-tool-result:${"x".repeat(6800)}` }],
+						details: {},
+						terminate: earlierDelivery === "followUp",
+					};
+				},
+			};
+			const harness = await createHarness({
+				models: [{ id: "faux-1", contextWindow: 3900, maxTokens: 100 }],
+				settings: { compaction: { enabled: true, reserveTokens: 400, keepRecentTokens: 2150 } },
+				tools: [largeTool],
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_compact", async (event) => {
+							previews.push(event.pendingMessages?.map(getMessageText));
+							await harness.session.prompt(afterCommit, { streamingBehavior: "steer" });
+							previews.push(event.pendingMessages?.map(getMessageText));
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			harness.session.setSteeringMode(steeringMode);
+			const requests: string[][] = [];
+			const capture = (context: TranscriptContext) => {
+				requests.push(context.messages.filter((message) => message.role === "user").map(getMessageText));
+				return fauxAssistantMessage("continued");
+			};
+			harness.setResponses([
+				fauxAssistantMessage(`old-history:${"a".repeat(2300)}`),
+				fauxAssistantMessage(`recent-history:${"b".repeat(2300)}`),
+				fauxAssistantMessage(fauxToolCall("large_result", {}), { stopReason: "toolUse" }),
+				async () => {
+					expect(harness.session.isCompacting).toBe(true);
+					await harness.session.prompt(during, { streamingBehavior: "steer" });
+					await harness.session.prompt(followUp, { streamingBehavior: "followUp" });
+					return fauxAssistantMessage("compacted history");
+				},
+				fauxAssistantMessage("compacted turn prefix"),
+				capture,
+				capture,
+				capture,
+				capture,
+			]);
+
+			await harness.session.prompt("seed old history");
+			await harness.session.prompt("seed recent history");
+			await harness.session.prompt("run the large tool");
+
+			expect(harness.eventsOfType("compaction_end")).toEqual([
+				expect.objectContaining({
+					reason: "threshold",
+					result: expect.objectContaining({ summary: expect.stringContaining("compacted history") }),
+				}),
+			]);
+			expect(requests.map((texts) => texts.filter((text) => markers.includes(text)))).toEqual(
+				steeringMode === "all"
+					? [[earlier, during, afterCommit], markers]
+					: [[earlier], [earlier, during], [earlier, during, afterCommit], markers],
+			);
+			expect(previews).toEqual(
+				steeringMode === "all"
+					? [
+							[earlier, during],
+							[earlier, during, afterCommit],
+						]
+					: [[earlier], [earlier]],
+			);
+			expect(getUserTexts(harness).filter((text) => markers.includes(text))).toEqual(markers);
+		},
+	);
+
+	it("previews actual startup input without adding it to public events (PSA-329)", async () => {
+		const startEvents: AgentStartEvent[] = [];
+		const previews: Array<string[] | undefined> = [];
+		const rawFields: boolean[] = [];
+		const requests: string[][] = [];
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("before_agent_start", () => ({
+						message: { customType: "starter", content: "Custom starter", display: false },
+					}));
+					pi.on("agent_start", async () => {
+						await pi.sendMessage(
+							{ customType: "steer", content: "Startup steer", display: false },
+							{ deliverAs: "steer" },
+						);
+					});
+					pi.on("agent_start", (event) => {
+						startEvents.push(event);
+						previews.push(
+							event.pendingMessages?.filter((message) => message.role !== "system").map(getMessageText),
+						);
+					});
+					pi.on("agent_end", async () => {
+						if (startEvents.length === 1) await harness.session.steer("Owner continuation");
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.session.setSteeringMode("all");
+		harness.session.subscribe((event) => {
+			if (event.type === "agent_start") rawFields.push("pendingMessages" in event);
+		});
+		const record = (context: TranscriptContext) => {
+			requests.push(context.messages.filter((message) => message.role === "user").map(getMessageText));
+			return fauxAssistantMessage("done");
+		};
+		harness.setResponses([record, record]);
+
+		await harness.session.prompt("Owner prompt");
+
+		expect(previews).toEqual([
+			["Owner prompt", "Custom starter", "Startup steer"],
+			["Owner continuation", "Startup steer"],
+		]);
+		expect(requests).toEqual([[...(previews[0] ?? [])], [...(previews[0] ?? []), ...(previews[1] ?? [])]]);
+		expect(startEvents.map((event) => event.pendingMessages)).toEqual([undefined, undefined]);
+		expect(rawFields).toEqual([false, false]);
 	});
 
 	it("does not compact after a terminating tool result", async () => {
