@@ -1,4 +1,4 @@
-import { type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
+import { type TUI, TuiAltScreen, TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { setCodeRenderer } from "../src/core/theme/code.ts";
@@ -87,6 +87,8 @@ describe("shell command rendering", () => {
 			component.setComplete(0, false);
 		}
 		component.setExpanded(true);
+		const rendered = component.render(100).join("\n");
+		expect(rendered).toContain(`${theme.getFgAnsi("syntaxString")}${kind === "tool" ? "'%s\\n'" : "'aaa"}`);
 		ui.addChild(component);
 		ui.start();
 		try {
@@ -141,7 +143,7 @@ describe("shell command rendering", () => {
 		}
 	});
 
-	it("bounds command parsing, not visible text, and reuses the parse across tool redraws", () => {
+	it("reuses command parses across tool redraws and still strips literal ANSI", () => {
 		const ui = new TuiMainScreen(new VirtualTerminal(80));
 		const commands = trackHighlights();
 		const tool = shellTool(ui, footageCommand);
@@ -151,22 +153,55 @@ describe("shell command rendering", () => {
 			tool.render(80);
 		}
 		tool.setExpanded(true);
-		expect(commands).toEqual([footageCommand]);
 
-		const oversized = shellTool(ui, `echo ${"a".repeat(3_000)} last`);
-		oversized.setExpanded(true);
-		expect(oversized.render(80).map(stripAnsi).join("\n")).toContain("last");
+		for (const raw of ["echo \x1b[31mred\x1b[0m", "echo \u009b31mred"]) {
+			const [row] = shellTool(ui, raw).render(80);
+			expect(stripAnsi(row).trim()).toBe("$ echo red");
+			expect(row).not.toContain("\x1b[31m");
+			expect(row).not.toContain("\u009b");
+		}
+		expect(commands).toEqual([footageCommand]);
+	});
+
+	it("highlights long single-line, multiline, and narrow non-ASCII commands", () => {
+		const ui = new TuiMainScreen(new VirtualTerminal(80));
+		const longArg = shellTool(ui, `echo --flag ${"a".repeat(3_000)} 'tail'`);
+		const [longArgCompact] = longArg.render(64);
+		expect(longArgCompact).toContain(theme.fg("syntaxType", "echo"));
+		expect(longArgCompact).toContain(theme.fg("syntaxVariable", "--flag"));
+		longArg.setExpanded(true);
+		const longArgExpanded = longArg.render(80).join("\n");
+		expect(longArgExpanded).toContain(theme.fg("syntaxString", "'tail'"));
+
 		const sparse = new BashExecutionComponent(`printf${" ".repeat(5_000)}'kept'`, ui, false, 1, true);
 		sparse.setComplete(0, false);
 		const [sparseHeader] = sparse.render(80);
-		expect(sparseHeader).toContain(theme.fg("bashMode", theme.bold("$")));
+		expect(sparseHeader).toContain(theme.fg("syntaxType", "printf"));
+		expect(sparseHeader).toContain(theme.fg("syntaxString", "'kept'"));
 		expect(stripAnsi(sparseHeader).trim()).toBe("$ printf 'kept'");
 
-		const literalAnsi = shellTool(ui, "echo \x1b[31mred\x1b[0m");
-		const [ansiRow] = literalAnsi.render(80);
-		expect(stripAnsi(ansiRow).trim()).toBe("$ echo red");
-		expect(ansiRow).not.toContain("\x1b[31m");
-		expect(commands).toEqual([footageCommand]);
+		const longScript = Array.from(
+			{ length: 300 },
+			(_, i) => `# step ${i}\ncurl --silent "https://example.test/${i}" && echo "ok ${i}"`,
+		).join("\n");
+		const longTool = shellTool(ui, longScript);
+		expect(longTool.render(64)[0]).toContain(theme.fg("syntaxComment", "# step 0"));
+		longTool.setExpanded(true);
+		const longExpanded = longTool.render(80).join("\n");
+		expect(longExpanded).toContain(theme.fg("syntaxVariable", "--silent"));
+		expect(stripAnsi(longExpanded)).toContain("ok 299");
+
+		const nonAscii = `echo --label="日本語テスト 🚀" 'café' # コメント`;
+		const nonAsciiTool = shellTool(ui, nonAscii);
+		for (const expanded of [false, true]) {
+			nonAsciiTool.setExpanded(expanded);
+			for (const row of nonAsciiTool.render(38)) {
+				expect(visibleWidth(row)).toBeLessThanOrEqual(38);
+			}
+		}
+		const nonAsciiExpanded = nonAsciiTool.render(80).join("\n");
+		expect(nonAsciiExpanded).toContain(theme.fg("syntaxString", '"日本語テスト 🚀"'));
+		expect(stripAnsi(nonAsciiExpanded)).toContain(nonAscii);
 	});
 
 	it("uses the PowerShell grammar and keeps the shell prompt, timeout, and input states", async () => {

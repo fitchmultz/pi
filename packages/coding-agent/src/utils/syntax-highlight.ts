@@ -321,10 +321,13 @@ export function highlightMarkdown(
 		for (const match of suffix.matchAll(STATEMENT_END)) end = start + match.index + match[0].length;
 		if (end > start && canEndStatement(code.slice(start, end))) {
 			const result = parse(end);
-			// Highlight.js 11.12 returns the grammar object at root. Its optional _top may be absent.
+			// Highlight.js 11.13 returns a mode stack containing only the grammar at root.
+			const stack = result._top;
 			if (
 				grammar !== undefined &&
-				result._top === grammar &&
+				Array.isArray(stack) &&
+				stack.length === 1 &&
+				stack[0] === grammar &&
 				HIGHLIGHTED_END.test(result.value) &&
 				!result.errorRaised
 			) {
