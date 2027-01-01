@@ -176,7 +176,7 @@ it("batches typing and paste behind a held input acknowledgement without blockin
 	await closeTerminal(session, t1);
 	// Kill removes the terminal; only a program that exits on its own leaves an ended row.
 	await page.screen.findByText("This terminal no longer exists.");
-	assert.equal(item(t1), null);
+	assert.ok(item(t1) === null, `Killed terminal ${t1} is still listed`);
 	assert.ok(absent(terminal));
 	await waitFor(() => assert.equal(pending.socket.readyState, native.CLOSED));
 	pending.release();
