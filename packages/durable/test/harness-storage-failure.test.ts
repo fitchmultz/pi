@@ -178,41 +178,53 @@ describe("a failed Storage call", () => {
 		await harness.close(context);
 	});
 
-	it("closes the backend only after a paged read underway, which cannot start another page", async () => {
-		const pages: string[] = [];
-		const firstPage = deferred();
-		const releaseFirst = deferred();
-		class Paged extends ControlledStorage {
-			override async scanEntries(...args: Parameters<MemoryStorage["scanEntries"]>) {
-				if (args[1] > 1) {
-					pages.push(args[2] === undefined ? "first" : "next");
-					if (args[2] === undefined) {
-						firstPage.resolve();
-						await releaseFirst.promise;
+	it.each([false, true])(
+		"closes the backend only after a paged read underway, which cannot start another page (commit in flight: %s)",
+		async (pendingCommit) => {
+			const pages: string[] = [];
+			const firstPage = deferred();
+			const releaseFirst = deferred();
+			class Paged extends ControlledStorage {
+				override async scanEntries(...args: Parameters<MemoryStorage["scanEntries"]>) {
+					if (args[1] > 1) {
+						pages.push(args[2] === undefined ? "first" : "next");
+						if (args[2] === undefined) {
+							firstPage.resolve();
+							await releaseFirst.promise;
+						}
 					}
+					return super.scanEntries(...args);
 				}
-				return super.scanEntries(...args);
+				override async close(closeContext: Context): Promise<void> {
+					pages.push("close");
+					return super.close(closeContext);
+				}
 			}
-			override async close(closeContext: Context): Promise<void> {
-				pages.push("close");
-				return super.close(closeContext);
+			const storage = new Paged();
+			const { harness, root } = await started(storage);
+			// More entries than one page of the context read.
+			await root.commit(async (tx) => {
+				for (let n = 0; n < 300; n++) await tx.appendEntry(root.id, { kind: "note" });
+			}, context);
+			const reading = root.context(context);
+			await firstPage.promise;
+			// An admitted commit can keep the backend open after the admission seal.
+			const held = pendingCommit ? storage.holdCommits() : undefined;
+			const committing =
+				held === undefined ? undefined : root.commit((tx) => tx.appendEntry(root.id, { kind: "note" }), context);
+			await held?.entered;
+			const closing = harness.close(context);
+			releaseFirst.resolve();
+			try {
+				await expect(reading).rejects.toThrow("is closed");
+			} finally {
+				held?.release();
+				await Promise.all([committing, closing]);
 			}
-		}
-		const storage = new Paged();
-		const { harness, root } = await started(storage);
-		// More entries than one page of the context read.
-		await root.commit(async (tx) => {
-			for (let n = 0; n < 300; n++) await tx.appendEntry(root.id, { kind: "note" });
-		}, context);
-		const reading = root.context(context);
-		await firstPage.promise;
-		const closing = harness.close(context);
-		releaseFirst.resolve();
-		await expect(reading).rejects.toThrow("is closed");
-		await closing;
-		expect(pages).toEqual(["first", "close"]);
-		expect(await harness.closed).toEqual({ kind: "closed" });
-	});
+			expect(pages).toEqual(["first", "close"]);
+			expect(await harness.closed).toEqual({ kind: "closed" });
+		},
+	);
 
 	it("fails it when Storage cannot close; an earlier failure stays the cause", async () => {
 		const closeError = new Error("close failed");

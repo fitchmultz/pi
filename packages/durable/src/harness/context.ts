@@ -42,7 +42,7 @@ export type ContextBounds = {
 /**
  * Capture the bounds of the current context, or of the context cut off at the visible entry `at`. The newest entry
  * and head marker are known from the Session's commits, so the current bounds usually cost no Storage read. Run this
- * on the Session line; entries at or below the tail are immutable, so `deriveContext()` can then scan them off the
+ * on the Session line; entries at or below the tail are immutable, so `scanRange()` can then scan them off the
  * line.
  */
 export async function captureContextBounds(
@@ -121,7 +121,7 @@ export async function readContextFrom(
 	const current = at === undefined;
 	let range: ContextRange;
 	if (previous === undefined || previous.bounds.head?.id !== bounds.head?.id) {
-		const entries = freezeJson(await scanRange(storage, conversationId, rangeQuery(bounds), context));
+		const entries = freezeJson(await scanRange(session, storage, conversationId, rangeQuery(bounds), context));
 		range = deriveRange(bounds, entries, current);
 	} else if (bounds.tail === previous.bounds.tail) {
 		range = previous;
@@ -133,7 +133,7 @@ export async function readContextFrom(
 		);
 	} else {
 		const minEntryId = idFromNumber<EntryId>(previous.bounds.tail + 1);
-		const added = await scanRange(storage, conversationId, { minEntryId, maxEntryId: bounds.tail }, context);
+		const added = await scanRange(session, storage, conversationId, { minEntryId, maxEntryId: bounds.tail }, context);
 		range = extendRange(previous, bounds, freezeJson(added), current);
 	}
 	// Entries committed while the scan ran off the line are not in the range: it is current only if none was.
@@ -161,23 +161,9 @@ export async function readContext(
 	at?: EntryId,
 ): Promise<ContextView> {
 	const bounds = await session.readOnLine((line) => captureContextBounds(session, line, conversationId, context, at));
-	return deriveContext(storage, conversationId, bounds, context);
-}
-
-/**
- * Derive the active transcript and model context of one conversation within captured bounds.
- *
- * H = newest visible head marker; the range runs from `H.head` (or transcript start) through the tail. Per target,
- * the newest edit in the range wins. Context entries are H followed by the range's non-head entries.
- */
-export async function deriveContext(
-	storage: Storage,
-	conversationId: ConversationId,
-	bounds: ContextBounds | undefined,
-	context: Context,
-): Promise<ContextView> {
 	if (bounds === undefined) return emptyView();
-	return deriveRange(bounds, await scanRange(storage, conversationId, rangeQuery(bounds), context), false).view;
+	const entries = await scanRange(session, storage, conversationId, rangeQuery(bounds), context);
+	return deriveRange(bounds, entries, false).view;
 }
 
 function emptyView(): ContextView {
@@ -218,7 +204,10 @@ export function advanceRange(range: ContextRange, appended: readonly EntryRecord
 	return deriveRange(bounds, entries, true);
 }
 
-/** Derive the context view from the entries scanned within `bounds`. */
+/**
+ * Derive context within the captured range. The newest edit per target wins; the head marker is followed by the
+ * range's non-head entries.
+ */
 function deriveRange(bounds: ContextBounds, entries: readonly EntryRecord[], current: boolean): ContextRange {
 	const edits = new Map<EntryId, AppliedEdit>();
 	// Edits of every entry in the range count, including older head markers that `selectActive()` drops.
@@ -546,6 +535,7 @@ function rangeQuery(bounds: ContextBounds): Omit<EntryQuery, "conversationId"> {
 
 /** Visible entries within `range`, oldest first. */
 async function scanRange(
+	session: SessionImpl,
 	storage: Storage,
 	conversationId: ConversationId,
 	range: Omit<EntryQuery, "conversationId">,
@@ -554,6 +544,8 @@ async function scanRange(
 	const entries: EntryRecord[] = [];
 	let cursor: Cursor | undefined;
 	do {
+		// Pages off the line are not admitted jobs. Stop at the seal, even while the backend still drains.
+		session.assertUsable();
 		const page = await storage.scanEntries({ conversationId, ...range }, SCAN_PAGE_SIZE, cursor, context);
 		entries.push(...page.items);
 		cursor = page.next;

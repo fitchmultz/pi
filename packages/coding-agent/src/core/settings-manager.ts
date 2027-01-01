@@ -258,6 +258,8 @@ function toSettingsError(scope: SettingsScope, error: unknown, path?: string): S
 	};
 }
 
+// Keep proper-lockfile's default lease and give queued writes one lease window to wait.
+const SETTINGS_LOCK_STALE_MS = 10_000;
 const LOCK_RETRY_DELAY_MS = 20;
 
 function retrySettingsWriteSync(write: () => SettingsWriteResult): void {
@@ -299,7 +301,7 @@ export class FileSettingsStorage implements SettingsStorage {
 		const destination = join(realpathSync(dirname(target)), basename(target));
 		let release: () => void;
 		try {
-			release = lockfile.lockSync(destination, { realpath: false });
+			release = lockfile.lockSync(destination, { realpath: false, stale: SETTINGS_LOCK_STALE_MS });
 		} catch (error) {
 			if (fileErrorCode(error) === "ELOCKED") return { kind: "locked", error };
 			throw error;
@@ -828,15 +830,20 @@ export class SettingsManager {
 		this.errors.push(diagnostic);
 	}
 
-	private enqueueWrite(scope: SettingsScope, task: () => boolean): void {
+	private enqueueWrite(scope: SettingsScope, task: () => SettingsWriteResult): void {
+		const deadline = performance.now() + SETTINGS_LOCK_STALE_MS;
 		this.writeQueue = this.writeQueue
 			.then(async () => {
 				while (true) {
 					if (scope === "project") this.assertProjectTrustedForWrite();
-					if (task()) break;
+					// Try even after waiting out the budget: the lock may be free or reclaimable now.
+					const result = task();
+					if (result.kind === "complete") break;
+					const remaining = deadline - performance.now();
+					if (remaining <= 0) throw result.error;
 					// Wait only on an occupied lock, without blocking the event loop. Jitter keeps
 					// writers from waking together again. The lock is never held across this wait.
-					await sleep(LOCK_RETRY_DELAY_MS * (1 + Math.random()));
+					await sleep(Math.min(LOCK_RETRY_DELAY_MS * (1 + Math.random()), Math.ceil(remaining)));
 				}
 				this.writeErrors.delete(scope);
 				this.clearModifiedScope(scope);
@@ -851,7 +858,7 @@ export class SettingsManager {
 		scopedSettings: Settings,
 		modifiedFields: Set<keyof Settings>,
 		modifiedNestedFields: Map<keyof Settings, Set<string>>,
-	): boolean {
+	): SettingsWriteResult {
 		const update: SettingsUpdate = (current) => {
 			const currentFileSettings = SettingsManager.parseSettings(current);
 			const mergedSettings: Settings = { ...currentFileSettings };
@@ -879,7 +886,7 @@ export class SettingsManager {
 
 			return JSON.stringify(mergedSettings, null, 2);
 		};
-		return this.tryStorageWrite(scope, update).kind === "complete";
+		return this.tryStorageWrite(scope, update);
 	}
 
 	private tryStorageWrite(scope: SettingsScope, update: SettingsUpdate): SettingsWriteResult {
@@ -893,11 +900,10 @@ export class SettingsManager {
 			return;
 		}
 
-		this.enqueueWrite(
-			"global",
-			() =>
-				!this.modifiedFields.size ||
-				this.persistScopedSettings("global", this.globalSettings, this.modifiedFields, this.modifiedNestedFields),
+		this.enqueueWrite("global", () =>
+			this.modifiedFields.size > 0
+				? this.persistScopedSettings("global", this.globalSettings, this.modifiedFields, this.modifiedNestedFields)
+				: WRITE_COMPLETE,
 		);
 	}
 
@@ -909,17 +915,16 @@ export class SettingsManager {
 			return;
 		}
 
-		this.enqueueWrite("project", () => {
-			return (
-				!this.modifiedProjectFields.size ||
-				this.persistScopedSettings(
-					"project",
-					this.projectSettings,
-					this.modifiedProjectFields,
-					this.modifiedProjectNestedFields,
-				)
-			);
-		});
+		this.enqueueWrite("project", () =>
+			this.modifiedProjectFields.size > 0
+				? this.persistScopedSettings(
+						"project",
+						this.projectSettings,
+						this.modifiedProjectFields,
+						this.modifiedProjectNestedFields,
+					)
+				: WRITE_COMPLETE,
+		);
 	}
 
 	private updateProjectSettings(field: keyof Settings, update: (settings: Settings) => void): void {

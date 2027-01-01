@@ -30,7 +30,7 @@ pub use unix::Waits;
 mod unix {
     use super::{Control, io};
     use std::collections::HashMap;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicPtr, Ordering};
     use std::sync::{Arc, Condvar, Mutex, OnceLock};
     use std::thread;
     use std::time::Duration;
@@ -47,13 +47,20 @@ mod unix {
 
     #[derive(Default)]
     struct State {
-        active: HashMap<libc::pthread_t, Arc<Control>>,
+        active: HashMap<usize, ActiveWait>,
         closed: bool,
+    }
+
+    struct ActiveWait {
+        // pthread_t is a pointer on musl. Keep its provenance in shareable storage; only its address
+        // is used as a key. Integer pthread_t values on the other targets round-trip as opaque tokens.
+        thread: AtomicPtr<()>,
+        control: Arc<Control>,
     }
 
     struct Registered<'a> {
         waits: &'a Waits,
-        thread: libc::pthread_t,
+        thread_key: usize,
         old_mask: libc::sigset_t,
     }
 
@@ -93,12 +100,19 @@ mod unix {
                 if error != 0 {
                     return Err(io::Error::from_raw_os_error(error));
                 }
-                (libc::pthread_self(), old_mask)
+                (libc::pthread_self() as *mut (), old_mask)
             };
-            state.active.insert(thread, control.clone());
+            let thread_key = thread.addr();
+            state.active.insert(
+                thread_key,
+                ActiveWait {
+                    thread: AtomicPtr::new(thread),
+                    control: control.clone(),
+                },
+            );
             Ok(Registered {
                 waits: self,
-                thread,
+                thread_key,
                 old_mask,
             })
         }
@@ -112,8 +126,8 @@ mod unix {
         pub fn close(&self) {
             let mut state = self.state.lock().unwrap();
             state.closed = true;
-            for control in state.active.values() {
-                control.aborted.store(true, Ordering::SeqCst);
+            for wait in state.active.values() {
+                wait.control.aborted.store(true, Ordering::SeqCst);
             }
             self.changed.notify_one();
         }
@@ -125,9 +139,10 @@ mod unix {
                     return;
                 }
                 let mut pending = false;
-                for (&thread, control) in &state.active {
-                    if control.aborted.load(Ordering::SeqCst) {
+                for wait in state.active.values_mut() {
+                    if wait.control.aborted.load(Ordering::SeqCst) {
                         pending = true;
+                        let thread = *wait.thread.get_mut() as libc::pthread_t;
                         // SAFETY: registration cannot be dropped (nor the registered thread exit) while we hold
                         // its mutex. The signal handler does not touch shared memory.
                         unsafe { libc::pthread_kill(thread, SIGNAL) };
@@ -152,8 +167,8 @@ mod unix {
             let mut state = self.waits.state.lock().unwrap();
             let cancelled = state
                 .active
-                .remove(&self.thread)
-                .is_some_and(|control| control.aborted.load(Ordering::SeqCst));
+                .remove(&self.thread_key)
+                .is_some_and(|wait| wait.control.aborted.load(Ordering::SeqCst));
             // SAFETY: restore the mask on the same thread that installed it, after excluding further signals to
             // this operation. pthread_sigmask delivers any pending unblocked signal before returning.
             unsafe {

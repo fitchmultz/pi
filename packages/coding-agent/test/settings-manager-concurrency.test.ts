@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -137,6 +137,55 @@ describe("concurrent settings writers", () => {
 			"test/local": "medium",
 		});
 		expect(lockfile.checkSync(settingsPath)).toBe(false);
+	});
+
+	// PIF-491
+	it("bounds a burst behind a live settings lock and lets the other scope finish", async () => {
+		const manager = SettingsManager.create(cwd, agentDir);
+		const abandonedProjectLock = join(cwd, ".pi", "settings.json.lock");
+		mkdirSync(abandonedProjectLock, { recursive: true });
+		// The final attempt must reclaim an abandoned lock even if the queue used up the wait budget.
+		const abandonedMtime = new Date(Date.now() - 1000);
+		utimesSync(abandonedProjectLock, abandonedMtime, abandonedMtime);
+		const release = lockfile.lockSync(settingsPath, { realpath: false });
+		const lockPath = `${settingsPath}.lock`;
+		const initialMtime = statSync(lockPath).mtimeMs;
+		const models = Array.from({ length: 32 }, (_, index) => `model-${index}`);
+		for (const model of models) {
+			manager.setModelThinkingLevel("test", model, "high");
+		}
+		manager.setProjectSkillPaths(["skill.ts"]);
+		const flush = manager.flush();
+		const timeout = new AbortController();
+		try {
+			const outcome = await Promise.race([
+				flush.then(() => "flushed"),
+				sleep(15_000, "timed out", { ref: false, signal: timeout.signal }),
+			]);
+			// The process really refreshed the dependency's lock during the wait.
+			expect(statSync(lockPath).mtimeMs).toBeGreaterThan(initialMtime);
+			expect(outcome).toBe("flushed");
+			expect(SettingsManager.create(cwd, agentDir).getProjectSettings().skills).toEqual(["skill.ts"]);
+			const errors = manager.drainErrors();
+			expect(errors.length).toBeGreaterThan(0);
+			for (const error of errors) {
+				expect(error).toMatchObject({ scope: "global", path: settingsPath, error: { code: "ELOCKED" } });
+			}
+			await expect(manager.flushWorkingSession()).rejects.toThrow("Lock file is already being held");
+			expect(SettingsManager.create(cwd, agentDir).getAllModelThinkingLevels()).toEqual({});
+		} finally {
+			timeout.abort();
+			release();
+			await flush;
+		}
+
+		manager.setTheme("light");
+		await manager.flushWorkingSession();
+		const saved = SettingsManager.create(cwd, agentDir);
+		expect(saved.getTheme()).toBe("light");
+		expect(saved.getAllModelThinkingLevels()).toEqual(
+			Object.fromEntries(models.map((model) => [`test/${model}`, "high"])),
+		);
 	});
 
 	it("returns the same committed ID to processes that started without one", async () => {
