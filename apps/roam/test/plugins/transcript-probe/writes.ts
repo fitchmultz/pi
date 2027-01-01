@@ -20,11 +20,64 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { conversationId, conversationKey, type InputAuthor, inputDraft } from "@earendil-works/pi-roam/v1/harness";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
-import { LiveDoc, ROOT_CONVERSATION_ID, recordUsage, type Tx } from "@earendil-works/pi-roam/v1/worker";
+import { defineTask, LiveDoc, ROOT_CONVERSATION_ID, recordUsage, type Tx } from "@earendil-works/pi-roam/v1/worker";
 import { ProbeNote, type TranscriptProbe } from "./contract.ts";
 
 /** The main conversation. */
 const MAIN = ROOT_CONVERSATION_ID;
+
+type Outcome =
+	| { readonly kind: "aborted"; readonly text: string; readonly at: number }
+	| { readonly kind: "model_error"; readonly detail: string; readonly at: number };
+
+/** A task-scoped commit gives the assistant entry and the conversation outcome the same real task id. */
+export const RunOutcome = defineTask<Outcome, { phase: "settle" }, null>({
+	name: "transcript-probe.run-outcome",
+	version: 1,
+	initial: () => ({ phase: "settle" }),
+	phases: {
+		settle: ({ input }, runtime, context) =>
+			runtime.commit(async (tx) => {
+				const live = await tx.doc(LiveDoc, MAIN);
+				delete live.run;
+				delete live.generation;
+				live.runFailure = {
+					taskId: runtime.taskId,
+					inputs: [],
+					reason: input.kind,
+					...(input.kind === "model_error" ? { detail: input.detail } : {}),
+				};
+				await tx.appendEntry(AssistantEntry, MAIN, {
+					model: [
+						input.kind === "model_error"
+							? { ...answer("", input.at), stopReason: "error", errorMessage: input.detail }
+							: { ...answer(input.text, input.at), stopReason: "aborted" },
+					],
+				});
+				return {
+					status: "terminal",
+					outcome:
+						input.kind === "model_error"
+							? { status: "failed", error: { message: input.detail, detail: { reason: input.kind } } }
+							: { status: "aborted" },
+				};
+			}, context),
+	},
+	abort: (_task, runtime, context) =>
+		runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+});
+
+async function recordOutcome(harness: Harness, input: Outcome, context: Context): Promise<null> {
+	const task = await harness.commit(
+		(tx) => tx.createTask(RunOutcome, input, { conversationId: MAIN, ownership: { kind: "conversation" } }),
+		context,
+	);
+	const settled = await harness.waitForTask(task, context);
+	const expected = input.kind === "aborted" ? "aborted" : "failed";
+	if (settled.state.outcome.status !== expected)
+		throw new Error(`Expected a ${expected} transcript task; got ${settled.state.outcome.status}`);
+	return null;
+}
 
 /** What the writes do: `TranscriptProbe`'s methods but `letAnswer` (the probe's model's, on its worker). */
 export type ProbeWrites = Omit<Implementation<typeof TranscriptProbe>, "letAnswer">;
@@ -289,7 +342,8 @@ export function probeWrites(durable: (context: Context) => Promise<Harness>, now
 			}, ctx);
 			return null;
 		},
-		stopped: async ({ text }, ctx) => {
+		stopped: async ({ text }, ctx) => recordOutcome(await durable(ctx), { kind: "aborted", text, at: now() }, ctx),
+		interrupted: async ({ text }, ctx) => {
 			await (await durable(ctx)).commit(
 				(tx) =>
 					tx.appendEntry(AssistantEntry, MAIN, {
@@ -299,16 +353,8 @@ export function probeWrites(durable: (context: Context) => Promise<Harness>, now
 			);
 			return null;
 		},
-		failed: async ({ error }, ctx) => {
-			await (await durable(ctx)).commit(
-				(tx) =>
-					tx.appendEntry(AssistantEntry, MAIN, {
-						model: [{ ...answer("", now()), stopReason: "error" as const, errorMessage: error }],
-					}),
-				ctx,
-			);
-			return null;
-		},
+		failed: async ({ error }, ctx) =>
+			recordOutcome(await durable(ctx), { kind: "model_error", detail: error, at: now() }, ctx),
 		note: async ({ from, text }, ctx) => {
 			await (await durable(ctx)).commit(async (tx) => {
 				await tx.appendEntry(ProbeNote, MAIN, { data: { from, text } });

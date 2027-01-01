@@ -14,7 +14,7 @@ import {
 	toToolDeclaration,
 	type UserMessage,
 } from "@earendil-works/pi-ai";
-import { runAgentLoop, runAgentLoopContinue } from "./agent-loop.ts";
+import { runAgentLoop, runAgentLoopContinue, type SelectedInput } from "./agent-loop.ts";
 import { getDefaultStreamFn } from "./stream-fn.ts";
 import type {
 	AfterToolCallContext,
@@ -154,6 +154,7 @@ export interface AgentOptions {
 
 class PendingMessageQueue {
 	private messages: AgentMessage[] = [];
+	private readonly selections = new Set<{ messages: AgentMessage[]; committed: number }>();
 	public mode: QueueMode;
 
 	constructor(mode: QueueMode) {
@@ -181,11 +182,38 @@ class PendingMessageQueue {
 		return first ? [first] : [];
 	}
 
-	drain(): AgentMessage[] {
-		const drained = this.peek();
-		this.messages = this.messages.slice(drained.length);
-		return drained;
+	take(): SelectedInput | undefined {
+		const messages = this.peek();
+		if (messages.length === 0) return undefined;
+		this.messages = this.messages.slice(messages.length);
+		const selection = { messages, committed: 0 };
+		this.selections.add(selection);
+		return {
+			messages,
+			commit: () => {
+				selection.committed++;
+				if (selection.committed === messages.length) this.selections.delete(selection);
+			},
+			restore: () => {
+				if (!this.selections.delete(selection)) return;
+				this.prepend(messages.slice(selection.committed));
+				this.onRestore?.();
+			},
+		};
 	}
+
+	selectedUserMessages(): UserMessage[] {
+		const selected: UserMessage[] = [];
+		for (const { messages, committed } of this.selections) {
+			for (let i = committed; i < messages.length; i++) {
+				const message = messages[i];
+				if (message.role === "user") selected.push(message);
+			}
+		}
+		return selected;
+	}
+
+	onRestore?: () => void;
 
 	/** Async preparation may have outlived a withdrawal or a normal queue poll. */
 	submit(batch: UserMessage[], send: () => boolean): boolean {
@@ -194,7 +222,7 @@ class PendingMessageQueue {
 		return true;
 	}
 
-	prepend(batch: UserMessage[]): void {
+	prepend(batch: AgentMessage[]): void {
 		this.messages = [...batch, ...this.messages];
 	}
 
@@ -318,6 +346,7 @@ export class Agent {
 		this.prepareNextTurn = runtimeOptions.prepareNextTurn;
 		this.prepareNextTurnWithContext = runtimeOptions.prepareNextTurnWithContext;
 		this.steeringQueue = new PendingMessageQueue(runtimeOptions.steeringMode ?? "one-at-a-time");
+		this.steeringQueue.onRestore = () => this.wakeSteering();
 		this.followUpQueue = new PendingMessageQueue(runtimeOptions.followUpMode ?? "one-at-a-time");
 		this.sessionId = runtimeOptions.sessionId;
 		this.thinkingBudgets = runtimeOptions.thinkingBudgets;
@@ -405,6 +434,14 @@ export class Agent {
 		return [...this.submissions.values()].flatMap(({ queued, committed }) => queued.slice(committed));
 	}
 
+	/** @internal Exact user prompts held for the next request but neither started nor sent to a provider. */
+	getSelectedUserMessages(): { steering: UserMessage[]; followUp: UserMessage[] } {
+		return {
+			steering: this.steeringQueue.selectedUserMessages(),
+			followUp: this.followUpQueue.selectedUserMessages(),
+		};
+	}
+
 	/** Queue a correction for the active response if supported, otherwise for the next turn. */
 	steer(message: AgentMessage): void {
 		this.beforeMutation?.();
@@ -487,12 +524,18 @@ export class Agent {
 		return this.signal?.aborted ? undefined : this.pendingRequestInput?.peek();
 	}
 
-	/** @internal Admit late steering once after automatic request-preflight compaction commits. */
+	/** @internal Journal one steering batch before preparing the request after a committed cut. */
+	async preparePendingRequestSteering(): Promise<readonly AgentMessage[]> {
+		const input = this.pendingRequestInput;
+		return input?.kind === "preflight" ? await input.take("prepare") : [];
+	}
+
+	/** @internal Close request admission and journal any remaining eligible steering. */
 	async admitPendingRequestSteering(): Promise<readonly AgentMessage[]> {
 		const input = this.pendingRequestInput;
-		if (input?.kind !== "preflight") return [];
+		if (input?.kind !== "preflight" || this.signal?.aborted) return [];
 		this.pendingRequestInput = undefined;
-		return await input.admit();
+		return await input.take("admit");
 	}
 
 	restoreQueuedMessages(queues: { steering: AgentMessage[]; followUp: AgentMessage[] }): void {
@@ -562,15 +605,9 @@ export class Agent {
 		}
 
 		if (mode === "queued" || this._state.messages.at(-1)?.role === "assistant") {
-			const queuedSteering = this.steeringQueue.drain();
-			if (queuedSteering.length > 0) {
-				await this.runPromptMessages(queuedSteering, "steering");
-				return;
-			}
-
-			const queuedFollowUps = this.followUpQueue.drain();
-			if (queuedFollowUps.length > 0) {
-				await this.runPromptMessages(queuedFollowUps, "followUp");
+			const queued = this.steeringQueue.take() ?? this.followUpQueue.take();
+			if (queued) {
+				await this.runPromptMessages([], queued);
 				return;
 			}
 
@@ -599,12 +636,12 @@ export class Agent {
 		return [{ role: "user", content: [{ type: "text", text: input }, ...attachments], timestamp: Date.now() }];
 	}
 
-	private async runPromptMessages(messages: AgentMessage[], initialQueue?: "steering" | "followUp"): Promise<void> {
+	private async runPromptMessages(messages: AgentMessage[], initial?: SelectedInput): Promise<void> {
 		await this.runWithLifecycle(async (signal) => {
 			await runAgentLoop(
 				messages,
 				this.createContextSnapshot(),
-				this.createLoopConfig(initialQueue),
+				this.createLoopConfig(initial),
 				(event) => this.processEvents(event),
 				signal,
 				this.streamFunction,
@@ -631,8 +668,7 @@ export class Agent {
 		};
 	}
 
-	private createLoopConfig(initialQueue?: "steering" | "followUp"): Parameters<typeof runAgentLoop>[2] {
-		let initialSteeringSelected = initialQueue === "steering";
+	private createLoopConfig(initial?: SelectedInput): Parameters<typeof runAgentLoop>[2] {
 		return {
 			model: this._state.model,
 			reasoning: this._state.thinkingLevel === "off" ? undefined : this._state.thinkingLevel,
@@ -672,23 +708,15 @@ export class Agent {
 			convertToLlm: this.convertToLlm,
 			transformContext: this.transformContext,
 			getApiKey: this.getApiKey,
-			getSteeringMessages: async () => {
-				if (initialSteeringSelected) {
-					initialSteeringSelected = false;
-					// In all mode, include any steering queued by the awaited startup handlers.
-					if (this.steeringQueue.mode === "one-at-a-time" || this.signal?.aborted) return [];
-				}
-				return this.steeringQueue.drain();
+			queues: {
+				initial,
+				steering: (slot) =>
+					slot === "first" || this.steeringQueue.mode === "all" ? this.steeringQueue : undefined,
+				followUp: this.followUpQueue,
+				setPendingInput: (input) => {
+					this.pendingRequestInput = input;
+				},
 			},
-			initialQueue,
-			steeringForSlot: (slot) =>
-				(slot === "first" || this.steeringQueue.mode === "all") && this.steeringQueue.hasItems()
-					? this.steeringQueue
-					: undefined,
-			setPendingRequestInput: (input) => {
-				this.pendingRequestInput = input;
-			},
-			getFollowUpMessages: async () => this.followUpQueue.drain(),
 		};
 	}
 

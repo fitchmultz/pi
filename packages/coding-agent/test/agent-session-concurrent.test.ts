@@ -7,16 +7,12 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Agent } from "@earendil-works/pi-agent-core";
-import {
-	type AssistantMessage,
-	createAssistantMessageEventStream,
-	type ImageContent,
-	type TextContent,
-} from "@earendil-works/pi-ai/compat";
+import { type AssistantMessage, createAssistantMessageEventStream } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentSession } from "../src/core/agent-session.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
+import type { ExtensionAPI } from "../src/core/extensions/types.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import {
@@ -58,7 +54,6 @@ describe("AgentSession concurrent prompt guard", () => {
 	});
 
 	afterEach(async () => {
-		delete (globalThis as typeof globalThis & { testExtensionApi?: unknown }).testExtensionApi;
 		delete (globalThis as typeof globalThis & { testCommandRuns?: unknown }).testCommandRuns;
 		if (session) {
 			await session.abort();
@@ -159,10 +154,11 @@ describe("AgentSession concurrent prompt guard", () => {
 		expect(session.pendingMessageCount).toBe(1);
 	});
 
-	it("should queue extension-origin steering messages while streaming", async () => {
+	it("retains extension steering through Stop and sends it on the next prompt", async () => {
 		const model = claudeSonnet45;
-		let abortSignal: AbortSignal | undefined;
-		let sawSteeringMessage = false;
+		const steering = "Steer from extension";
+		const nextPrompt = "Continue after Stop";
+		const requests: string[][] = [];
 		let lastInputSource: string | undefined;
 		const queueEvents: Array<{ steering: readonly string[]; followUp: readonly string[] }> = [];
 
@@ -174,38 +170,34 @@ describe("AgentSession concurrent prompt guard", () => {
 				tools: [],
 			},
 			streamFn: (_model, context, options) => {
-				abortSignal = options?.signal;
+				const userTexts = context.messages.flatMap((message) => {
+					if (message.role !== "user") return [];
+					const { content } = message;
+					return [
+						typeof content === "string"
+							? content
+							: content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+					];
+				});
+				requests.push(userTexts);
 				const stream = createAssistantMessageEventStream();
+				const firstRequest = requests.length === 1;
 				queueMicrotask(() => {
-					const userTexts = context.messages
-						.filter((message) => message.role === "user")
-						.map((message) => {
-							if (typeof message.content === "string") {
-								return message.content;
-							}
-							return message.content
-								.filter((part): part is TextContent | ImageContent => typeof part === "object" && part !== null)
-								.filter((part): part is TextContent => part.type === "text")
-								.map((part) => part.text)
-								.join("\n");
-						});
-
-					if (userTexts.includes("Steer from extension")) {
-						sawSteeringMessage = true;
-						stream.push({ type: "start", partial: createAssistantMessage("") });
+					stream.push({ type: "start", partial: createAssistantMessage("") });
+					if (!firstRequest) {
 						stream.push({ type: "done", reason: "stop", message: createAssistantMessage("Steered") });
 						return;
 					}
 
-					stream.push({ type: "start", partial: createAssistantMessage("") });
-					const checkAbort = () => {
-						if (abortSignal?.aborted) {
-							stream.push({ type: "error", reason: "aborted", error: createAssistantMessage("Aborted") });
-						} else {
-							setTimeout(checkAbort, 5);
-						}
-					};
-					checkAbort();
+					const abort = () =>
+						stream.push({
+							type: "error",
+							reason: "aborted",
+							error: { ...createAssistantMessage("Aborted"), stopReason: "aborted" },
+						});
+					const signal = options?.signal;
+					if (signal?.aborted) abort();
+					else signal?.addEventListener("abort", abort, { once: true });
 				});
 				return stream;
 			},
@@ -217,11 +209,10 @@ describe("AgentSession concurrent prompt guard", () => {
 		const modelRegistry = await createModelRegistry(authStorage, tempDir);
 		await authStorage.modify("anthropic", async () => ({ type: "api_key", key: "test-key" }));
 
+		const extension = Promise.withResolvers<ExtensionAPI>();
 		const extensionsResult = await createTestExtensionsResult([
 			(pi) => {
-				(globalThis as typeof globalThis & { testExtensionApi?: unknown }).testExtensionApi = pi;
-			},
-			(pi) => {
+				extension.resolve(pi);
 				pi.on("input", async (event) => {
 					lastInputSource = event.source;
 				});
@@ -243,26 +234,23 @@ describe("AgentSession concurrent prompt guard", () => {
 		});
 
 		await startPrompt();
-
-		const pi = (
-			globalThis as typeof globalThis & {
-				testExtensionApi?: {
-					sendUserMessage: (content: string, options?: { deliverAs?: "steer" | "followUp" }) => void;
-				};
-			}
-		).testExtensionApi;
-		expect(pi).toBeDefined();
-
-		pi!.sendUserMessage("Steer from extension", { deliverAs: "steer" });
-		await expect.poll(() => session.pendingMessageCount).toBe(1);
-		expect(session.getSteeringMessages()).toContain("Steer from extension");
+		const pi = await extension.promise;
+		const accepted = Promise.withResolvers<string>();
+		pi.sendUserMessage(steering, { deliverAs: "steer", onResult: accepted.resolve });
+		expect(await accepted.promise).toBe("queued");
+		expect(session.pendingMessageCount).toBe(1);
+		expect(session.getSteeringMessages()).toEqual([steering]);
 		expect(lastInputSource).toBe("extension");
-		expect(queueEvents.some((event) => event.steering.includes("Steer from extension"))).toBe(true);
+		expect(queueEvents).toContainEqual({ steering: [steering], followUp: [] });
 
 		await session.abort();
 		await firstPrompt;
+		expect(requests).toEqual([["First message"]]);
+		expect(session.getSteeringMessages()).toEqual([steering]);
 
-		expect(sawSteeringMessage).toBe(true);
+		await session.prompt(nextPrompt);
+		expect(requests).toEqual([["First message"], ["First message", nextPrompt, steering]]);
+		expect(session.getSteeringMessages()).toEqual([]);
 	});
 
 	it("should allow prompt() after previous completes", async () => {

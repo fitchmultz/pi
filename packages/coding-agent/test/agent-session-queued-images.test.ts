@@ -1,6 +1,7 @@
 import { deflateSync } from "node:zlib";
 import type { ImageContent, InputContent, TextContent } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import type { QueuedPrompt } from "../src/core/agent-session.ts";
 import { createHarness, type Harness } from "./test-harness.ts";
 
 function crc32(data: Buffer): number {
@@ -74,18 +75,74 @@ describe("AgentSession queued message images", () => {
 			if (event.type === "turn_end" && faux.callCount === 2) await session.steer("diagram", [image]);
 		});
 		let drained = false;
+		let cleared: ReturnType<typeof session.clearQueue> | undefined;
 		session.subscribe((event) => {
 			if (event.type === "compaction_start" && event.reason === "threshold") {
 				drained = session.getQueuedUserPrompts().steering.length === 0;
-				session.clearQueue("user");
+				cleared = session.clearQueue("user");
 			}
 		});
 		await session.prompt("trigger compaction");
 		expect(drained).toBe(true);
+		expect(cleared).toEqual({ steering: [], followUp: [] });
 		const content = persistedUserContent(harness, "diagram");
 		expect((content[0] as TextContent).text).toContain("original 600x4000, displayed at 300x2000");
 		expect(faux.contexts.at(-1)?.messages.at(-1)).toMatchObject({ role: "user", content });
 	});
+
+	it.each(["steering", "followUp"] as const)(
+		"reclaims selected %s and its image on Escape (PSA-330)",
+		async (queue) => {
+			harness = await createHarness({
+				contextWindow: 10_000,
+				settings: { compaction: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 } },
+				responses: ["earlier", { text: "parent", usage: { input: 9_500 } }, "summary", "finished"],
+			});
+			const { session, faux } = harness;
+			const image: ImageContent = { type: "image", data: createPng(600, 4000), mimeType: "image/png" };
+			session.setSteeringMode("one-at-a-time");
+			session.setFollowUpMode("one-at-a-time");
+			await session.prompt("seed");
+			session.agent.subscribe(async (event) => {
+				if (event.type !== "turn_end" || faux.callCount !== 2) return;
+				if (queue === "steering") {
+					await session.steer("diagram", [image]);
+					await session.steer("editable");
+				} else {
+					await session.followUp("diagram", [image]);
+					await session.followUp("editable");
+				}
+			});
+			let stop: Promise<void> | undefined;
+			let sent: QueuedPrompt[] = [];
+			let draft: QueuedPrompt[] = [];
+			const unsubscribe = session.subscribe((event) => {
+				if (event.type !== "compaction_start" || event.reason !== "threshold") return;
+				sent = session.getSubmittedSteeringPrompts();
+				draft = session.getQueuedUserPrompts()[queue];
+				session.clearQueue();
+				stop = session.abort((restored) => draft.unshift(...restored));
+			});
+			await session.prompt("trigger compaction");
+			expect(stop).toBeDefined();
+			await stop;
+			unsubscribe();
+			expect(sent).toEqual([]);
+			expect(draft.map(({ text }) => text)).toEqual(["diagram", "editable"]);
+			expect(draft[0]?.attachments ?? draft[0]?.images).toEqual([image]);
+			expect(session.getQueuedUserPrompts()).toEqual({ steering: [], followUp: [] });
+			expect(session.pendingMessageCount).toBe(0);
+
+			const edited = draft.map(({ text }, index) => (index === 1 ? "revised" : text)).join("\n\n");
+			await session.prompt(edited, {
+				attachments: draft.flatMap((prompt) => prompt.attachments ?? prompt.images ?? []),
+			});
+			const content = persistedUserContent(harness, "diagram");
+			expect(content[0]).toMatchObject({ type: "text", text: expect.stringContaining("diagram\n\nrevised") });
+			expect(content.filter(({ type }) => type === "image")).toHaveLength(1);
+			expect(faux.contexts.at(-1)?.messages.at(-1)).toMatchObject({ role: "user", content });
+		},
+	);
 
 	// Regression test for #11738: queued messages skipped the image resize idle prompts get.
 	it("resizes images in steering, follow-up, and streaming prompt messages", async () => {

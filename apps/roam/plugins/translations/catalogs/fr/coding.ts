@@ -56,7 +56,7 @@ export const catalog = {
 		search: "Rechercher",
 		inbox: "Boîte de réception",
 		openInbox: "Ouvrir la boîte de réception",
-		showFiles: "Afficher les fichiers",
+		railThings: "Éléments dans la barre latérale",
 		railOptions: "Options de la barre latérale",
 		needsYou: "À traiter",
 		nextAttention: "Passer au prochain élément à traiter",

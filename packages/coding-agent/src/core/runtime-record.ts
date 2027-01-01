@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { getBuildInfo } from "../config.ts";
-import type { Extension, ExtensionMode, SessionStartEvent } from "./extensions/types.ts";
+import type { Extension, ExtensionMode, ManagedHost, SessionStartEvent } from "./extensions/types.ts";
 import { getLoadedCodeSources, type LoadedCodeSource, SourceFiles } from "./loaded-sources.ts";
 import type { ResourceLoader } from "./resource-loader.ts";
 import { getSourcePackageKey, hasPackageRoot, type SourceInfo, type SourceScope } from "./source-info.ts";
@@ -65,6 +65,29 @@ export interface RuntimeRecordData {
 	packages: RuntimeRecordPackage[];
 	extensions: RuntimeRecordExtension[];
 	contextFiles: RuntimeRecordContextFile[];
+}
+
+interface ManagedWorkerRuntime {
+	pid: number;
+	packageDir: string;
+	packages: Array<{ path: string; commit: string }>;
+}
+
+// Keep only the private projection until the managed restart control directory is ready.
+const managedWorkerRuntimes = new WeakMap<ManagedHost, ManagedWorkerRuntime>();
+
+export function captureManagedWorkerRuntime(host: ManagedHost, data: RuntimeRecordData): void {
+	managedWorkerRuntimes.set(host, {
+		pid: data.process.pid,
+		packageDir: data.build.package.path,
+		packages: data.packages.flatMap(({ path, commit }) => (commit === undefined ? [] : [{ path, commit }])),
+	});
+}
+
+export function takeManagedWorkerRuntime(host: ManagedHost): ManagedWorkerRuntime | undefined {
+	const data = managedWorkerRuntimes.get(host);
+	managedWorkerRuntimes.delete(host);
+	return data;
 }
 
 /** Describe what a session start runs with: this process and build, and what `resourceLoader` loaded. */

@@ -19,6 +19,7 @@
 // each case here then one run.
 
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -43,13 +44,14 @@ import {
 	PHONE,
 	pageWorld,
 	ROOT_CONVERSATION,
+	SHOTS,
 	TEST_MODEL_PROVIDER,
 	testModelProvider,
 	type Viewport,
 } from "@earendil-works/pi-roam/v1/testing";
 import type { ConversationView } from "@earendil-works/pi-roam/v1/worker";
-import { gatedFrames, gateFrames, releaseFrames } from "../../../test/page-tools.ts";
-import { ProbeProvider, TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
+import { gatedFrames, gateFrames, heldFrames, releaseFrames } from "../../../test/page-tools.ts";
+import { ProbeProvider, ProbeSteering, TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
 import { agentThingOf, asAgents } from "../../../test/sessions-server.ts";
 import { frames } from "../../../test/transcript-page.ts";
 
@@ -626,6 +628,56 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 					);
 				},
 			);
+
+			it("shows a live steer as sending, then lets the sender take it back if the offer is released", async () => {
+				const running = await runningSession(w.world, "Live steering");
+				const { page } = w.world;
+				const b = page.browser;
+				const steering = (action: "reserve" | "releaseOffer") =>
+					page.server.host.root(
+						async (ctx) => (await ctx.get(ProbeSteering, { session: running }))[action](ctx),
+						context,
+					);
+				const row = queuedRow("Queue revision");
+				await page.open(`/probe?session=${running}`);
+				await b.type("[data-message]", "Run while I review");
+				await b.click("[data-composer-send]");
+				await w.world.shows("[data-composer-stop]");
+				await b.type("[data-message]", "Queue revision");
+				await b.click("[data-composer-send]");
+				await b.wait(`${row}?.textContent.includes("Queued (steer)") === true`);
+				// The sender presses Edit before the provider reserves the input. Deliver the real browser call after
+				// reservation, while its row is still live and the worker cannot withdraw it.
+				await gateFrames(page, "");
+				try {
+					await takeBack(w.world, "Queue revision", "edit");
+					await gatedFrames(page);
+					assert.ok(
+						(await heldFrames(page)).some(({ kind }) => kind === "call"),
+						"the withdrawal is held",
+					);
+					await steering("reserve");
+				} finally {
+					await releaseFrames(page);
+				}
+				const notice = '[data-composer] [data-notice="negative"]';
+				await w.world.shows(notice);
+				if (process.env.PI_ROAM_SHOTS) await b.screenshot(join(SHOTS, `steer-reserved-${look.name}.png`));
+				assert.equal(await b.text(notice), "That message couldn't be taken back.");
+				assert.equal((await field(w.world)).trim(), "", "a failed withdrawal does not duplicate the input");
+				await b.wait(`${row}?.textContent.includes("Sending…") === true`);
+				assert.equal(await b.evaluate(`${row}.querySelectorAll("[data-transcript-action]").length`), 0);
+				await steering("releaseOffer");
+				await b.wait(`${row}?.textContent.includes("Queued (steer)") === true`);
+				if (process.env.PI_ROAM_SHOTS) await b.screenshot(join(SHOTS, `steer-released-${look.name}.png`));
+				if (look.viewport.phone) await takeBack(w.world, "Queue revision", "cancel");
+				else {
+					await b.evaluate(`${row}.querySelector('[data-transcript-action="cancel"]').focus()`);
+					await b.enter();
+				}
+				await b.wait(`${row} === undefined`);
+				await b.wait(`document.querySelector("[data-message]").innerText.trim() === "Queue revision"`);
+			});
 
 			it(
 				"/compact compacts the context for a holder of Configure: Compacting context…, then Context compacted; nothing sent",

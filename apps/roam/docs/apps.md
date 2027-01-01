@@ -183,8 +183,8 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
   bar (`useSharedPhoneBar()`), Coding gives the bar its sidebar button through `usePhoneNavigation` instead.
   The button goes before the host's switcher.
 - **The rail's foot** (`coding/rail-foot.tsx`) holds Settings and the desktop's Collapse or Expand control.
-  **Home** and the **Show files** choices are in Rail options at the top, also in the compact rail.
-  Show files sets the rail's stored display choice (`coding/rail-switches.ts`): Hide things, Show content, or Show
+  **Home** and the **Things in sidebar** choices are in Rail options at the top, also in the compact rail.
+  Things in sidebar sets the rail's stored display choice (`coding/rail-switches.ts`): Hide things, Show content, or Show
   all things. Custom `RailFootView` replacements can still draw the model's Inbox control and things switch.
 - **Needs you** (`coding/rail-inbox.tsx`) sits at the top of the rail, including the compact rail. It opens a
   sheet with sessions waiting for input and the signed-in person's actionable requests. The count updates live.

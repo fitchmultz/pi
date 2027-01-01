@@ -3,15 +3,15 @@ import type { Api, AssistantMessage, Model, Message as ProviderMessage, ToolCall
 import { resolveProviderSummary } from "@earendil-works/pi-ai/provider-summary";
 import {
 	calculateReplayContextTokens,
-	hasValidContextUsagePrefix,
+	getAssistantContextUsageTokens,
 	matchesContextModel,
 	projectToolBudget,
 	REPLAY_MULTIPLIER,
 	replayTokens,
-	calculateContextTokens as usageTokens,
 	withoutContextUsageAnchor,
 } from "@earendil-works/pi-ai/utils/estimate";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import { isSkippedAssistantTurn } from "@earendil-works/pi-ai/utils/transform-messages";
 import { equal } from "@earendil-works/pi-schema";
 import { CompactionEntry, readProviderSummary, SystemEntry } from "../entries.ts";
 import { idFromNumber } from "../ids.ts";
@@ -358,8 +358,7 @@ export function estimateContext(view: ContextView, extra: readonly Message[], mo
 	const provider = model?.underlyingProvider ?? model?.provider;
 	const isReceipt = (message: Message | undefined) =>
 		message?.role === "assistant" &&
-		hasValidContextUsagePrefix(message) &&
-		usageTokens(message.usage) > 0 &&
+		getAssistantContextUsageTokens(message) > 0 &&
 		(!model || matchesContextModel(message, model));
 	const anchor = view.messages.findLastIndex(isReceipt);
 	const { messages, receiptIndex, trailing } = projectContextBudget(
@@ -374,13 +373,19 @@ export function estimateContext(view: ContextView, extra: readonly Message[], mo
 	const options = model ? { model } : undefined;
 	const tokens =
 		measured?.role === "assistant"
-			? usageTokens(measured.usage) + replayTokens(measured, model, provider) * REPLAY_MULTIPLIER
+			? getAssistantContextUsageTokens(measured) +
+				(isReplayedMessage(measured) ? replayTokens(measured, model, provider) * REPLAY_MULTIPLIER : 0)
 			: 0;
 	return (
 		tokens +
-		calculateReplayContextTokens(messages.slice(from).map(forEstimate), options) +
-		calculateReplayContextTokens(trailing.map(forEstimate), options)
+		calculateReplayContextTokens(messages.slice(from).filter(isReplayedMessage).map(forEstimate), options) +
+		calculateReplayContextTokens(trailing.filter(isReplayedMessage).map(forEstimate), options)
 	);
+}
+
+/** Keep usage-only attempts in the committed view; they are absent from native replay. */
+export function isReplayedMessage(message: Message): boolean {
+	return message.role !== "assistant" || !isSkippedAssistantTurn(message);
 }
 
 function projectContextBudget(

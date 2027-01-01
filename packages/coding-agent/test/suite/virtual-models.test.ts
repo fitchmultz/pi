@@ -36,7 +36,7 @@ describe("AgentSession virtual models", () => {
 		for (const harness of harnesses.splice(0)) harness.cleanup();
 	});
 
-	async function createRoutedHarness(route: Route = defaultRoute, options: HarnessOptions = {}) {
+	async function createRoutedHarness(route: Route = defaultRoute, options: HarnessOptions = {}, contextWindow = 1000) {
 		const requests: ModelRouteRequest[] = [];
 		const harness = await createHarness({
 			...options,
@@ -53,7 +53,7 @@ describe("AgentSession virtual models", () => {
 						id: "auto",
 						name: "Auto",
 						thinkingLevels: ["low", "high"],
-						contextWindow: 1000,
+						contextWindow,
 						input: ["text", "image", "video"],
 						route(request, ctx) {
 							requests.push(request);
@@ -330,6 +330,65 @@ describe("AgentSession virtual models", () => {
 		expect(dispatched()).toEqual(["faux/large:high", "faux/small:off"]);
 	});
 
+	it.each(["before dispatch", "after reply"] as const)(
+		"uses the routed model's compaction settings %s",
+		async (when) => {
+			let remainingTokens: number | undefined;
+			const { harness } = await createRoutedHarness(defaultRoute, {
+				models: [
+					{ id: "small", contextWindow: 12_000 },
+					{ id: "large", contextWindow: 50_000, reasoning: true },
+				],
+				settings: {
+					compaction: {
+						keepRecentTokens: 1,
+						reserveTokens: 0,
+						modelOverrides: {
+							"router/auto": { reserveTokens: 100, keepRecentTokens: 50_000 },
+							"faux/small": { reserveTokens: 9_000, keepRecentTokens: 1 },
+						},
+					},
+				},
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
+							compaction: { summary: "compacted", firstKeptEntryId, tokensBefore },
+						}));
+						pi.on("session_compact", (event) => {
+							event.beforeRequest?.((admission) => {
+								remainingTokens = admission.remainingTokens;
+							});
+						});
+					},
+				],
+			});
+			const providerRequests: Array<{ compacted: boolean; remainingTokens: number | undefined }> = [];
+			harness.setResponses([
+				fauxAssistantMessage(when === "before dispatch" ? "x".repeat(16_000) : "seeded"),
+				(context) => {
+					providerRequests.push({
+						compacted: context.messages.some((message) => getMessageText(message).includes("compacted")),
+						remainingTokens,
+					});
+					return fauxAssistantMessage(when === "after reply" ? "x".repeat(16_000) : "done");
+				},
+			]);
+			await harness.session.prompt("seed");
+			harness.session.setThinkingLevel("low");
+			await harness.session.prompt("continue");
+
+			if (when === "before dispatch") {
+				expect(providerRequests).toEqual([{ compacted: true, remainingTokens: expect.any(Number) }]);
+				expect(remainingTokens).toBeGreaterThan(0);
+				expect(remainingTokens).toBeLessThan(3_000);
+			} else {
+				expect(providerRequests).toEqual([{ compacted: false, remainingTokens: undefined }]);
+				expect(harness.eventsOfType("compaction_end").map((event) => event.result?.summary)).toEqual(["compacted"]);
+			}
+			expect(harness.session.model?.id).toBe("auto");
+		},
+	);
+
 	it.each([
 		{ mode: "all", earlier: false },
 		{ mode: "all", earlier: true },
@@ -395,6 +454,7 @@ describe("AgentSession virtual models", () => {
 
 	it("routes a late preflight clip as user input and saves only the final route state (PSA-329)", async () => {
 		const clip: VideoContent = { type: "video", data: "dmlkZW8=", mimeType: "video/mp4", durationSec: 1 };
+		let admission: { model: string | undefined; remainingTokens: number | undefined } | undefined;
 		const route: Route = (request, ctx) => {
 			const hasClip = request.messages.some(
 				(message) =>
@@ -420,7 +480,10 @@ describe("AgentSession virtual models", () => {
 					pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
 						compaction: { summary: "compacted", firstKeptEntryId, tokensBefore },
 					}));
-					pi.on("session_compact", async () => {
+					pi.on("session_compact", async (event, ctx) => {
+						event.beforeRequest?.(({ remainingTokens }) => {
+							admission = { model: ctx.getContextModel?.()?.id, remainingTokens };
+						});
 						await harness.session.prompt("Also inspect this clip", {
 							streamingBehavior: "steer",
 							attachments: [clip],
@@ -457,6 +520,8 @@ describe("AgentSession virtual models", () => {
 		]);
 		expect(dispatched).toBe("large");
 		expect(attachment).toContainEqual(clip);
+		expect(admission?.model).toBe("large");
+		expect(admission?.remainingTokens).toBeGreaterThan(1000);
 	});
 
 	it("projects the session once per request under a virtual selection", async () => {
@@ -474,6 +539,97 @@ describe("AgentSession virtual models", () => {
 		expect(projections).toHaveBeenCalledTimes(3);
 		expect(accountingProjections).toHaveBeenCalledTimes(1);
 	});
+
+	it.each(["input hook", "message_start"] as const)(
+		"admits steering that finishes its %s before a routed request after compaction (PSA-330)",
+		async (source) => {
+			const input = Promise.withResolvers<void>();
+			const firstProvider = Promise.withResolvers<void>();
+			const errors = vi.fn();
+			const admission: string[][] = [];
+			const { harness } = await createRoutedHarness(
+				(_request, ctx) => ({ model: ctx.modelRegistry.find("faux", "small")!, thinkingLevel: "off" }),
+				{
+					models: [{ id: "small", contextWindow: 4000, maxTokens: 200 }],
+					settings: { compaction: { keepRecentTokens: 100, reserveTokens: 500 } },
+					extensionFactories: [
+						(pi) => {
+							pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
+								compaction: { summary: "summary", firstKeptEntryId, tokensBefore },
+							}));
+							pi.on("session_compact", async (event) => {
+								event.beforeRequest?.(({ pendingMessages }) => {
+									admission.push(pendingMessages.map(getMessageText));
+									pi.sendMessage(
+										{ customType: "report", content: "ready report", display: false },
+										{ deliverAs: "steer" },
+									);
+								});
+								if (source === "message_start") {
+									event.beforeRequest?.(async () => {
+										await firstProvider.promise;
+										throw new Error("admission observer failed");
+									});
+								}
+								if (source === "input hook") {
+									pi.sendUserMessage("late correction", { deliverAs: "steer" });
+								} else {
+									await harness.session.steer("selected correction");
+								}
+							});
+							pi.on("input", async (event) => {
+								if (source === "input hook" && event.text === "late correction") await input.promise;
+								return { action: "continue" };
+							});
+							pi.on("message_start", async (event) => {
+								if (source === "message_start" && getMessageText(event.message) === "selected correction") {
+									await harness.session.steer("late correction");
+								}
+							});
+						},
+					],
+				},
+				200_000,
+			);
+			const model = harness.session.model!;
+			harness.sessionManager.appendMessage({ role: "user", content: "seed", timestamp: 1 });
+			harness.sessionManager.appendMessage({
+				...fauxAssistantMessage("x".repeat(14_000)),
+				api: model.api,
+				provider: model.provider,
+				model: model.id,
+			});
+			harness.session.agent.state.messages = harness.sessionManager.buildSessionProjection().messages;
+			harness.session.setSteeringMode("all");
+			await harness.session.bindExtensions({ onError: errors });
+			harness.session.subscribe((event) => {
+				if (event.type === "compaction_end") input.resolve();
+			});
+			const requests: string[][] = [];
+			const record: FauxResponseStep = (context) => {
+				requests.push(context.messages.map(getMessageText));
+				firstProvider.resolve();
+				return fauxAssistantMessage("done");
+			};
+			harness.setResponses([record, record, record]);
+
+			await harness.session.prompt("new request");
+
+			expect(requests).toHaveLength(1);
+			expect(requests[0]?.slice(source === "input hook" ? -3 : -4)).toEqual(
+				source === "input hook"
+					? ["new request", "late correction", "ready report"]
+					: ["new request", "selected correction", "late correction", "ready report"],
+			);
+			expect(admission).toHaveLength(1);
+			if (source === "message_start") {
+				expect(admission).toEqual([["late correction"]]);
+				expect(errors).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({ event: "session_compact", error: "admission observer failed" }),
+				);
+			}
+		},
+	);
 
 	it("stores router state on the branch and passes it to later requests", async () => {
 		const states: unknown[] = [];

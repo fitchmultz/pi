@@ -40,6 +40,17 @@ async function splitAndJoin(page: ComponentPage, first: string, second: string):
 	});
 }
 
+await it("names a single desktop session region after its live title", async () => {
+	const { page, deployFix } = await codingPage({ viewport: DESKTOP }, (world) => ({
+		address: at([world.pi, world.p3, world.deployFix]),
+	}));
+	await present(`[data-coding-session="${deployFix}"]`);
+	await page.loaded();
+	page.screen.getByRole("region", { name: /^Deploy fix(?: · |$)/ });
+	await page.things.renameWorkspace({ workspace: deployFix, name: "Review release" });
+	await page.screen.findByRole("region", { name: /^Review release(?: · |$)/ });
+});
+
 await it("keeps the other session's draft and reading position while a close resolves its route", async () => {
 	const { page, pi, p3, deployFix, loose } = await codingPage({ viewport: DESKTOP, conversations: true }, (world) => ({
 		address: at([world.pi, world.p3, world.deployFix]),

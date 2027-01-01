@@ -187,6 +187,9 @@ describe("InteractiveMode pending user bash output", () => {
 			loadedResourcesContainer: new Container(),
 			chatContainer: new Container(),
 			pendingMessagesContainer,
+			pendingSummaryContainer: new Container(),
+			renderer: { mode: "regular" },
+			editorSubmissions: new Set(),
 			pendingBashComponents,
 			compactionQueuedMessages: [],
 			session: {

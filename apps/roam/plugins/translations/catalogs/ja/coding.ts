@@ -56,7 +56,7 @@ export const catalog = {
 		search: "検索",
 		inbox: "受信トレイ",
 		openInbox: "受信トレイを開く",
-		showFiles: "ファイルを表示",
+		railThings: "サイドバーのアイテム",
 		railOptions: "サイドバーのオプション",
 		needsYou: "要対応",
 		nextAttention: "次の要対応項目に移動",

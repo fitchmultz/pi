@@ -874,8 +874,8 @@ export const SAID_MAX = 1_000_000;
 export const Withdraw = obj({ item: int({ min: 1 }) });
 
 /**
- * What a withdrawal came to: `withdrawn`, out of the queue for good; `gone`, not queued (the run took it, or a
- * Stop withdrew it), so nothing changed.
+ * What a withdrawal came to: `withdrawn`, out of the queue for good; `gone`, it was no longer possible to take
+ * back (the run reserved or took it, or a Stop withdrew it), so nothing changed.
  */
 export const Withdrawal = oneOf("withdrawn", "gone");
 

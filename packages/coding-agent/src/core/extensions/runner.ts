@@ -1261,10 +1261,36 @@ export class ExtensionRunner {
 		ctx: ExtensionContext,
 		lifetime?: AbortSignal,
 	): Promise<unknown> {
-		const action = () =>
-			invokeHandler(extension, handler, event, this.scopeContext(ctx, extension.path), (error) =>
-				this.emitError(error),
-			);
+		const action = () => {
+			const invoke = (current: ExtensionEvent) =>
+				invokeHandler(extension, handler, current, this.scopeContext(ctx, extension.path), (error) =>
+					this.emitError(error),
+				);
+			if (event.type !== "session_compact") return invoke(event);
+			let register = event.beforeRequest;
+			if (!register) return invoke(event);
+			try {
+				return invoke({
+					...event,
+					get pendingMessages() {
+						return event.pendingMessages;
+					},
+					beforeRequest: (callback) =>
+						register?.((request) => {
+							try {
+								void Promise.resolve(callback(request)).catch((error) => {
+									this.reportHandlerError(extension, event, error);
+								});
+							} catch (error) {
+								this.reportHandlerError(extension, event, error);
+							}
+						}),
+				});
+			} finally {
+				// Only the synchronous invocation may register, even if this observer returns a promise.
+				register = undefined;
+			}
+		};
 		// Nested events (notably ui_prompt_start) have their own handlers, not
 		// permission to send on behalf of the settled handler that emitted them.
 		const invoke =

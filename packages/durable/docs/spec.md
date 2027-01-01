@@ -3318,7 +3318,10 @@ become stale because of a head.
 
 The first request after a blocking compaction places queued steers in `all`
 mode, in ID order, in the same commit that fixes the request cutoff. A queued
-write, including a reset, keeps those steers waiting for the ordinary boundary.
+write that can still be placed, including a reset or a head write targeting
+the active range start itself, keeps those steers waiting for the ordinary
+boundary. If all queued writes are stale, the commit settles them before
+placing the steers.
 This early placement never selects follow-ups or changes `one-at-a-time` mode.
 
 A head write, queued or placed at once, whose target is older than the start of
@@ -5816,13 +5819,14 @@ The run's inputs live in `pi.live.run`, not in the task input.
   the settings once. When the agent has no model or `models.getModel()` does
   not know it, the task fails with `no_model`. When it resumes with `overflow`
   and its compaction did not complete with an `entryId`, the run fails with
-  `model_error` and the overflow text as detail. When the committed model
+  `model_error` and the overflow text as detail. When the replayed model
   context does not end in a user message or tool results, system messages
-  aside (it is empty, or ends in an answer, as for a continue after one), the
-  run fails with `nothing_to_answer` before any section is rendered or request
-  sent. Only roles count: a `length` answer with only text ends the context,
-  while one with tool calls is followed by the error results synthesized for
-  its calls (section 2.1), so a continue answers those. Otherwise one commit appends
+  aside, the run fails with `nothing_to_answer` before any section is
+  rendered or request sent. A `length` stop with no visible reply or tool
+  call does not end the replayed context. A truncated text reply does, while
+  a truncated reply with tool calls is followed by the error results
+  synthesized for its calls (section 2.1), so a continue answers those.
+  Otherwise one commit appends
   the planned `pi.system` entry, if any, and moves to `request` with the new tail as
   `cutoff`, the agent's model and thinking level, and the settings' stream
   options. These stay fixed for this request attempt; a retry prepares again. `compacted` carries over to
@@ -5839,7 +5843,9 @@ The run's inputs live in `pi.live.run`, not in the task input.
   invalidates its usage; edits confined to the suffix do not. A replacement
   assistant's copied usage is not a new measurement. The estimate adds the
   measured usage to estimates of the messages after it and the planned system
-  message. Without an applicable measurement, it estimates the messages as
+  message. A length stop omitted from replay can measure its prompt, but its
+  billed output and reasoning signatures do not count toward the next request.
+  Without an applicable measurement, it estimates the messages as
   projected for the selected model, including the stand-in for an unreadable
   native summary. Both thresholds apply only when range selection finds a cut.
   - Above `contextWindow - reserveTokens`, the blocking threshold: instead of
@@ -6339,7 +6345,8 @@ conversation  { enabled: false }: no threshold or overflow compaction on any mod
 **Range selection** is a pure function of a `ContextView`, whose
 `contributions` give each active entry's model messages after every edit in the
 range (section 2.1, rules 4 and 9), including edits carried by older in-range
-markers, and the resolved `keepRecentTokens`.
+markers, and the resolved `keepRecentTokens`. A `length` stop omitted from
+replay adds no weight and does not start a cut or end a pending turn.
 
 1. Cut candidates are the non-marker entries whose contribution begins with a
    user or assistant message. Tool results and system entries are never

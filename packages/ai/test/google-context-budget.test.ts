@@ -49,7 +49,12 @@ const user: UserMessage = { role: "user", content: " cat".repeat(5_200), timesta
 const next: UserMessage = { role: "user", content: "Continue.", timestamp: 3 };
 const initial = normalizeContext({ messages: [start, user] });
 
-type InteractionReply = { reason: "length" | "toolUse"; usage: number; steps?: Interactions.Step[] };
+type InteractionReply = {
+	reason: "length" | "toolUse";
+	usage: number;
+	steps?: Interactions.Step[];
+	thinkingTokens?: number;
+};
 const interactionStatus = { length: "incomplete", toolUse: "requires_action" };
 
 async function capture<T extends Api>(
@@ -62,7 +67,7 @@ async function capture<T extends Api>(
 	const payloads: unknown[] = [];
 	const usage = reply?.usage ?? measured;
 	const output = reply?.reason === "length" ? 0 : 2;
-	const reasoning = reply?.steps?.some(({ type }) => type === "thought") === true ? 10 : 0;
+	const reasoning = reply?.thinkingTokens ?? (reply?.steps?.some(({ type }) => type === "thought") === true ? 10 : 0);
 	const event =
 		model.api === "google-interactions"
 			? {
@@ -249,6 +254,27 @@ describe("Google provider-visible tool budget", () => {
 			generation_config: { max_output_tokens: 8_192 },
 			tools: [{ name: newTool.name }],
 		});
+	});
+
+	it("does not spend next-request output room on omitted thinking from a length stop", async () => {
+		const model = {
+			...target("google-interactions", native, "google"),
+			contextWindow: 50_000,
+			maxTokens: 50_000,
+		};
+		const prompt = normalizeContext({ messages: [user] });
+		const thought = "Considered but not replayed.";
+		const truncated = await capture(streamInteractions, model, prompt, undefined, {
+			reason: "length",
+			usage: 45_000,
+			thinkingTokens: 20_000,
+			steps: [{ type: "thought", summary: [{ type: "text", text: thought }] }],
+		});
+		expect(truncated.result.usage).toMatchObject({ input: 25_000, output: 20_000, totalTokens: 45_000 });
+		const retry = normalizeContext({ messages: [...prompt.messages, truncated.result] });
+		const { payload } = await capture(streamInteractions, model, retry);
+		expect(payload).toMatchObject({ generation_config: { max_output_tokens: 20_904 } });
+		expect(JSON.stringify(payload)).not.toContain(thought);
 	});
 
 	it("revalidates an empty length receipt when the next user input restores a folded declaration", async () => {

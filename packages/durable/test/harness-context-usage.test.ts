@@ -11,6 +11,7 @@ import {
 	type UserMessage,
 } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { transformMessages } from "@earendil-works/pi-ai/utils/transform-messages";
 import {
 	type ContextEdit,
 	type ContextView,
@@ -25,11 +26,12 @@ import {
 	hook,
 	MemoryStorage,
 	matchesContextModel,
+	UsageDoc,
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import { describe, expect, it, vi } from "vitest";
 import { chatSetup, openChat, toolsNamed } from "./chat-support.ts";
-import { addSection, addTool } from "./harness-support.ts";
+import { addHooks, addSection, addTool } from "./harness-support.ts";
 import { context } from "./session-support.ts";
 
 const WINDOW = 272_000;
@@ -131,6 +133,72 @@ function measuredTokens(message: AssistantMessage): number {
 }
 
 describe("threshold compaction measures the active Durable context", () => {
+	// PSA-330: the meter and the next threshold check share the provider's replay, not its bill.
+	it.each(["prompt receipt", "output only"] as const)("does not budget omitted length output (%s)", async (usage) => {
+		const chat = await open();
+		try {
+			chat.setup.settings.compaction = { ...POLICY, reserveTokens: WINDOW - 300, keepRecentTokens: 120 };
+			if (usage === "output only") {
+				addHooks(chat.setup.registry, GenerationTask, {
+					afterResponse: (message) => {
+						if (message.stopReason === "length") {
+							message.usage = { ...message.usage, input: 0, totalTokens: message.usage.output };
+						}
+					},
+				});
+			}
+			const model = required(chat.setup.models.getModel("faux", "faux-1"));
+			const first = await turn(chat.root, text("first", 40));
+			const pending = text("pending", 40);
+			chat.replyOnce(
+				fauxAssistantMessage(
+					{ type: "thinking", thinking: text("discarded", 900), thinkingSignature: "opaque".repeat(100) },
+					{ stopReason: "length" },
+				),
+			);
+			const view = await turn(chat.root, pending);
+			const omitted = lastAssistant(view);
+			expect(omitted).toMatchObject({ stopReason: "length", usage: { output: 900 } });
+			const billed = await chat.harness.snapshot(UsageDoc, chat.root.id, context);
+			expect(billed?.models["faux/faux-1"]?.output).toBe(lastAssistant(first).usage.output + 900);
+			const next = await turn(chat.root, text("next", 80));
+			const sent = transformMessages(required(chat.requests.at(-1)), model);
+			expect(sent).toContainEqual(expect.objectContaining({ role: "user", content: pending }));
+			expect(sent).not.toContainEqual(expect.objectContaining({ role: "assistant", stopReason: "length" }));
+			expect(chat.summaries).toHaveLength(0);
+			expect(next.head).toBeUndefined();
+			expect(estimateContext(view, [], model)).toBe(
+				usage === "prompt receipt"
+					? omitted.usage.input
+					: measuredTokens(lastAssistant(first)) + calculateContextTokens([user(pending)], { model }),
+			);
+		} finally {
+			await chat.harness.close(context);
+		}
+	});
+
+	// PSA-330: an omitted reply is neither a cut candidate nor a reason to cut its pending input.
+	it("does not use a reasoning-only length stop to select a manual cut", async () => {
+		const chat = await open();
+		try {
+			chat.setup.settings.compaction = { ...POLICY, keepRecentTokens: 120 };
+			chat.replyOnce(
+				fauxAssistantMessage({ type: "thinking", thinking: text("omitted", 900) }, { stopReason: "length" }),
+			);
+			const view = await turn(chat.root, "Keep this question");
+			expect(lastAssistant(view).stopReason).toBe("length");
+			const id = await chat.root.compact(undefined, context);
+			expect((await chat.harness.waitForTask(id, context)).state.outcome).toEqual({
+				status: "completed",
+				result: {},
+			});
+			expect(chat.summaries).toHaveLength(0);
+			expect((await chat.root.context(context)).head).toBeUndefined();
+		} finally {
+			await chat.harness.close(context);
+		}
+	});
+
 	it.each(["declared API", "stamped route"] as const)(
 		"uses a stored receipt from a %s only for its model",
 		async (mode) => {

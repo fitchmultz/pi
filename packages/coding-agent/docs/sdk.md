@@ -74,6 +74,8 @@ File-backed sessions load attachment data from blobs when you request complete e
 
 See the checked [sessions example](../examples/sdk/11-sessions.ts) for creating, opening, continuing, listing, and forking sessions. [Session File Format](session-format.md) defines the persisted JSONL contract, and [Message Types](message-types.md) defines transcript values. For exact methods and signatures, use the exported TypeScript declarations or [`session-manager.ts`](../src/core/session-manager.ts).
 
+Fitch Pi exports `isSkippedAssistantTurn(message: AssistantMessage): boolean` from the SDK root. It identifies errored, aborted, and empty truncated assistant turns that stay in the transcript but are skipped in provider replay. Narrow a transcript message to `role === "assistant"` before passing it to the helper.
+
 `cwd` selects the workspace used for project resource discovery, context files, session grouping, and built-in tool paths. Pass it explicitly when the target differs from `process.cwd()`.
 
 `session.dispose()` immediately aborts active work, invalidates extension contexts, disconnects from the agent, and removes event listeners. Use `await session.dispose()` before exiting so the model runtime created by `createAgentSession()` can finish credential writes and clean up temporary videos and Gemini uploads. Uploads needed by a [saved Gemini Interactions conversation](providers.md#google-gemini) stay on Google until they expire. In-memory sessions alone don't keep uploads alive. If you supply a shared `modelRuntime`, call `await modelRuntime.dispose()` after its last session.
@@ -219,7 +221,7 @@ Session events report message updates, tool execution, queues, compaction, retri
 
 In Fitch Pi, `session.getMessageEntryId(message)` looks up the known session entry ID for that exact message object. It returns `undefined` for copies and messages without a known ID. For a live model reply, `message_end` listeners run just before the save. Queue a microtask to look up `event.message` after the save; the branch tip may already point at a later entry.
 
-Use `agent_settled` when the host needs to know that Pi will not continue automatically.
+Use `agent_settled` when the host needs to know that Pi will not continue automatically. The Fitch Pi [extension event](extensions.md#agent_start--agent_end--agent_settled) also reports retained custom message identities after an abort. The `session.subscribe()` event is unchanged.
 
 Fitch Pi also provides [metadata-only foreground run observations](extensions.md#native-run-lifecycle-fitch-pi) through the resource loader's event bus, the same bus extensions use as `pi.events`.
 

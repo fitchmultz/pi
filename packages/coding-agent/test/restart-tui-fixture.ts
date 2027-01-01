@@ -128,6 +128,13 @@ export function requireSessionFile(row: Receipt): string {
 	return row.sessionFile;
 }
 
+export function requireRestartEndpoint(row: Receipt): string {
+	if (row.endpoint === undefined) {
+		throw new Error("Expected receipt restart endpoint");
+	}
+	return row.endpoint;
+}
+
 export function requireReceipt(rows: Receipt[], predicate: (row: Receipt) => boolean, description: string): Receipt {
 	const found = rows.find(predicate);
 	if (!found) {
@@ -418,6 +425,7 @@ export default function(pi) {
 			extension: string,
 			options: {
 				env?: Record<string, string>;
+				includeSkills?: boolean;
 				invalidHandoff?: unknown;
 				/** Runs the real launcher with its startup deadline option instead of the bundled entry. */
 				startupTimeoutMs?: number;
@@ -473,7 +481,7 @@ child.on('exit', code => {process.exitCode = code ?? 1;});
 				entry,
 				"--offline",
 				"-ne",
-				"-ns",
+				...(options.includeSkills === true ? [] : ["-ns"]),
 				"-np",
 				"-nc",
 				"--no-themes",

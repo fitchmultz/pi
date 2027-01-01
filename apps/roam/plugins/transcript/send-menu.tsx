@@ -10,27 +10,30 @@ import { messages } from "./messages.ts";
 import { useTouch } from "./touch.ts";
 
 /** The items' keys as a Mac or an iPad names them: symbols side by side. */
-const APPLE_KEYS = { steer: ["↵"], queue: ["⌥", "↵"], other: ["⌘", "↵"], separator: "" };
+const APPLE_KEYS = { send: ["↵"], queue: ["⌥", "↵"], other: ["⌘", "↵"], separator: "" };
 
 /** The items' keys as other keyboards name them: names joined by "+". */
-const OTHER_KEYS = { steer: ["Enter"], queue: ["Alt", "Enter"], other: ["Ctrl", "Enter"], separator: "+" };
+const OTHER_KEYS = { send: ["Enter"], queue: ["Alt", "Enter"], other: ["Ctrl", "Enter"], separator: "+" };
 
 /**
- * Send, which steers, with its menu: `sendAs` sends the message as the item picked asks; with chat mode, an item sends
- * it to `other`, the other way from the mode's (Send to Pi, Send to people).
+ * Send (or Steer while Pi works and the draft targets Pi) with its menu: each item names its action and recipient
+ * unambiguously, matching Enter, Alt+Enter, and Mod+Enter across direct mode and chat mode.
  */
 export function SendMenu({
 	sendAs,
 	other,
 	disabled,
-	working = false,
+	working,
+	targetsAgent,
 }: {
 	readonly sendAs: (whenBusy: WhenBusy, to?: SendTo, fromClick?: boolean) => void;
 	readonly other: SendTo | undefined;
 	/** Nothing is written: Send is disabled and the menu doesn't open. */
 	readonly disabled: boolean;
-	/** While the agent is working, render an explicit Steer button alongside Queue and Stop. */
-	readonly working?: boolean;
+	/** Whether the agent is currently working. */
+	readonly working: boolean;
+	/** Whether the default Send / Enter action targets Pi (false in chat mode without @Pi). */
+	readonly targetsAgent: boolean;
 }) {
 	const { t } = useMessages(messages);
 	const touch = useTouch();
@@ -55,11 +58,24 @@ export function SendMenu({
 		() => ({ getBoundingClientRect: () => button.current?.getBoundingClientRect() ?? new DOMRect() }),
 		[],
 	);
-	const keys = touch ? undefined : /Mac|iPhone|iPad/.test(navigator.platform) ? APPLE_KEYS : OTHER_KEYS;
+	const keys = /Mac|iPhone|iPad/.test(navigator.platform) ? APPLE_KEYS : OTHER_KEYS;
+	const shortcut = (command: "send" | "queue" | "other") =>
+		touch ? undefined : <Keys keys={keys[command]} separator={keys.separator} />;
+	const explicitAgentLabel = working ? "steerPi" : "sendToPi";
+	const toPeople = (
+		<ContextMenu.Item
+			className={styles.sendMenuItem}
+			data-composer-send-to="people"
+			endAdornment={shortcut(targetsAgent ? "other" : "send")}
+			onClick={() => sendAs("steer", "people", true)}
+		>
+			{t("sendToPeople")}
+		</ContextMenu.Item>
+	);
 	return (
 		<ContextMenu.Root disabled={disabled} popup={popup}>
 			<ContextMenu.Trigger render={<span className={styles.sendMenuTrigger} />}>
-				{working ? (
+				{working && targetsAgent ? (
 					<Button
 						aria-label={t("steer")}
 						className={styles.steerAction}
@@ -73,7 +89,7 @@ export function SendMenu({
 								event.preventDefault();
 								return;
 							}
-							sendAs("steer", undefined, true);
+							sendAs("steer", "agent", true);
 						}}
 						ref={button}
 						type="button"
@@ -86,7 +102,9 @@ export function SendMenu({
 						data-composer-send=""
 						disabled={disabled}
 						onClick={(event) => {
-							if (open.current) event.preventDefault();
+							if (open.current) {
+								event.preventDefault();
+							}
 						}}
 						ref={button}
 					/>
@@ -100,36 +118,32 @@ export function SendMenu({
 						// Back to the text, not to Send (disabled once the message went); not on a touch screen, where the
 						// focus would raise the keyboard.
 						finalFocus={() => {
-							if (!touch) actions.focus({ at: "caret" });
+							if (!touch) {
+								actions.focus({ at: "caret" });
+							}
 							return false;
 						}}
 					>
+						{!targetsAgent && toPeople}
 						<ContextMenu.Item
 							className={styles.sendMenuItem}
 							data-composer-send-as="steer"
-							endAdornment={keys && <Keys keys={keys.steer} separator={keys.separator} />}
-							onClick={() => sendAs("steer")}
+							data-composer-send-to={targetsAgent ? undefined : "agent"}
+							endAdornment={shortcut(targetsAgent ? "send" : "other")}
+							onClick={() => sendAs("steer", "agent", true)}
 						>
-							{t("steer")}
+							{t(targetsAgent ? "steer" : explicitAgentLabel)}
 						</ContextMenu.Item>
 						<ContextMenu.Item
 							className={styles.sendMenuItem}
 							data-composer-send-as="followUp"
-							endAdornment={keys && <Keys keys={keys.queue} separator={keys.separator} />}
+							data-composer-send-to={targetsAgent ? undefined : "agent"}
+							endAdornment={shortcut("queue")}
 							onClick={() => sendAs("followUp", "agent", true)}
 						>
-							{t("queue")}
+							{t(targetsAgent ? "queue" : "queueForPi")}
 						</ContextMenu.Item>
-						{other === undefined ? null : (
-							<ContextMenu.Item
-								className={styles.sendMenuItem}
-								data-composer-send-to={other}
-								endAdornment={keys && <Keys keys={keys.other} separator={keys.separator} />}
-								onClick={() => sendAs("steer", other)}
-							>
-								{other === "agent" ? t("sendToPi") : t("sendToPeople")}
-							</ContextMenu.Item>
-						)}
+						{targetsAgent && other === "people" && toPeople}
 					</ContextMenu.Popup>
 				</ContextMenu.Positioner>
 			</ContextMenu.Portal>

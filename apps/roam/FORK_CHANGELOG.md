@@ -13,6 +13,9 @@
 
 ### Fixed
 
+- Keep streaming text readable when changing themes, and show thinking levels on Home only for models that support them.
+- Keep the active session name after closing a split and label the sidebar visibility menu accurately.
+- Fold repeat errors from the same Roam answer into one disclosure, show when Pi will retry, and distinguish a confirmed Stop from an interrupted partial answer.
 - Keep the composer aligned with transcript rows on screens with classic or overlay scrollbars.
 - Keep Account and Reconnect reachable in a narrow desktop title bar at 200% text size.
 - Release old Providers and Radius code after live plugin updates while preserving Google conversation routing.
@@ -20,6 +23,7 @@
 - Keep documentation outline pages and text parts whole in Code Mode's default output budget.
 - Keep a turn's lone answer aligned with the waiting line it replaces.
 - Align archived session names with active sessions in the Coding sidebar.
+- Use the live session title for the desktop session's screen-reader landmark, and name the sidebar's thing visibility choices accurately.
 - Keep names visible beside the localized participant count in Share on narrow phones.
 - Keep the selected model and composer controls stable when the page renders again without changes.
 - Roam publishes the WebSocket and lockfile types its API uses. Node server, worker, and testing imports no longer require browser types, and optional JSON fields stay exact in watched model rows.
@@ -35,3 +39,5 @@
 - Share server-global, machine-global, and working-folder prompt instruction reads and watches on the server across workers at equivalent locations, while admitting each worker individually against its live session and current location.
 - Prompt instruction refresh now skips redundant candidate path checks when a watch batch already includes the folder's active instruction file and folds hints arriving during candidate probes into the pending read, while keeping standalone lower-priority checks for alias and link safety.
 - Terminal input no longer replays unconfirmed writes after disconnects or restarts: viewer keystrokes wait for reattachment and drop unsent input on close or access loss, and agent `open` and `send` calls avoid retyping commands once started.
+- Show **Sending…** for steering messages in flight, restore Edit and Cancel if they return to the queue, and accurately report when a withdrawal races delivery.
+- In chat mode, **Steer Pi** sends to Pi. **Send to people** sends to the room.

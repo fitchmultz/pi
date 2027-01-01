@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AuthPrompt, MediaContent } from "@earendil-works/pi-ai";
+import {
+	type AuthPrompt,
+	fauxAssistantMessage,
+	type ImageContent,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import { Container, setKeybindings, Text, TuiMainScreen } from "@earendil-works/pi-tui";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
@@ -16,8 +21,33 @@ import { ToolExecutionComponent } from "../src/modes/interactive/components/tool
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { holdSettingsLock } from "./settings-lock-support.ts";
-import { createHarness, type HarnessOptions } from "./suite/harness.ts";
+import { createHarness, getMessageText, type HarnessOptions } from "./suite/harness.ts";
 import { createTestInteractiveView, getInteractiveModeRenderer } from "./suite/ui-harness.ts";
+
+const DEQUEUE = "\x1b[1;3A";
+const FOLLOW_UP = process.platform === "win32" ? "\x11" : "\x1b[13;3u";
+const DRAFT_IMAGE: ImageContent = {
+	type: "image",
+	mimeType: "image/png",
+	data: "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVQoz2N0L7jAQApgIkn1qIZRDUNKAwDeJQGn1vqIpgAAAABJRU5ErkJggg==",
+};
+
+async function startForeground(harness: Awaited<ReturnType<typeof createHarness>>) {
+	const started = Promise.withResolvers<undefined>();
+	const release = Promise.withResolvers<undefined>();
+	harness.setResponses([
+		async () => {
+			started.resolve(undefined);
+			await release.promise;
+			return fauxAssistantMessage("foreground complete");
+		},
+		fauxAssistantMessage("queued response"),
+	]);
+	const run = harness.session.prompt("original turn");
+	await Promise.race([started.promise, run]);
+	expect(harness.session.isStreaming).toBe(true);
+	return { run, release };
+}
 
 async function setup(options: HarnessOptions = {}) {
 	const harness = await createHarness(options);
@@ -60,51 +90,272 @@ describe("interactive lifecycle", () => {
 		expect(abortCompaction).toHaveBeenCalledOnce();
 	});
 
-	it.each(["follow-up", "compacting command"])("restores rejected %s text and attachment markers", async (kind) => {
-		const { harness, view, mode } = await setup({
-			extensionFactories: [(pi) => pi.registerCommand("run", { handler: async () => {} })],
+	it.each([
+		{ name: "Enter", key: "\r", newer: false },
+		{ name: "Alt+Enter", key: FOLLOW_UP, newer: false },
+		{ name: "Enter", key: "\r", newer: true },
+		{ name: "Alt+Enter", key: FOLLOW_UP, newer: true },
+	])("recovers a $name rejection with media (newer draft: $newer)", async ({ key, newer }) => {
+		const inputStarted = Promise.withResolvers<undefined>();
+		const releaseInput = Promise.withResolvers<undefined>();
+		const caption = "send this diagram";
+		const { harness, view } = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("input", async (event) => {
+						if (event.source === "interactive" && event.text === caption) {
+							inputStarted.resolve(undefined);
+							await releaseInput.promise;
+						}
+					});
+				},
+			],
 		});
-		const media: MediaContent = { type: "image", data: "aW1hZ2U=", mimeType: "image/png" };
-		const prompt = { text: kind === "follow-up" ? "follow-up draft" : "/run with attachment", images: [media] };
-		const prependPromptsToEditor = "prependPromptsToEditor";
-		mode[prependPromptsToEditor]([prompt]);
-		const text = view.defaultEditor.getText();
-		const markers = view.defaultEditor.atomicMarkers;
-		const showError = vi.spyOn(mode, "showError");
-		const streaming = vi.spyOn(harness.session, "isStreaming", "get").mockReturnValue(kind === "follow-up");
-		const compacting = vi
-			.spyOn(harness.session, "isCompacting", "get")
-			.mockReturnValue(kind === "compacting command");
-		const send = vi.spyOn(harness.session, "prompt").mockRejectedValueOnce(new Error("submission rejected"));
+		const { session } = harness;
+		const model = harness.getModel();
+		const { provider } = model;
+		const start = await startForeground(harness);
+		try {
+			await session.steer(caption, [DRAFT_IMAGE], { source: "rpc" });
+			view.defaultEditor.handleInput(DEQUEUE);
+			view.defaultEditor.handleInput(key);
+			await Promise.race([inputStarted.promise, start.run]);
+			if (newer) {
+				view.defaultEditor.setText("newer draft");
+			}
+			session.modelRuntime.unregisterProvider(provider);
+			await session.modelRuntime.logout(provider);
+			start.release.resolve(undefined);
+			await start.run;
+			releaseInput.resolve(undefined);
+			const transcript = () => stripAnsi(view.chatContainer.render(120).join("\n"));
+			await vi.waitFor(() => expect(transcript()).toContain(`No API key found for ${provider}`));
+			expect(view.defaultEditor.getText()).toContain(newer ? "newer draft" : caption);
+			expect(view.defaultEditor.getText().includes(caption)).toBe(!newer);
+			expect(session.getQueuedUserPrompts()).toEqual({ steering: [], followUp: [] });
+			view.defaultEditor.handleInput(DEQUEUE);
+			expect(view.defaultEditor.getText()).toContain(caption);
+			expect(view.defaultEditor.getText().includes("newer draft")).toBe(newer);
 
-		const followUp = process.platform === "win32" ? "\x11" : "\x1b[13;3u";
-		const submit = kind === "follow-up" ? followUp : "\r";
-		view.defaultEditor.handleInput(submit);
-		await vi.waitFor(() => expect(showError).toHaveBeenCalledWith(expect.stringContaining("submission rejected")));
-		expect(view.defaultEditor.getText()).toBe(text);
-		expect(view.defaultEditor.atomicMarkers).toEqual(markers);
-
-		send.mockResolvedValue(undefined);
-		streaming.mockReturnValue(true);
-		compacting.mockReturnValue(false);
-		view.defaultEditor.handleInput(followUp);
-		await vi.waitFor(() =>
-			expect(send).toHaveBeenLastCalledWith(prompt.text, { streamingBehavior: "followUp", images: [media] }),
-		);
+			session.modelRuntime.registerProvider(provider, {
+				baseUrl: model.baseUrl,
+				api: model.api,
+				apiKey: "faux-key",
+				models: [model],
+			});
+			const retry = await startForeground(harness);
+			try {
+				view.defaultEditor.handleInput(key);
+				await vi.waitFor(() => {
+					const { steering, followUp } = session.getQueuedUserPrompts();
+					expect([...steering, ...followUp]).toEqual([
+						{
+							text: newer ? `${caption}\n\nnewer draft` : caption,
+							images: [DRAFT_IMAGE],
+						},
+					]);
+				});
+			} finally {
+				retry.release.resolve(undefined);
+				await retry.run;
+			}
+		} finally {
+			start.release.resolve(undefined);
+			releaseInput.resolve(undefined);
+			await start.run;
+		}
 	});
 
-	it("leaves newer editor input alone when a follow-up rejects", async () => {
-		const { harness, view, mode } = await setup();
-		vi.spyOn(harness.session, "isStreaming", "get").mockReturnValue(true);
-		const send = Promise.withResolvers<undefined>();
-		vi.spyOn(harness.session, "prompt").mockReturnValueOnce(send.promise);
-		view.defaultEditor.setText("old draft");
-		const handleFollowUp = "handleFollowUp";
-		const submission = mode[handleFollowUp]();
-		view.defaultEditor.setText("new draft");
-		send.reject(new Error("submission rejected"));
-		await submission;
-		expect(view.defaultEditor.getText()).toBe("new draft");
+	it("Escape restores both pending lanes and media before either input hook completes", async () => {
+		const inputs = [
+			{ caption: "pending steering", key: "\r", reached: Promise.withResolvers<undefined>() },
+			{ caption: "pending follow-up", key: FOLLOW_UP, reached: Promise.withResolvers<undefined>() },
+		];
+		const release = Promise.withResolvers<undefined>();
+		const { harness, view } = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.on("input", async ({ source, text }) => {
+						const input = inputs.find(({ caption }) => caption === text);
+						if (source === "interactive" && input !== undefined) {
+							input.reached.resolve(undefined);
+							await release.promise;
+						}
+					});
+				},
+			],
+		});
+		const { session } = harness;
+		const active = await startForeground(harness);
+		try {
+			for (const { caption, key, reached } of inputs) {
+				await session.steer(caption, [DRAFT_IMAGE], { source: "rpc" });
+				view.defaultEditor.handleInput(DEQUEUE);
+				view.defaultEditor.handleInput(key);
+				await Promise.race([reached.promise, active.run]);
+			}
+			await session.steer("accepted steering", undefined, { source: "rpc" });
+			await session.followUp("accepted follow-up", undefined, { source: "rpc" });
+			view.defaultEditor.setText("newer draft");
+			view.defaultEditor.handleInput("\x1b");
+			const restored = view.defaultEditor.getText();
+			const labels = view.defaultEditor.atomicMarkers;
+			expect(labels).toHaveLength(2);
+			expect(restored.match(/(?:accepted|pending) (?:steering|follow-up)|newer draft/g)).toEqual([
+				"accepted steering",
+				"pending steering",
+				"accepted follow-up",
+				"pending follow-up",
+				"newer draft",
+			]);
+			active.release.resolve(undefined);
+			await active.run;
+			release.resolve(undefined);
+			await session.waitForSettled();
+			expect(view.defaultEditor.getText()).toBe(restored);
+			expect(stripAnsi(view.chatContainer.render(120).join("\n"))).not.toContain(
+				"Prompt was cancelled before submission",
+			);
+			expect(harness.faux.state.callCount).toBe(1);
+
+			const retry = await startForeground(harness);
+			try {
+				view.defaultEditor.handleInput(FOLLOW_UP);
+				await vi.waitFor(() => {
+					const followUps = session.getQueuedUserPrompts().followUp;
+					expect(followUps).toHaveLength(1);
+					expect(followUps[0]?.text).toContain("newer draft");
+					expect(followUps[0]?.images).toEqual([DRAFT_IMAGE, DRAFT_IMAGE]);
+				});
+			} finally {
+				retry.release.resolve(undefined);
+				await retry.run;
+			}
+		} finally {
+			active.release.resolve(undefined);
+			release.resolve(undefined);
+			await active.run;
+		}
+	});
+
+	it.each([
+		["Enter", "\r"],
+		["Alt+Enter", FOLLOW_UP],
+	])("does not recover a %s draft after a queue listener fails after acceptance", async (_name, key) => {
+		const { harness, view } = await setup();
+		const { session } = harness;
+		const active = await startForeground(harness);
+		const caption = "already accepted draft";
+		await session.steer(caption, [DRAFT_IMAGE], { source: "rpc" });
+		view.defaultEditor.handleInput(DEQUEUE);
+		const unsubscribe = session.subscribe((event) => {
+			if (event.type === "queue_update" && [...event.steering, ...event.followUp].includes(caption)) {
+				throw new Error("queue subscriber failed");
+			}
+		});
+		try {
+			view.defaultEditor.handleInput(key);
+			const transcript = () => stripAnsi(view.chatContainer.render(120).join("\n"));
+			await vi.waitFor(() => expect(transcript()).toContain("queue subscriber failed"));
+			expect(view.defaultEditor.getText()).toBe("");
+			const { steering, followUp } = session.getQueuedUserPrompts();
+			expect([...steering, ...followUp]).toEqual([{ text: caption, images: [DRAFT_IMAGE] }]);
+		} finally {
+			unsubscribe();
+			active.release.resolve(undefined);
+			await active.run;
+		}
+		expect(harness.faux.state.callCount).toBe(2);
+	});
+
+	it.each([
+		["Enter", "\r"],
+		["Alt+Enter", FOLLOW_UP],
+	])("does not offer to replay an extension command already running after %s", async (_name, key) => {
+		const invoked = Promise.withResolvers<undefined>();
+		const finish = Promise.withResolvers<undefined>();
+		const { harness, view } = await setup({
+			extensionFactories: [
+				(pi) =>
+					pi.registerCommand("started-command", {
+						handler: async () => {
+							invoked.resolve(undefined);
+							await finish.promise;
+						},
+					}),
+			],
+		});
+		const active = await startForeground(harness);
+		try {
+			view.defaultEditor.setText("/started-command argument");
+			view.defaultEditor.handleInput(key);
+			await Promise.race([invoked.promise, active.run]);
+			view.defaultEditor.handleInput("\x1b");
+			expect(view.defaultEditor.getText()).toBe("");
+		} finally {
+			finish.resolve(undefined);
+			active.release.resolve(undefined);
+			await active.run;
+			await harness.session.waitForSettled();
+		}
+	});
+
+	it("queues Alt+Enter on the active run during auto-compaction, after steering and in follow-up order", async () => {
+		const compacting = Promise.withResolvers<undefined>();
+		const compacted = Promise.withResolvers<undefined>();
+		const { harness, view } = await setup({
+			tools: [],
+			models: [{ id: "faux-1", contextWindow: 3_000, maxTokens: 100 }],
+			settings: { compaction: { enabled: true, reserveTokens: 600, keepRecentTokens: 1 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", async (event) => {
+						compacting.resolve(undefined);
+						await compacted.promise;
+						return {
+							compaction: {
+								summary: "summary",
+								firstKeptEntryId: event.preparation.firstKeptEntryId,
+								tokensBefore: event.preparation.tokensBefore,
+							},
+						};
+					});
+				},
+			],
+		});
+		const replies: string[] = [];
+		const receive = (context: TranscriptContext) => {
+			replies.push(getMessageText(context.messages.findLast((message) => message.role === "user")));
+			return fauxAssistantMessage("received");
+		};
+		harness.setResponses([
+			fauxAssistantMessage("earlier response"),
+			fauxAssistantMessage("response triggering compaction"),
+			receive,
+			receive,
+			receive,
+		]);
+		const { session } = harness;
+		await session.prompt(`earlier turn ${"x".repeat(4_800)}`);
+		const run = session.prompt(`trigger compaction ${"y".repeat(4_400)}`);
+		try {
+			await Promise.race([compacting.promise, run]);
+			expect(session.isStreaming).toBe(true);
+			expect(session.isCompacting).toBe(true);
+			const followUp = process.platform === "win32" ? "\x11" : "\x1b[13;3u";
+			for (const caption of ["first follow-up", "second follow-up"]) {
+				view.defaultEditor.setText(caption);
+				view.defaultEditor.handleInput(followUp);
+				await vi.waitFor(() => expect(session.getFollowUpMessages()).toContain(caption));
+			}
+			view.defaultEditor.setText("steer first");
+			view.defaultEditor.handleInput("\r");
+			await vi.waitFor(() => expect(session.getSteeringMessages()).toEqual(["steer first"]));
+		} finally {
+			compacted.resolve(undefined);
+			await run;
+		}
+		expect(replies).toEqual(["steer first", "first follow-up", "second follow-up"]);
 	});
 
 	it("unrefs Armin's animation and disposes non-preserved rows once on transcript rebuild", async () => {

@@ -459,6 +459,74 @@ describe("blocking threshold compaction", () => {
 			reason: "stale",
 		});
 	});
+
+	// PSA-330: when the newer cut makes a queued summary stale, it must not delay a correction.
+	it.each(["stale only", "with an equal-head write"] as const)(
+		"orders pending writes and steering before the first compacted request (%s)",
+		async (writes) => {
+			const waitsForWrite = writes === "with an equal-head write";
+			const chat = await open({ contextWindow: 2000 });
+			await history(chat);
+			chat.setup.settings.compaction = BACKGROUND;
+			chat.setup.settings.steeringMode = "all";
+			const backgroundGate = deferred();
+			const backgroundReached = deferred();
+			chat.faux.summaries.push(gated(backgroundGate, summary("BACKGROUND"), backgroundReached));
+			await turn(chat, text("u4", 100), text("a4", 100));
+			await backgroundReached.promise;
+			const [background] = await compactionTasks(chat);
+
+			const blockingGate = deferred();
+			const blockingReached = deferred();
+			const requestGate = deferred();
+			const requesting = deferred();
+			chat.faux.summaries.push(gated(blockingGate, summary("BLOCKING"), blockingReached));
+			chat.faux.agent.push(gated(requestGate, answer("first"), requesting), answer("next"));
+			const input = await chat.root.submit({ type: "input", content: text("u5", 1000) }, context);
+			const first = input.wait(context);
+			expect(await Promise.race([blockingReached.promise, first])).toBeUndefined();
+			const placed = await input.status(context);
+			const cut = required(placed.status === "placed" ? placed.entry : undefined);
+			backgroundGate.resolve();
+			const outcome = await result(chat, idFromNumber<TaskId<CompactionResult>>(background.id));
+			const id = required(outcome.status === "completed" ? outcome.result.submissionId : undefined);
+			const stale = required(await chat.harness.submission(id, context));
+			expect(await stale.status(context)).toMatchObject({ status: "queued" });
+			const steer = await chat.root.submit({ type: "input", content: "correction", whenBusy: "steer" }, context);
+			const equalHead = waitsForWrite
+				? await chat.root.submit({ type: "write", entry: { kind: "app.head", head: cut } }, context)
+				: undefined;
+			blockingGate.resolve();
+
+			try {
+				expect(await Promise.race([requesting.promise, first])).toBeUndefined();
+				expect((await chat.root.context(context)).head).toMatchObject({ kind: "pi.compaction", head: cut });
+				expect(await stale.status(context)).toMatchObject(
+					waitsForWrite ? { status: "queued" } : { status: "unanswered", reason: "stale" },
+				);
+				expect(await steer.status(context)).toMatchObject({ status: waitsForWrite ? "queued" : "placed" });
+				expect((await equalHead?.status(context))?.status).toBe(waitsForWrite ? "queued" : undefined);
+				expect(required(chat.faux.agentRequests.at(-1)).messages.map(userText).includes("correction")).toBe(
+					!waitsForWrite,
+				);
+			} finally {
+				requestGate.resolve();
+			}
+
+			const inputResult = await first;
+			const steerResult = await steer.wait(context);
+			expect(inputResult.status).toBe("done");
+			expect(steerResult.status).toBe("done");
+			expect(await stale.wait(context)).toMatchObject({ status: "unanswered", reason: "stale" });
+			const headResult = await equalHead?.wait(context);
+			expect(headResult?.status).toBe(waitsForWrite ? "done" : undefined);
+			const headBeforeSteer =
+				headResult === undefined ? undefined : required(headResult.entry) < required(steerResult.entry);
+			expect(headBeforeSteer).toBe(waitsForWrite ? true : undefined);
+			expect(steerResult.answer === inputResult.answer).toBe(!waitsForWrite);
+			expect(chat.faux.agentRequests).toHaveLength(waitsForWrite ? 6 : 5);
+		},
+	);
 });
 
 describe("overflow compaction", () => {

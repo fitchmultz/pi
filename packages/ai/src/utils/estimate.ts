@@ -134,6 +134,17 @@ export function hasValidContextUsagePrefix(message: Pick<AssistantMessage, "cont
 	return message.contextUsage !== "stale-prefix";
 }
 
+/** A receipt measures the replayed prefix, not the billed output of an omitted reply. */
+export function getAssistantContextUsageTokens(message: AssistantMessage): number {
+	if (!hasValidContextUsagePrefix(message) || message.stopReason === "aborted" || message.stopReason === "error") {
+		return 0;
+	}
+	const { usage } = message;
+	return isEmptyTruncatedTurn(message)
+		? usage.input + usage.cacheRead + usage.cacheWrite
+		: calculateContextTokens(usage);
+}
+
 /** Match local context accounting, never native replay eligibility. */
 export function matchesContextModel(
 	message: Pick<AssistantMessage, "provider" | "api" | "model" | "contextModel">,
@@ -277,11 +288,8 @@ function getLastAssistantUsageInfo(
 			const usageAppliesToPrefix = assistant.timestamp >= latestPrefixTimestamp;
 			if (
 				usageAppliesToPrefix &&
-				hasValidContextUsagePrefix(assistant) &&
 				(!model || matchesContextModel(assistant, model)) &&
-				assistant.stopReason !== "aborted" &&
-				assistant.stopReason !== "error" &&
-				calculateContextTokens(assistant.usage) > 0
+				getAssistantContextUsageTokens(assistant) > 0
 			) {
 				usageInfo = { message: assistant, index: i };
 				candidates?.add(i);
@@ -650,7 +658,7 @@ export function estimateContextTokens(
 			model,
 		);
 	}
-	const usageTokens = usageInfo ? calculateContextTokens(usageInfo.message.usage) : 0;
+	const usageTokens = usageInfo ? getAssistantContextUsageTokens(usageInfo.message) : 0;
 	return {
 		tokens: usageTokens + trailingTokens,
 		usageTokens,

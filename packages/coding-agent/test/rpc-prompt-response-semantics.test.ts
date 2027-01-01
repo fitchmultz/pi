@@ -424,6 +424,104 @@ describe("RPC prompt response semantics", () => {
 		},
 	);
 
+	it.each(["idle", "streaming", "settling"] as const)(
+		"responds once when abort cancels RPC input before acceptance (%s)",
+		async (phase) => {
+			const releaseInput = Promise.withResolvers<void>();
+			const releaseSettled = Promise.withResolvers<void>();
+			const settled = vi.fn();
+			const input = vi.fn();
+			const { lineHandler, runtimeHost, cleanup } = await startRpcMode({
+				withAuth: true,
+				responseDelayMs: 0,
+				extensionsResult: await createTestExtensionsResult([
+					(pi) => {
+						pi.on("agent_settled", async () => {
+							if (phase !== "settling") return;
+							settled();
+							await releaseSettled.promise;
+						});
+						pi.on("input", async (event) => {
+							if (event.text === "seed") return;
+							input();
+							await releaseInput.promise;
+							return { action: "continue" };
+						});
+					},
+				]),
+			});
+			const session = runtimeHost.session;
+			const streamFn = vi.spyOn(session.agent, "streamFunction");
+			if (phase === "streaming") {
+				streamFn.mockImplementationOnce((_model, _context, options) => {
+					const stream = createAssistantMessageEventStream();
+					options?.signal?.addEventListener(
+						"abort",
+						() => {
+							const message = { ...createAssistantMessage(""), stopReason: "aborted" as const };
+							stream.push({ type: "error", reason: "aborted", error: message });
+						},
+						{ once: true },
+					);
+					return stream;
+				});
+			}
+			const commands = phase === "settling" ? (["prompt"] as const) : (["prompt", "steer", "follow_up"] as const);
+			const responses = (id: string) =>
+				parseOutputLines(rpcIo.outputLines).filter((line) => line.type === "response" && line.id === id);
+
+			try {
+				if (phase !== "idle") {
+					lineHandler(JSON.stringify({ id: "seed", type: "prompt", message: "seed" }));
+					await vi.waitFor(() => expect(streamFn).toHaveBeenCalledTimes(1));
+				}
+				if (phase === "settling") await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1));
+				for (const type of commands) {
+					lineHandler(JSON.stringify({ id: type, type, message: type, streamingBehavior: "steer" }));
+				}
+				if (phase === "settling") {
+					lineHandler(JSON.stringify({ id: "state", type: "get_state" }));
+					await vi.waitFor(() => expect(responses("state")).toHaveLength(1));
+					expect(input).not.toHaveBeenCalled();
+					expect(responses("prompt")).toEqual([]);
+					releaseSettled.resolve();
+				}
+				await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(commands.length));
+				expect(session.isStreaming).toBe(phase === "streaming");
+				lineHandler(JSON.stringify({ id: "abort", type: "abort" }));
+				await vi.waitFor(() =>
+					expect(responses("abort")).toEqual([{ id: "abort", type: "response", command: "abort", success: true }]),
+				);
+				for (const id of commands) expect(responses(id)).toEqual([]);
+				releaseInput.resolve();
+				await session.waitForSettled();
+				await vi.waitFor(() =>
+					expect(commands.map(responses)).toEqual(
+						commands.map((command) => [
+							{
+								id: command,
+								type: "response",
+								command,
+								success: false,
+								error: expect.stringMatching(/cancel|abort/i),
+							},
+						]),
+					),
+				);
+				expect(streamFn).toHaveBeenCalledTimes(phase === "idle" ? 0 : 1);
+				expect(session.pendingMessageCount).toBe(0);
+				expect(session.messages.filter((message) => message.role === "user")).toHaveLength(
+					phase === "idle" ? 0 : 1,
+				);
+			} finally {
+				releaseInput.resolve();
+				releaseSettled.resolve();
+				streamFn.mockRestore();
+				await cleanup();
+			}
+		},
+	);
+
 	// #9098: a successful prompt may start an agent run or be consumed by an extension.
 	it("emits one started response when prompt preflight succeeds", async () => {
 		const { lineHandler, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 0 });

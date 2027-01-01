@@ -206,11 +206,18 @@ describe("createInteractiveTui", () => {
 			runtimeHost: {
 				session: {
 					settingsManager: { getFullscreenCopyOnSelect: () => true, getFullscreenWheelScrollLines: () => "auto" },
+					getSubmittedSteeringPrompts: () => [],
+					getQueuedUserPrompts: () => ({ steering: [], followUp: [] }),
 				},
 			},
 			renderer,
 			ui: undefined as unknown as TUI,
 			fullscreenLayoutRoot: component,
+			pendingSummaryContainer: new Container(),
+			pendingMessagesContainer: new Container(),
+			pendingBashComponents: [],
+			compactionQueuedMessages: [],
+			editorSubmissions: new Set<never>(),
 			options: { tuiMode: "regular" as TuiMode },
 			themeController: { rebindTui: () => {} },
 			extensionTerminalInputSubscriptions: new Set<never>(),
@@ -218,7 +225,7 @@ describe("createInteractiveTui", () => {
 		stableUi = createInteractiveTuiReference(() => context.renderer);
 		context.ui = stableUi;
 		const { stopInteractiveTui, switchTuiMode } = InteractiveMode.prototype as unknown as {
-			stopInteractiveTui(this: SwitchContext, fullscreenExitOutput: FullscreenExitOutput): void;
+			stopInteractiveTui(this: SwitchContext, fullscreenExitOutput: FullscreenExitOutput): Promise<void>;
 			switchTuiMode(this: SwitchContext, mode: TuiMode, restoreProgress?: boolean): boolean;
 		};
 
@@ -234,7 +241,7 @@ describe("createInteractiveTui", () => {
 		expect(invalidatedModes).toEqual(["fullscreen"]);
 		expect([terminal.startCount, terminal.stopCount]).toEqual([2, 1]);
 
-		stopInteractiveTui.call(context, "resume-hint");
+		await stopInteractiveTui.call(context, "resume-hint");
 
 		expect(stableUi.mode).toBe("fullscreen");
 		expect([terminal.startCount, terminal.stopCount]).toEqual([2, 2]);

@@ -125,7 +125,7 @@ export const messages = codingPlugin.messages({
 		// The rail foot's things switch: what a press does.
 		hideThings: "Hide things",
 		showContent: "Show content",
-		showFiles: "Show files",
+		railThings: "Things in sidebar",
 		railOptions: "Rail options",
 		showAllThings: "Show all things",
 		// The rail's Pinned and Parked sections: their labels, More for their next page.

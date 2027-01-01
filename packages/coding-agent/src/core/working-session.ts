@@ -4,12 +4,14 @@ import { writeFileSync } from "node:fs";
 import { isDeepStrictEqual, types } from "node:util";
 import { copyJson, isJsonValue } from "@earendil-works/chord/json";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { MediaContent } from "@earendil-works/pi-ai";
 import { ENV_AGENT_DIR, getAgentDir } from "../config.ts";
 import { raceWithAbortSignal } from "../utils/abort.ts";
 import { assertPrivateFilePath, atomicWriteFileSync } from "../utils/atomic-file.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { jsonChunks, readJsonFileSync } from "../utils/streaming-file.ts";
 import type { ExtensionRunner } from "./extensions/runner.ts";
+import type { InputSource } from "./extensions/types.ts";
 import { hasDeferredJournalHistory, hydrateJournalHistoryEntry } from "./journal-entries.ts";
 import type { BashExecutionMessage, CustomMessage } from "./messages.ts";
 import { type SessionEntry, type SessionHeader, SessionManager } from "./session-manager.ts";
@@ -31,6 +33,29 @@ export type { WorkingSessionJournal };
 export { attestWorkingSessionJournal };
 
 export type WorkingSessionBoundary = "turn" | "settled";
+
+export type WorkingSessionCompactionInput =
+	| {
+			kind: "user";
+			text: string;
+			options: {
+				streamingBehavior: "steer" | "followUp";
+				attachments?: MediaContent[];
+				source?: InputSource;
+				expandPromptTemplates?: boolean;
+				command?: { kind: "expanded"; text: string };
+			};
+			/** The stored text and media already reflect input hooks and prompt expansion. */
+			prepared?: boolean;
+			queueOnly?: boolean;
+	  }
+	| {
+			kind: "custom";
+			followUp: boolean;
+			payload:
+				| { kind: "draft"; message: Omit<CustomMessage, "role" | "timestamp"> }
+				| { kind: "prepared"; message: CustomMessage };
+	  };
 
 /** Complete private state. Executable tools, credentials and callback memory stay with their native owners. */
 export interface WorkingSession {
@@ -68,6 +93,8 @@ export interface WorkingSession {
 	followUpText: string[];
 	nextTurn: CustomMessage[];
 	pendingCustom: CustomMessage[];
+	/** Ordered input paused after manual compaction, recoverable on the next explicit user prompt. */
+	compactionInputs?: WorkingSessionCompactionInput[];
 	pendingBash: BashExecutionMessage[];
 	steeringMode: "all" | "one-at-a-time";
 	followUpMode: "all" | "one-at-a-time";
@@ -148,6 +175,7 @@ export type WorkingSessionMemory = Pick<
 	| "followUpText"
 	| "nextTurn"
 	| "pendingCustom"
+	| "compactionInputs"
 	| "pendingBash"
 	| "usesDefaultTools"
 	| "defaultToolModifiers"
@@ -231,6 +259,7 @@ function extractWorkingSessionMemory(state: WorkingSessionMemory): WorkingSessio
 		followUpText: state.followUpText,
 		nextTurn: state.nextTurn,
 		pendingCustom: state.pendingCustom,
+		compactionInputs: state.compactionInputs,
 		pendingBash: state.pendingBash,
 		usesDefaultTools: state.usesDefaultTools,
 		defaultToolModifiers: state.defaultToolModifiers,

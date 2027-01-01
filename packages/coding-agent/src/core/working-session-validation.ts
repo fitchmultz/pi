@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { isDocumentAttachment, isVideoContent, type Message } from "@earendil-works/pi-ai";
+import { isMediaContent } from "./prompt-attachments.ts";
 import { assertValidSessionId } from "./session-manager.ts";
 import { getToolListError, isToolModifier } from "./tool-modifiers.ts";
 
@@ -418,6 +419,75 @@ function validateLaunch(launch: unknown): void {
 	assertOptionalStringLists(launch, "launch", LAUNCH_OPTIONAL_LISTS);
 }
 
+function validateCompactionAttachments(value: unknown, path: string): void {
+	if (value !== undefined) {
+		assertList(value, path, (part, at) => {
+			if (!isMediaContent(part)) {
+				fail(at);
+			}
+		});
+	}
+}
+
+function validateCompactionUserInput(value: JsonRecord, path: string): void {
+	fields(value, path, "string", "text");
+	optionalFields(value, path, "boolean", "prepared", "queueOnly");
+	const options = value.options;
+	const at = `${path}.options`;
+	if (!isRecord(options)) {
+		fail(at);
+	}
+	if (options.streamingBehavior !== "steer" && options.streamingBehavior !== "followUp") {
+		fail(`${at}.streamingBehavior`);
+	}
+	const source = options.source;
+	if (source !== undefined && source !== "interactive" && source !== "rpc" && source !== "extension") {
+		fail(`${at}.source`);
+	}
+	optionalFields(options, at, "boolean", "expandPromptTemplates");
+	const command = options.command;
+	if (command !== undefined) {
+		if (!isRecord(command) || command.kind !== "expanded") {
+			fail(`${at}.command`);
+		}
+		fields(command, `${at}.command`, "string", "text");
+	}
+	validateCompactionAttachments(options.attachments, `${at}.attachments`);
+}
+
+function validateCompactionInput(value: unknown, path: string): void {
+	if (!isRecord(value)) {
+		fail(path);
+	}
+	switch (value.kind) {
+		case "user":
+			validateCompactionUserInput(value, path);
+			return;
+		case "custom": {
+			fields(value, path, "boolean", "followUp");
+			const at = `${path}.payload`;
+			const payload = value.payload;
+			if (!isRecord(payload) || (payload.kind !== "draft" && payload.kind !== "prepared")) {
+				fail(at);
+			}
+			const draft = payload.message;
+			const messagePath = `${at}.message`;
+			if (!isRecord(draft)) {
+				fail(messagePath);
+			}
+			if (payload.kind === "prepared") {
+				message(draft, messagePath, "custom");
+			} else {
+				messageRoles.custom(draft, messagePath);
+			}
+			optionalFields(draft, messagePath, "string", "followUpKey");
+			return;
+		}
+		default:
+			fail(`${path}.kind`);
+	}
+}
+
 export function assertWorkingSessionMemoryShape(value: unknown): void {
 	if (!isRecord(value)) {
 		fail("(root)");
@@ -425,6 +495,9 @@ export function assertWorkingSessionMemoryShape(value: unknown): void {
 	validateToolState(value);
 	for (const [name, role] of QUEUE_ROLES) {
 		assertList(value[name], name, (item, at) => message(item, at, role));
+	}
+	if (value.compactionInputs !== undefined) {
+		assertList(value.compactionInputs, "compactionInputs", validateCompactionInput);
 	}
 	for (const name of ["steeringMode", "followUpMode"]) {
 		const mode = value[name];

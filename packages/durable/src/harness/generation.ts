@@ -63,7 +63,7 @@ import {
 	toolExtension,
 } from "./agent.ts";
 import { CompactionTask, createCompaction, selectCut } from "./compaction.ts";
-import { estimateContext, projectProviderSummary } from "./context.ts";
+import { estimateContext, isReplayedMessage, projectProviderSummary } from "./context.ts";
 import { deferBoundMedia, type GoogleFilesRuntime } from "./google-files.ts";
 import {
 	appendInput,
@@ -285,10 +285,8 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 			if (blocked === true && outcome !== undefined && outcome.status !== "completed")
 				return failModelError(runtime, compactionFailure(outcome), context);
 			const view = await runtime.context(conversationId, context);
-			// The model owes an answer only to a context ending in a user message or tool results; system messages say
-			// nothing it answers. Otherwise, as for a continue after an answer or in an empty conversation, end the run
-			// before any request.
-			const last = view.messages.findLast((message) => message.role !== "system");
+			// The model owes an answer only to replayed context ending in a user message or tool results.
+			const last = view.messages.findLast((message) => message.role !== "system" && isReplayedMessage(message));
 			const configuredPersistence = (await runtime.snapshot(AgentDoc, conversationId, context))?.persistence;
 			const pin = persistentPin(agent, resolved, view.messages, runtime.now(), configuredPersistence);
 			if (pin === "hosted-required")
@@ -351,9 +349,9 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 				const modes = resumedAfterSummary ? runtime.settings : undefined;
 				if (modes?.steeringMode === "all" && run?.taskId === runtime.taskId) {
 					const boundary = await prepareBoundary(tx, conversationId, modes);
-					// As with live steering, a queued write takes precedence. Do not move that write or
-					// its inputs ahead of their normal boundary (in particular, an explicit reset).
-					if (selectSteerableInputs(boundary.inbox.items, modes.steeringMode).length > 0) {
+					// Writes that can still land keep their normal boundary. The same commit settles
+					// writes made stale by the cut before placing any steering.
+					if (selectSteerableInputs(boundary.inbox.items, modes.steeringMode, boundary).length > 0) {
 						const { users, first, maxTurns } = await applyBoundary(tx, boundary, "postTools", runtime.now());
 						run.inputs.push(...users);
 						if (first !== undefined) run.first ??= first;

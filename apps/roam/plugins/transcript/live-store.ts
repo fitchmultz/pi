@@ -23,11 +23,13 @@ function policyOfDocs(docs: Readonly<Record<string, unknown>>): CompactionPolicy
 
 /**
  * A queued input of `pi.inbox`, as the transcript shows it: its mode as Durable's inbox has it, its content, and the
- * entry it is placed as (an input entry's kind and data: who sent it; none for a plain input).
+ * entry it is placed as (an input entry's kind and data: who sent it; none for a plain input). A reservation marks a
+ * steer being sent on a live connection; only its presence matters to the transcript.
  */
 export type QueuedInput = {
 	readonly id: number;
 	readonly mode: "steer" | "followUp" | "write";
+	readonly reserved?: unknown;
 	readonly content?: unknown;
 	readonly entry?: { readonly kind: string; readonly data?: unknown };
 };
@@ -46,6 +48,8 @@ export function showsQueuedInput(input: QueuedInput): input is QueuedInput & { r
 export type LiveSlices = {
 	/** The streaming answer: the committed partial of the in-flight response. */
 	readonly answer: NonNullable<LiveState["generation"]>["message"] | undefined;
+	/** The worker scheduled another model attempt, independent of whether it published a partial response. */
+	readonly retry?: NonNullable<LiveState["generation"]>["retry"];
 	/** Whether a run is going on (busy), and its failure once it ended without an answer. */
 	readonly busy: boolean;
 	readonly failure: LiveState["runFailure"];
@@ -81,6 +85,7 @@ const NO_QUEUED: readonly QueuedInput[] = [];
 /** The slices before anything arrived: idle, nothing streaming or queued. */
 const IDLE: LiveSlices = {
 	answer: undefined,
+	retry: undefined,
 	busy: false,
 	failure: undefined,
 	compactions: undefined,
@@ -132,6 +137,7 @@ export class LiveStore {
 		// Slots whose array is the one before (an inbox change, another part of `pi.live`) are not walked again.
 		const next: LiveSlices = {
 			answer: live?.generation?.message,
+			retry: live?.generation?.retry,
 			busy: live?.run !== undefined,
 			failure: live?.runFailure,
 			compactions: live?.compactions,
@@ -146,7 +152,17 @@ export class LiveStore {
 						: nestedOf(nestedTools, before.nested),
 		};
 		this.#next = next;
-		for (const key of ["answer", "busy", "failure", "compactions", "policy", "queued", "slots", "nested"] as const) {
+		for (const key of [
+			"answer",
+			"retry",
+			"busy",
+			"failure",
+			"compactions",
+			"policy",
+			"queued",
+			"slots",
+			"nested",
+		] as const) {
 			if (next[key] !== before[key]) this.#dirty.add(key);
 		}
 		markChanged(before.slots, next.slots, "slot:", this.#dirty);

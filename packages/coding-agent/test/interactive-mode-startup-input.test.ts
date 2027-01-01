@@ -17,6 +17,7 @@ type SubmitContext = {
 		prompt: (text: string, options?: unknown) => Promise<void>;
 	};
 	flushPendingBashComponents: () => void;
+	takeDraft: InteractiveMode["takeDraft"];
 	onInputCallback?: (text: string) => void;
 	pendingUserInputs: string[];
 	asWorkingSessionActivity: unknown;
@@ -37,6 +38,7 @@ type InteractiveModePrivate = {
 	handleStartupSubmit(this: StartupSubmitContext, text: string): void;
 	setupEditorSubmitHandler(this: SubmitContext): void;
 	getUserInput(this: InputContext): Promise<string>;
+	takeDraft: InteractiveMode["takeDraft"];
 };
 
 const interactiveModePrototype = InteractiveMode.prototype as unknown as InteractiveModePrivate;
@@ -56,6 +58,7 @@ function createSubmitContext(): SubmitContext {
 			prompt: vi.fn(async () => {}),
 		},
 		flushPendingBashComponents: vi.fn(),
+		takeDraft: interactiveModePrototype.takeDraft,
 		pendingUserInputs: [],
 		asWorkingSessionActivity: Reflect.get(InteractiveMode.prototype, "asWorkingSessionActivity"),
 	};

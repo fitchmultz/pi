@@ -1,18 +1,30 @@
 // The probe's worker facet: `TranscriptProbe`, writing the main conversation as Durable would through the session's
 // open harness (`writes.ts`), and its model, which answers only once its run is aborted or `letAnswer` lets it.
 
-import { allow, constant, defineFacet, type Provider, until } from "@earendil-works/pi-roam/v1";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-roam/v1/worker";
-import { type OpenHarness, SessionHarness, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { allow, awaitWithContext, constant, defineFacet, type Provider, until } from "@earendil-works/pi-roam/v1";
+import {
+	defineExtension,
+	fauxAssistantMessage,
+	fauxProvider,
+	type SimpleStreamOptions,
+} from "@earendil-works/pi-roam/v1/worker";
+import {
+	HarnessPlugins,
+	type OpenHarness,
+	SessionHarness,
+	thingHarness,
+} from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
-import { PROBE_PROVIDER, ProbeProvider, TranscriptProbe } from "./contract.ts";
-import { probeClock, probeWrites } from "./writes.ts";
+import { PROBE_PROVIDER, ProbeProvider, ProbeSteering, TranscriptProbe } from "./contract.ts";
+import { probeClock, probeWrites, RunOutcome } from "./writes.ts";
 
 export default defineFacet((host, self) => {
 	// Its model's code: a faux provider whose answer waits until its run is aborted (a test's Stop) or the probe's
 	// `letAnswer` lets it ("released").
 	const waiting: (() => void)[] = [];
 	let released = 0;
+	let steering: SimpleStreamOptions["steering"];
+	let restoreSteer: (() => void) | undefined;
 	const waitingAnswer = (_context: unknown, options: { signal?: AbortSignal } | undefined) =>
 		new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => {
 			if (released > 0) {
@@ -31,6 +43,7 @@ export default defineFacet((host, self) => {
 			options?.signal?.addEventListener("abort", stop, { once: true });
 		});
 	thingHarness(self, ProbeProvider);
+	self.contribute(HarnessPlugins, [defineExtension({ name: "transcript-probe.outcomes", tasks: [RunOutcome] })]);
 	self.contribute(ModelProviderCode, [
 		{
 			kind: ProbeProvider.name,
@@ -39,6 +52,7 @@ export default defineFacet((host, self) => {
 				return {
 					...faux.provider,
 					streamSimple: (model, context, options) => {
+						steering = options?.steering;
 						faux.setResponses([waitingAnswer]);
 						return faux.provider.streamSimple(model, context, options);
 					},
@@ -65,6 +79,38 @@ export default defineFacet((host, self) => {
 				},
 			};
 		},
+		{ admit: () => constant(allow({})) },
+	);
+	host.serve(
+		ProbeSteering,
+		() => ({
+			reserve: async (ctx) => {
+				if (steering === undefined) throw new Error("The model has no live steering request");
+				const { signal } = steering;
+				if (!signal.aborted) {
+					const ready = Promise.withResolvers<void>();
+					const queued = () => ready.resolve();
+					signal.addEventListener("abort", queued, { once: true });
+					try {
+						await awaitWithContext(ready.promise, ctx);
+					} finally {
+						signal.removeEventListener("abort", queued);
+					}
+				}
+				await steering.offer((_input, restore) => {
+					restoreSteer = restore;
+					return true;
+				});
+				if (restoreSteer === undefined) throw new Error("The model did not receive a steering offer");
+				return null;
+			},
+			releaseOffer: async () => {
+				if (restoreSteer === undefined) throw new Error("The model has no offer to release");
+				restoreSteer();
+				restoreSteer = undefined;
+				return null;
+			},
+		}),
 		{ admit: () => constant(allow({})) },
 	);
 });

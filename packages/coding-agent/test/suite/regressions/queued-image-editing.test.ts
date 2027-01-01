@@ -188,6 +188,7 @@ async function setupSteeringRace() {
 	expect(h.eventsOfType("queue_update").at(-1)?.steering).toEqual([]);
 	await vi.waitFor(() => expect(ui.screen()).toContain("Steering (sent): [image] same"));
 	expect(ui.screen()).not.toContain("to edit queued prompts");
+	expect(ui.screen()).toContain("Escape: stop; recover if unused");
 	expect(session.clearQueue()).toEqual({ steering: [], followUp: [] });
 	await session.followUp("same", [otherImage]);
 

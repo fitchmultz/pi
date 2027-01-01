@@ -56,7 +56,7 @@ export const catalog = {
 		search: "검색",
 		inbox: "받은 편지함",
 		openInbox: "받은 편지함 열기",
-		showFiles: "파일 보기",
+		railThings: "사이드바 항목",
 		railOptions: "사이드바 옵션",
 		needsYou: "확인 필요",
 		nextAttention: "다음 확인 필요 항목으로 이동",

@@ -807,14 +807,18 @@ describe("AgentSession compaction characterization", () => {
 		{ steeringMode: "one-at-a-time", earlierDelivery: "steer" },
 		{ steeringMode: "all", earlierDelivery: "followUp" },
 	] as const)(
-		"previews and admits $steeringMode steering across compaction after a selected $earlierDelivery (PSA-329)",
+		"previews and admits $steeringMode steering across compaction after a selected $earlierDelivery (PSA-330)",
 		async ({ steeringMode, earlierDelivery }) => {
 			const earlier = "steering before compaction";
 			const during = "correction during summary";
 			const afterCommit = "steering after compaction commit";
+			const atTurnStart = "steering during turn_start";
+			const ownerReport = "owner report";
 			const followUp = "finish after steering";
-			const markers = [earlier, during, afterCommit, followUp];
+			const markers = [earlier, during, afterCommit, atTurnStart, ownerReport, followUp];
 			const previews: Array<string[] | undefined> = [];
+			const admitted: string[][] = [];
+			let nextTurnAfterCut = false;
 			const largeTool: AgentTool = {
 				name: "large_result",
 				label: "Large result",
@@ -835,10 +839,27 @@ describe("AgentSession compaction characterization", () => {
 				tools: [largeTool],
 				extensionFactories: [
 					(pi) => {
+						pi.on("session_compact", (event) => {
+							event.beforeRequest?.(({ pendingMessages }) => {
+								admitted.push(pendingMessages.map(getMessageText));
+								if (steeringMode === "all") {
+									pi.sendMessage(
+										{ customType: "owner", content: ownerReport, display: false },
+										{ deliverAs: "steer" },
+									);
+								}
+							});
+						});
 						pi.on("session_compact", async (event) => {
 							previews.push(event.pendingMessages?.map(getMessageText));
 							await harness.session.prompt(afterCommit, { streamingBehavior: "steer" });
 							previews.push(event.pendingMessages?.map(getMessageText));
+							nextTurnAfterCut = true;
+						});
+						pi.on("turn_start", async () => {
+							if (!nextTurnAfterCut) return;
+							nextTurnAfterCut = false;
+							await harness.session.prompt(atTurnStart, { streamingBehavior: "steer" });
 						});
 					},
 				],
@@ -865,6 +886,7 @@ describe("AgentSession compaction characterization", () => {
 				capture,
 				capture,
 				capture,
+				capture,
 			]);
 
 			await harness.session.prompt("seed old history");
@@ -879,9 +901,16 @@ describe("AgentSession compaction characterization", () => {
 			]);
 			expect(requests.map((texts) => texts.filter((text) => markers.includes(text)))).toEqual(
 				steeringMode === "all"
-					? [[earlier, during, afterCommit], markers]
-					: [[earlier], [earlier, during], [earlier, during, afterCommit], markers],
+					? [markers.slice(0, -1), markers]
+					: [
+							[earlier],
+							[earlier, during],
+							[earlier, during, afterCommit],
+							[earlier, during, afterCommit, atTurnStart],
+							[earlier, during, afterCommit, atTurnStart, followUp],
+						],
 			);
+			expect(admitted).toEqual([[]]);
 			expect(previews).toEqual(
 				steeringMode === "all"
 					? [
@@ -890,7 +919,85 @@ describe("AgentSession compaction characterization", () => {
 						]
 					: [[earlier], [earlier]],
 			);
-			expect(getUserTexts(harness).filter((text) => markers.includes(text))).toEqual(markers);
+			expect(harness.session.messages.map(getMessageText).filter((text) => markers.includes(text))).toEqual(
+				steeringMode === "all" ? markers : markers.filter((text) => text !== ownerReport),
+			);
+		},
+	);
+
+	it.each(["pre-prompt", "post-run", "settled", "stopped"] as const)(
+		"keeps a %s threshold admission within its foreground run (PSA-330)",
+		async (phase) => {
+			const admissions: Array<{ pending: string[]; live: boolean }> = [];
+			let registered = 0;
+			let expired = 0;
+			let stop: Promise<void> | undefined;
+			const harness = await createHarness({
+				models: [{ id: "faux-1", contextWindow: 6000, maxTokens: 100 }],
+				settings: { compaction: { enabled: false, reserveTokens: 1500, keepRecentTokens: 1 } },
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_compact", async (event, ctx) => {
+							if (event.beforeRequest) registered++;
+							event.beforeRequest?.(({ pendingMessages }) => {
+								admissions.push({
+									pending: pendingMessages.map(getMessageText),
+									live: !ctx.isIdle() && ctx.signal?.aborted === false,
+								});
+								pi.sendMessage(
+									{ customType: "report", content: "ready report", display: false },
+									{ deliverAs: "steer" },
+								);
+							});
+							await Promise.resolve();
+							event.beforeRequest?.(() => expired++);
+							if (phase !== "settled") await harness.session.steer("late correction");
+							if (phase === "stopped") stop = harness.session.abort();
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			harness.session.setSteeringMode("all");
+			let nextRequest: string[] = [];
+			harness.setResponses([
+				fauxAssistantMessage("prior answer"),
+				fauxAssistantMessage(`large response ${"x".repeat(16_000)}`),
+				fauxAssistantMessage("compacted history"),
+				fauxAssistantMessage("compacted turn prefix"),
+				(context) => {
+					nextRequest = context.messages.map(getMessageText);
+					return fauxAssistantMessage("done");
+				},
+			]);
+			await harness.session.prompt("seed");
+			if (phase !== "pre-prompt") harness.session.setAutoCompactionEnabled(true);
+			await harness.session.prompt("cross the threshold");
+			if (phase === "pre-prompt") {
+				harness.session.setAutoCompactionEnabled(true);
+				await harness.session.prompt("continue after cut");
+			} else if (phase === "settled" || phase === "stopped") {
+				await stop;
+				expect(harness.faux.state.callCount).toBe(4);
+				expect(harness.session.getQueuedUserPrompts().steering.map(({ text }) => text)).toEqual(
+					phase === "stopped" ? ["late correction"] : [],
+				);
+				await harness.session.prompt("unrelated next run");
+			}
+			expect(registered).toBe(1);
+			expect(expired).toBe(0);
+			expect(admissions).toEqual(
+				phase === "pre-prompt" || phase === "post-run" ? [{ pending: [], live: true }] : [],
+			);
+			expect(
+				nextRequest.filter((text) => ["unrelated next run", "late correction", "ready report"].includes(text)),
+			).toEqual(
+				phase === "settled"
+					? ["unrelated next run"]
+					: phase === "stopped"
+						? ["unrelated next run", "late correction"]
+						: ["late correction", "ready report"],
+			);
 		},
 	);
 

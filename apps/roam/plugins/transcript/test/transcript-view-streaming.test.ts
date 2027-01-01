@@ -363,5 +363,105 @@ await describeTranscriptLooks(
 			await placedAt();
 			await w.page.browser.screenshot(`${SHOTS}/transcript-in-place-${look.name}-${look.scheme}.png`);
 		});
+
+		await it("keeps streaming text visible across OS and app color-scheme changes without replaying revealed text", async () => {
+			const w = world();
+			const themed = await w.session("Themed");
+			await w.show(themed);
+			const opposite = look.scheme === "dark" ? "light" : "dark";
+			const startedAt = ids.epochMs(Date.now());
+			const first = "## Summary for request #1\n\nStarted streaming response for theme check...";
+			const second = `${first} Continued after theme switch.`;
+			const staleTints = `(() => {
+				return [...document.querySelectorAll("[data-transcript-answer] *")]
+					.map((el) => ({ reveal: el.style.getPropertyValue("--text-reveal-color"), color: getComputedStyle(el).color }))
+					.filter((entry) => entry.reveal !== "" && entry.reveal !== entry.color);
+			})()`;
+			const activeFades = `(() => {
+				const names = ["elanor-reveal-fade-0", "elanor-reveal-fade-1", "elanor-reveal-fade-2", "elanor-reveal-fade-3", "elanor-reveal-fade-4", "elanor-reveal-fade-5"];
+				return names.flatMap((name) => [...(CSS.highlights.get(name) ?? [])].filter((range) => !range.collapsed).map((range) => range.toString()));
+			})()`;
+			const activeHidden = `(() => [...(CSS.highlights.get("elanor-reveal-hidden") ?? [])].filter((range) => !range.collapsed).map((range) => range.toString()))()`;
+			try {
+				await w.writer(themed, (probe) =>
+					probe.say({ from: w.reader, text: "stream across theme switch" }, context),
+				);
+				await w.writer(themed, (probe) =>
+					probe.stream({ text: first, deltas: 1, commit: false, startedAt }, context),
+				);
+				await w.page.browser.wait(
+					`document.querySelector("[data-transcript-answer]")?.textContent?.includes("theme check...") === true`,
+				);
+				await w.page.browser.wait(`(${activeHidden}).length === 0`);
+				await w.page.browser.wait(
+					`[...document.querySelectorAll("[data-transcript-answer] *")].some((el) => el.style.getPropertyValue("--text-reveal-color") !== "")`,
+				);
+				// Switch OS color scheme while the stream is still open (`complete: false`).
+				await w.page.browser.colorScheme(opposite);
+				await w.page.browser.wait(`(${staleTints}).length === 0 && (${activeFades}).length === 0`);
+				assert.deepEqual(
+					await w.page.browser.evaluate<string[]>(activeHidden),
+					[],
+					"no already-revealed text hidden again",
+				);
+				// Continue streaming into the same paragraph and verify new reveal tints use the new color scheme.
+				await w.writer(themed, (probe) =>
+					probe.stream({ text: second, deltas: 1, commit: false, startedAt }, context),
+				);
+				await w.page.browser.wait(
+					`document.querySelector("[data-transcript-answer]")?.textContent?.includes("Continued after theme switch.") === true`,
+				);
+				await w.page.browser.wait(`(${activeHidden}).length === 0`);
+				await w.page.browser.wait(
+					`[...document.querySelectorAll("[data-transcript-answer] *")].some((el) => el.style.getPropertyValue("--text-reveal-color") !== "")`,
+				);
+				assert.deepEqual(
+					await w.page.browser.evaluate<unknown[]>(staleTints),
+					[],
+					"new chunks tint in the new OS scheme",
+				);
+				// Switch explicit app preference (`data-color-scheme`) back to `look.scheme`.
+				await w.page.browser.evaluate(
+					`document.documentElement.dataset.colorScheme = ${JSON.stringify(look.scheme)}`,
+				);
+				await w.page.browser.wait(`(${staleTints}).length === 0 && (${activeFades}).length === 0`);
+				assert.deepEqual(
+					await w.page.browser.evaluate<string[]>(activeHidden),
+					[],
+					"no replay on app theme change",
+				);
+				// Commit and verify footer controls and active selection survive subsequent theme switches untouched.
+				await w.writer(themed, (probe) => probe.stream({ text: second, deltas: 1, startedAt }, context));
+				await w.page.browser.wait(`document.querySelector("[data-revealing]") === null`);
+				await w.shows('[data-transcript-answer="final"] button');
+				await w.page.browser.evaluate(`(() => {
+					const p = document.querySelector("[data-transcript-answer='final'] p");
+					const range = document.createRange();
+					range.selectNodeContents(p);
+					const sel = getSelection();
+					sel.removeAllRanges();
+					sel.addRange(range);
+				})()`);
+				await w.page.browser.evaluate(`document.documentElement.dataset.colorScheme = ${JSON.stringify(opposite)}`);
+				await frames(w.page.browser, 3);
+				assert.equal(
+					await w.page.browser.evaluate<boolean>(
+						`getSelection().toString().includes("Continued after theme switch.")`,
+					),
+					true,
+					"selection on settled answer stays intact across theme change",
+				);
+				assert.equal(
+					await w.page.browser.evaluate<boolean>(
+						`document.querySelector('[data-transcript-answer="final"] button') !== null`,
+					),
+					true,
+					"footer copy control stays mounted",
+				);
+			} finally {
+				await w.page.browser.evaluate("delete document.documentElement.dataset.colorScheme");
+				await w.page.browser.colorScheme(look.scheme);
+			}
+		});
 	},
 );

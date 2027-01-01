@@ -1,4 +1,4 @@
-import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantMessage,
 	createAssistantMessageEventStream,
@@ -11,7 +11,8 @@ import {
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { estimateMediaTokens, withoutContextUsageAnchor } from "@earendil-works/pi-ai/utils/estimate";
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { AgentSession } from "../../src/core/agent-session.ts";
 import { estimateProjectedContextTokens, prepareCompaction, shouldCompact } from "../../src/core/compaction/index.ts";
 import {
 	computeEntryTokenWeights,
@@ -309,6 +310,8 @@ describe("media compaction", () => {
 		async (oversized) => {
 			const toolClip = clips[0];
 			const correctionClip = oversized ? clips[1] : { ...clips[0], options: { ...clips[0].options, endSec: 0.25 } };
+			const remainingAtAdmission: Array<number | undefined> = [];
+			let remainingAtProvider: number | undefined;
 			const tool: AgentTool = {
 				name: "read_clip",
 				label: "Read clip",
@@ -323,6 +326,11 @@ describe("media compaction", () => {
 				extensionFactories: [
 					checkpoint,
 					(pi) => {
+						pi.on("session_compact", (event) => {
+							event.beforeRequest?.(({ remainingTokens }) => {
+								remainingAtAdmission.push(remainingTokens);
+							});
+						});
 						pi.on("session_compact", async () => {
 							await harness.session.prompt("Inspect this too", {
 								streamingBehavior: "steer",
@@ -344,8 +352,15 @@ describe("media compaction", () => {
 				harness.setResponses([
 					fauxAssistantMessage("old answer"),
 					fauxAssistantMessage(fauxToolCall(tool.name, {}), { stopReason: "toolUse" }),
-					(context) => {
+					(context, _options, _state, target) => {
 						delivered = context.messages;
+						const projection = harness.sessionManager.buildSessionProjection();
+						remainingAtProvider = Math.max(
+							0,
+							target.contextWindow -
+								30_000 -
+								estimateProjectedContextTokens(projection, undefined, target).tokens,
+						);
 						return fauxAssistantMessage("inspected");
 					},
 				]);
@@ -353,6 +368,8 @@ describe("media compaction", () => {
 				await harness.session.prompt("inspect the clip");
 				expect(harness.eventsOfType("compaction_end")).toHaveLength(1);
 				expect(harness.faux.state.callCount).toBe(oversized ? 2 : 3);
+				expect(remainingAtProvider === undefined).toBe(oversized);
+				expect(remainingAtAdmission).toEqual(oversized ? [] : [remainingAtProvider]);
 				expect(delivered.find((message) => message.role === "toolResult")?.content).toEqual(
 					oversized ? undefined : [toolClip],
 				);
@@ -371,6 +388,67 @@ describe("media compaction", () => {
 			}
 		},
 	);
+
+	it.each(["prunes", "inserts"] as const)("checks pending media that host preparation %s", async (edit) => {
+		const harness = await createHarness({
+			models: [{ ...model, contextWindow: 64_000, input: ["text", "video"] }],
+			settings: { compaction: settings },
+		});
+		onTestFinished(() => harness.cleanup());
+		const target = harness.getModel();
+		const clip = clips[0];
+		expect(estimateMediaTokens(clip, target)).toBeGreaterThan(target.contextWindow);
+		const agent = new Agent({
+			initialState: { model: target },
+			getApiKey: () => "faux-key",
+			convertToLlm: harness.session.agent.convertToLlm,
+			streamFn: harness.session.agent.streamFunction,
+			prepareRequest: ({ context }) => ({
+				context: {
+					...context,
+					messages: context.messages.map((message) =>
+						message.role === "user"
+							? {
+									...message,
+									content: edit === "prunes" ? "pruned" : [{ type: "text", text: "inspect" }, clip],
+								}
+							: message,
+					),
+				},
+			}),
+		});
+		const custom = new AgentSession({
+			agent,
+			sessionManager: SessionManager.inMemory(),
+			settingsManager: harness.settingsManager,
+			modelRuntime: harness.session.modelRuntime,
+			resourceLoader: harness.session.resourceLoader,
+			cwd: harness.tempDir,
+			baseToolsOverride: {},
+			initialActiveToolNames: [],
+			usesDefaultTools: false,
+		});
+		onTestFinished(() => custom.dispose());
+		let request: Message[] = [];
+		harness.setResponses([
+			(context) => {
+				request = context.messages;
+				return fauxAssistantMessage("inspected");
+			},
+		]);
+		await custom.prompt("inspect", edit === "prunes" ? { attachments: [clip] } : undefined);
+
+		expect(harness.faux.state.callCount).toBe(edit === "prunes" ? 1 : 0);
+		expect(request.findLast((message) => message.role === "user")?.content).toBe(
+			edit === "prunes" ? "pruned" : undefined,
+		);
+		const last = custom.messages.at(-1);
+		expect(last).toMatchObject({ role: "assistant", stopReason: edit === "prunes" ? "stop" : "error" });
+		expect(
+			last?.role === "assistant" &&
+				last.errorMessage?.includes("Pending media and instructions exceed the fresh context window") === true,
+		).toBe(edit === "inserts");
+	});
 
 	it("dispatches oversized pending media when automatic compaction is disabled", async () => {
 		const harness = await createHarness({

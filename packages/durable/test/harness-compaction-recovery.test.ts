@@ -236,7 +236,8 @@ describe("compaction recovery", () => {
 		await chat.harness.close(context);
 	});
 
-	it("keeps a blocking compaction and its queued steering across reopen, then replays the same request", async () => {
+	// PSA-330: recovered steering joins the compacted request even with an older queued head write.
+	it("settles a stale head and places queued steering after reopen, then replays the same request", async () => {
 		const path = await sqlitePath();
 		let chat = await first(path);
 		const setup = chat.setup;
@@ -245,8 +246,11 @@ describe("compaction recovery", () => {
 		// The faux model window is 128k; this blocking threshold needs a small context window.
 		chat.setup.settings.compaction = { ...BLOCKING, reserveTokens: 128_000 - 700 };
 		chat.setup.settings.steeringMode = "all";
+		const older = required((await allEntries(chat.root)).find((entry) => entry.kind === "pi.user"));
 		const input = await chat.root.submit({ type: "input", content: text("u4", 200) }, context);
 		await reached.promise;
+		const stale = await chat.root.submit({ type: "write", entry: { kind: "app.head", head: older.id } }, context);
+		expect(await stale.status(context)).toMatchObject({ status: "queued" });
 		const steer = await chat.root.submit(
 			{ type: "input", content: "queued peer message", whenBusy: "steer", onAbort: "keep", requestId: "peer-1" },
 			context,
@@ -257,8 +261,15 @@ describe("compaction recovery", () => {
 		chat.faux.summaries.push(summary());
 		chat.faux.agent.push(gated(deferred(), answer("discarded"), requesting));
 		chat = await reopen(path, setup, chat.faux);
-		await requesting.promise;
-		await chat.harness.close(context);
+		try {
+			await requesting.promise;
+			expect(await required(await chat.harness.submission(stale.id, context)).status(context)).toMatchObject({
+				status: "unanswered",
+				reason: "stale",
+			});
+		} finally {
+			await chat.harness.close(context);
+		}
 
 		chat.faux.agent.push(answer("a4"), answer("late"));
 		chat = await reopen(path, setup, chat.faux);

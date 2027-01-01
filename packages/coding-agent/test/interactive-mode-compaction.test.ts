@@ -315,6 +315,7 @@ describe("InteractiveMode compaction events", () => {
 		const abort = vi.fn(async () => {});
 		const ui = {
 			clearAllQueues: () => ({ steering: [], followUp: [] }),
+			editorSubmissions: new Set(),
 			updatePendingMessagesDisplay: vi.fn(),
 			session: { abort },
 		};

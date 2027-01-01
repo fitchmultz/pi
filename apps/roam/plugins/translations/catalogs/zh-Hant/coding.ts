@@ -57,7 +57,7 @@ export const catalog = {
 		search: "搜尋",
 		inbox: "收件匣",
 		openInbox: "開啟收件匣",
-		showFiles: "顯示檔案",
+		railThings: "側邊欄項目",
 		railOptions: "側邊欄選項",
 		needsYou: "待您處理",
 		nextAttention: "前往下一個待處理項目",

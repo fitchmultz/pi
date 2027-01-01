@@ -35,14 +35,18 @@ import {
 	canBudgetAssistantReasoning,
 	estimateInputContentChars,
 	estimateMediaTokens,
-	hasValidContextUsagePrefix,
+	getAssistantContextUsageTokens,
 	hasVariableVideoSampling,
 	matchesContextModel,
 	projectToolBudget,
 	withoutSummarizedThinking,
 } from "@earendil-works/pi-ai/utils/estimate";
 import { getContextSystemSupport } from "@earendil-works/pi-ai/utils/model-operations";
-import { getProviderSummaryBoundary, matchesModel } from "@earendil-works/pi-ai/utils/transform-messages";
+import {
+	getProviderSummaryBoundary,
+	isSkippedAssistantTurn,
+	matchesModel,
+} from "@earendil-works/pi-ai/utils/transform-messages";
 import { convertToLlm } from "../messages.ts";
 import {
 	buildSessionProjection,
@@ -121,7 +125,9 @@ function extractFileOperations(
 function getMessagesFromProjectedEntryForCompaction(entry: ReadonlyProjectedSessionEntry): AgentMessage[] {
 	if (entry.sourceEntry.type === "compaction") return [];
 	// System messages are prompt state, not conversation; the compaction entry carries their replay.
-	return entry.messages.filter((message) => message.role !== "system");
+	return entry.messages.filter(
+		(message) => message.role !== "system" && (message.role !== "assistant" || !isSkippedAssistantTurn(message)),
+	);
 }
 
 /** Result from compact() - SessionManager adds uuid/parentUuid when saving */
@@ -162,19 +168,7 @@ export type { ContextUsageEstimate };
  * Skips aborted, error, and all-zero usage messages as they don't have valid usage data.
  */
 function getAssistantUsage(msg: AgentMessage): Usage | undefined {
-	if (msg.role === "assistant" && "usage" in msg) {
-		const assistantMsg = msg as AssistantMessage;
-		if (
-			hasValidContextUsagePrefix(assistantMsg) &&
-			assistantMsg.stopReason !== "aborted" &&
-			assistantMsg.stopReason !== "error" &&
-			assistantMsg.usage &&
-			calculateContextTokens(assistantMsg.usage) > 0
-		) {
-			return assistantMsg.usage;
-		}
-	}
-	return undefined;
+	return msg.role === "assistant" && msg.usage && getAssistantContextUsageTokens(msg) > 0 ? msg.usage : undefined;
 }
 
 /**
@@ -251,7 +245,7 @@ function contextBudget(source: readonly AgentMessage[], hiddenDeclarations?: Rea
 	});
 	const receipt = receiptIndex === undefined ? undefined : messages[receiptIndex];
 	if (receiptIndex === undefined || receipt?.role !== "assistant") return { messages, measured: undefined };
-	const usageTokens = calculateContextTokens(receipt.usage);
+	const usageTokens = getAssistantContextUsageTokens(receipt);
 	const lastUsageIndex = receiptIndex - (messages.length - source.length);
 	let trailingTokens = 0;
 	const replay = projectSectionUpdates(messages, model, receiptIndex + 1);
@@ -267,7 +261,7 @@ function contextBudget(source: readonly AgentMessage[], hiddenDeclarations?: Rea
 
 /** Estimate projected context using usage only while its measured prefix is still valid. */
 export function estimateProjectedContextTokens(
-	projection: ReadonlySessionProjection,
+	projection: Pick<ReadonlySessionProjection, "messages">,
 	hiddenDeclarations?: ReadonlySet<string>,
 	model?: Model<Api>,
 ): ContextUsageEstimate {
@@ -403,6 +397,7 @@ export function estimateTokens(
 }
 
 function estimateAssistantTokens(message: AssistantMessage, model?: Model<Api>) {
+	if (isSkippedAssistantTurn(message)) return { content: 0, replay: 0 };
 	const reasoning = !model || isVirtualModel(model) || canBudgetAssistantReasoning(message, model);
 	let chars = 0;
 	let signatures = 0;
@@ -434,13 +429,13 @@ function isCompletedReply(message: AssistantMessage): boolean {
 }
 
 /** Index of the first unsent input, including the call that owns pending results, or entries.length. */
-export function findPendingTurnStart(entries: readonly ReadonlyProjectedSessionEntry[]): number {
+export function findPendingTurnStart(entries: readonly Pick<ReadonlyProjectedSessionEntry, "messages">[]): number {
 	let start = entries.length;
 	const results = new Set<string>();
 	for (let i = entries.length - 1; i >= 0; i--) {
 		for (const message of entries[i].messages) {
 			if (message.role === "assistant") {
-				if (!isCompletedReply(message)) continue;
+				if (!isCompletedReply(message) || isSkippedAssistantTurn(message)) continue;
 				if (!results.size) return start;
 				const calls = message.content.filter((block) => block.type === "toolCall");
 				return calls.length === results.size && calls.every((call) => results.has(call.id)) ? i : start;
@@ -455,14 +450,22 @@ export function findPendingTurnStart(entries: readonly ReadonlyProjectedSessionE
 
 /** Budget pending attachments and their entire turn separately from discretionary history. */
 export function pendingMediaTurn(
-	projection: ReadonlySessionProjection,
+	projection: {
+		messages: readonly AgentMessage[];
+		entries: readonly Pick<ReadonlyProjectedSessionEntry, "messages">[];
+	},
 	model?: Model<Api>,
 	hiddenDeclarations?: ReadonlySet<string>,
+	pendingMessages: readonly AgentMessage[] = [],
 ): { start: number; tokens: number; knownTokens: number } | undefined {
-	const start = findPendingTurnStart(projection.entries);
-	const messages = projection.entries.slice(start).flatMap((entry) => entry.messages);
+	const entries =
+		pendingMessages.length > 0 ? [...projection.entries, { messages: pendingMessages }] : projection.entries;
+	const start = findPendingTurnStart(entries);
+	const messages = entries.slice(start).flatMap((entry) => entry.messages);
 	if (!messages.some(hasMedia)) return undefined;
-	const system = getCurrentSystemMessage(projection.messages);
+	const system = getCurrentSystemMessage(
+		pendingMessages.length > 0 ? [...projection.messages, ...pendingMessages] : projection.messages,
+	);
 	let tokens = system ? estimateTokens(system, hiddenDeclarations, model) : 0;
 	let variableTokens = 0;
 	for (const message of messages) {
@@ -604,6 +607,7 @@ function entryTokenWeights(
 					? sourceEntry.message
 					: message;
 			const usage = !target || matchesContextModel(message, target) ? getAssistantUsage(receipt) : undefined;
+			if (isSkippedAssistantTurn(message) && !usage) continue;
 			// Either receipt can budget a context, but deltas still require the same physical route.
 			const comparable =
 				previous &&
@@ -646,8 +650,9 @@ function entryTokenWeights(
 
 function isCutPointMessage(message: AgentMessage): boolean {
 	switch (message.role) {
-		case "user":
 		case "assistant":
+			return !isSkippedAssistantTurn(message);
+		case "user":
 		case "bashExecution":
 		case "custom":
 		case "branchSummary":
@@ -1008,6 +1013,7 @@ function findProjectedCutPoint(
 	model?: Model<Api>,
 	historyLimit = Infinity,
 	pendingStart = findPendingTurnStart(entries),
+	mode: "manual" | "automatic" = "manual",
 ): CutPointResult {
 	const cutPoints: number[] = [];
 	for (let i = startIndex; i < endIndex; i++) {
@@ -1044,10 +1050,20 @@ function findProjectedCutPoint(
 			exceededBudget = true;
 			// Prefer dropping oversized replay or media, but keep the last indivisible
 			// reply (and its tool results) when no later journal boundary exists.
+			// Automatic compaction must make progress when keeping the oversized first
+			// entry would leave nothing to summarize. Keep unsent input and pending tool
+			// pairs intact, and don't move this cut into the last completed turn.
 			const excludeOverflowingEntry =
 				exceedsCapacity ||
 				(overflowedReplayCeiling && accumulatedReplayTokens > accumulatedContentTokens) ||
-				(i < pendingStart && entryMessages.some(hasMedia));
+				(i < pendingStart && entryMessages.some(hasMedia)) ||
+				(mode === "automatic" &&
+					i === cutPoints[0] &&
+					contentTokens > keepRecentTokens &&
+					i <
+						(pendingStart < endIndex
+							? pendingStart
+							: findProjectedTurnStartIndex(entries, endIndex - 1, startIndex)));
 			cutIndex =
 				(excludeOverflowingEntry ? cutPoints.find((candidate) => candidate > i) : undefined) ??
 				cutPoints.find((candidate) => candidate >= i) ??
@@ -1148,6 +1164,7 @@ export function prepareCompaction(
 		model,
 		historyLimit,
 		mode === "manual" ? boundaryEnd : pending?.start,
+		mode,
 	);
 
 	const firstKeptEntry = projectedEntries[cutPoint.firstKeptEntryIndex]?.sourceEntry;

@@ -474,6 +474,89 @@ describe("AgentSession run lifecycle facts", () => {
 		expect(JSON.stringify(facts)).not.toContain("private");
 	});
 
+	it.each([false, true])("settles rejected preparation after a committed cut (Stop=%s)", async (stop) => {
+		const failure = new Error("fixture prompt preparation failed");
+		const preparing = Promise.withResolvers<undefined>();
+		const releasePreparation = Promise.withResolvers<undefined>();
+		const settlements: Array<{ aborted: boolean; idle: boolean; hasSignal: boolean }> = [];
+		let ready = false;
+		let admissions = 0;
+		const { h, facts } = await observe({
+			settings: { compaction: { enabled: false, reserveTokens: 114_000, keepRecentTokens: 1 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
+						compaction: { summary: "checkpoint", firstKeptEntryId, tokensBefore },
+					}));
+					pi.on("session_compact", (event) => {
+						event.beforeRequest?.(() => {
+							admissions++;
+						});
+						ready = true;
+					});
+					pi.on("before_agent_start", async (event) => {
+						if (event.messageType !== "user" || event.prompt !== "fail after compacting") {
+							return;
+						}
+						preparing.resolve(undefined);
+						await releasePreparation.promise;
+						// Fault after the runner returns, when the host consumes these options.
+						Object.defineProperty(event.systemPromptOptions, "selectedTools", {
+							get() {
+								throw failure;
+							},
+						});
+					});
+					pi.on("agent_settled", (event, ctx) => {
+						settlements.push({ aborted: event.aborted, idle: ctx.isIdle(), hasSignal: ctx.signal !== undefined });
+						if (!ready || event.aborted) {
+							return;
+						}
+						ready = false;
+						pi.sendMessage(
+							{ customType: "child-result", content: "ready child result", display: true },
+							{ triggerTurn: true },
+						);
+					});
+				},
+			],
+		});
+		h.setResponses([fauxAssistantMessage("seeded"), fauxAssistantMessage("child result handled")]);
+		await h.session.prompt("x".repeat(60_000));
+		h.session.setAutoCompactionEnabled(true);
+		facts.length = 0;
+		h.events.length = 0;
+		settlements.length = 0;
+
+		const rejectedPrompt = h.session.prompt("fail after compacting").catch((error: unknown) => error);
+		await preparing.promise;
+		const requestsDuringPreparation = h.faux.state.callCount;
+		const idle = h.session.waitForIdle();
+		const settled = h.session.waitForSettled();
+		const stopping = stop ? h.session.abort() : undefined;
+		releasePreparation.resolve(undefined);
+		expect(await rejectedPrompt).toBe(failure);
+		await stopping;
+		await idle;
+		await settled;
+
+		expect(requestsDuringPreparation).toBe(1);
+		expect(admissions).toBe(0);
+		expect(h.faux.state.callCount).toBe(stop ? 1 : 2);
+		expect(h.eventsOfType("compaction_end").map(({ result }) => result?.summary)).toEqual(["checkpoint"]);
+		const aborted = stop ? [true] : [false, false];
+		expect(h.eventsOfType("agent_settled").map((event) => event.aborted)).toEqual(aborted);
+		expect(settlements).toEqual(aborted.map((value) => ({ aborted: value, idle: true, hasSignal: false })));
+		expect(transitions(facts)).toEqual([
+			["start"],
+			["suspend", "compaction"],
+			["resume", "compaction"],
+			...(stop
+				? [["settle", "aborted"]]
+				: [["settle", "preparation-failed", "other"], ["start"], ["settle", "completed"]]),
+		]);
+	});
+
 	it("ignores synchronous dispatch failures from an SDK-supplied bus", async () => {
 		const bus = createEventBus();
 		const emit = vi.fn<() => void>(() => {
