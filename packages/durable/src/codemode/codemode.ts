@@ -19,6 +19,7 @@
  *   decides it (with the store writes, in one transaction), so a rerun after that returns it without a VM.
  * - `pi.codemode.journal`: one entry per delivered result, in delivery order: the VM call ID, the clock value, the
  *   calls the VM had issued after processing it (once acknowledged), and a global's outcome, which nothing else stores.
+ * - `pi.codemode.store.snapshot`: a marker written with the start data, whose commit pins the replay's store snapshot.
  *
  * Each result's acknowledged call count is recorded with the next journal commit, or at once when the VM has processed
  * everything delivered: a script waiting on a long call is where a restart usually finds it. A sequential script
@@ -59,7 +60,6 @@ import type {
 	CodemodeResult,
 	CodemodeRun,
 	CodemodeSandboxBase,
-	CodemodeStoreWrites,
 } from "@earendil-works/pi-codemode/portable";
 import {
 	CODEMODE_SOURCE_GRAMMAR,
@@ -67,7 +67,6 @@ import {
 	type CodemodeSourceOptions,
 	parseCodemodeSource,
 } from "@earendil-works/pi-codemode/source";
-import { MAX_STORE_TOTAL_CHARS } from "@earendil-works/pi-codemode/store-limits";
 import { obj, type Static, str } from "@earendil-works/pi-schema";
 import { defineDoc } from "../documents.ts";
 import { UserEntry } from "../entries.ts";
@@ -132,6 +131,7 @@ import {
 	type OutputFile,
 	prepareCodemodeImageField,
 } from "./output.ts";
+import { applyCodemodeStoreWrites, CodemodeStoreSnapshotDoc, loadCodemodeStore } from "./store.ts";
 
 export type { CodemodeAttachment, CodemodeAttachmentHandle, CodemodeAttachmentRecord, CodemodeAttachmentSummary };
 export { CODEMODE_TOOL_NAME };
@@ -140,7 +140,7 @@ export { CODEMODE_TOOL_NAME };
  * Bump for changes that affect replaying a recorded run, such as interpreting results or start data differently.
  * New globals, such as `models.docs`, do not affect replay: a run starts the VM with its saved list of globals.
  */
-export const CODEMODE_MODULE_VERSION = 7;
+export const CODEMODE_MODULE_VERSION = 8;
 
 export const CODEMODE_BACKGROUND_TASK_NAME = "pi.codemode.background";
 
@@ -171,7 +171,6 @@ type Start = {
 	maxOutputTokens: number;
 	/** Per-run random nonce used to mint deterministic yet unguessable attachment handles across replays. */
 	attachmentNonce?: string;
-	store: Record<string, JsonValue>;
 };
 
 type StoredSourceOptions = {
@@ -256,20 +255,6 @@ export const CodemodeJournalDoc = defineDoc<JournalState>({
 	initial: () => ({ entries: [] }),
 	// The document retires with its task.
 	checkpointWhen: () => false,
-});
-
-/**
- * What scripts keep with `store()` and read with `load()`, per conversation. Rewindable and copied as of the fork
- * point, so a fork sees the values as they were when its entry was committed.
- */
-export const CodemodeStoreDoc = defineDoc<{ values: Record<string, JsonValue> }>({
-	kind: "pi.codemode.store",
-	version: 1,
-	scope: "conversation",
-	history: "rewindable",
-	fork: "asOf",
-	initial: () => ({ values: {} }),
-	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= 64,
 });
 
 /** One tool call a script made, as the code mode call's details show it. */
@@ -794,44 +779,6 @@ function errorResult(message: string): ToolExecutionResult {
 	return { output: [{ type: "text", text: message }], isError: true };
 }
 
-/** Recheck the live store before publishing any writes: other scripts may have finished since this one started. */
-function applyStoreWrites(current: Record<string, JsonValue>, writes: CodemodeStoreWrites): string | undefined {
-	const deleted = new Set(writes.delete);
-	const sizes = Object.entries(current).map(([key, value]) => ({
-		key,
-		size: key.length + JSON.stringify(value).length,
-	}));
-	let used = 0;
-	let retained = 0;
-	for (const { key, size } of sizes) {
-		used += size;
-		if (!deleted.has(key) && !Object.hasOwn(writes.set, key)) retained += size;
-	}
-	const entries = Object.entries(writes.set);
-	let write = 0;
-	for (const [key, value] of entries) {
-		try {
-			const json = JSON.stringify(value);
-			if (json === undefined) return `store(${JSON.stringify(key.slice(0, 100))}) value is not JSON-serializable.`;
-			write += key.length + json.length;
-		} catch (error) {
-			return `store(${JSON.stringify(key.slice(0, 100))}) value could not be serialized (${errorMessage(error)}). Flatten deeply nested values before storing.`;
-		}
-	}
-	const next = retained + write;
-	if (next > MAX_STORE_TOTAL_CHARS) {
-		const largest = sizes
-			.sort((a, b) => b.size - a.size)
-			.slice(0, 10)
-			.map(({ key, size }) => `${JSON.stringify(key.slice(0, 100))}: ${size}`)
-			.join(", ");
-		return `store is full: ${used}/${MAX_STORE_TOTAL_CHARS} UTF-16 code units used; write: ${write}; would use: ${next}. Largest keys (key + JSON): ${largest}. Delete keys with store(key, undefined).`;
-	}
-	for (const key of deleted) delete current[key];
-	for (const [key, value] of entries) current[key] = value as JsonValue;
-	return undefined;
-}
-
 /** Explain only tools known to this agent, using its resolved registration before extension defaults. */
 function nonCallableTools(agent: Agent): CodemodeNonCallableTool[] {
 	const known = new Map<string, ToolRegistration>();
@@ -1200,9 +1147,11 @@ class CodemodeCall {
 		const attachmentNonce = randomHex(16);
 		type Found =
 			| { kind: "done"; done: ToolExecutionResult }
+			| { kind: "incompatible"; version: number; deadline: number | undefined }
 			| {
 					kind: "started";
 					start: Start;
+					serializedStore: Record<string, string>;
 					journal: JournalEntry[];
 					firstIssued: number | undefined;
 					rerun: boolean;
@@ -1212,9 +1161,12 @@ class CodemodeCall {
 			const run = await tx.doc(CodemodeRunDoc, api.taskId);
 			if (run.result !== undefined)
 				return { kind: "done", done: copyJson(run.result as JsonValue) as ToolExecutionResult };
+			if (run.start !== undefined && run.start.version !== CODEMODE_MODULE_VERSION) {
+				return { kind: "incompatible", version: run.start.version, deadline: run.start.deadline };
+			}
 			const rerun = run.start !== undefined;
 			if (run.start === undefined) {
-				const store = await tx.doc(CodemodeStoreDoc, api.conversationId);
+				await tx.doc(CodemodeStoreSnapshotDoc, api.taskId);
 				const timeout = sourceOptions.timeoutMs;
 				const nonCallable = nonCallableTools(agent);
 				run.start = {
@@ -1229,14 +1181,15 @@ class CodemodeCall {
 					globals,
 					maxOutputTokens:
 						sourceOptions.maxOutputTokens ?? this.options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
-					store: copyJson(store.values as JsonValue) as Record<string, JsonValue>,
 				};
 				run.attachments ??= {};
 			}
 			const journal = await tx.doc(CodemodeJournalDoc, api.taskId);
+			const start = copyJson(run.start as unknown as JsonValue) as unknown as Start;
 			return {
 				kind: "started",
-				start: copyJson(run.start as unknown as JsonValue) as unknown as Start,
+				start,
+				serializedStore: await loadCodemodeStore(tx, api.conversationId, rerun ? api.taskId : undefined),
 				journal: copyJson(journal.entries as unknown as JsonValue) as unknown as JournalEntry[],
 				firstIssued: journal.firstIssued,
 				rerun,
@@ -1247,6 +1200,16 @@ class CodemodeCall {
 			};
 		}, context);
 		if (found.kind === "done") return found.done;
+		if (found.kind === "incompatible") {
+			if (found.deadline !== undefined) {
+				await this.findDeadline(found.deadline);
+			}
+			return this.decide(
+				errorResult(
+					`The script cannot resume: it started under code mode version ${found.version}, this is ${CODEMODE_MODULE_VERSION}.`,
+				),
+			);
+		}
 		this.start = found.start;
 		for (const [handle, record] of Object.entries(found.attachments)) {
 			this.attachments.set(handle, record);
@@ -1265,13 +1228,6 @@ class CodemodeCall {
 
 		if (this.start.deadline !== undefined) await this.findDeadline(this.start.deadline);
 
-		if (this.start.version !== CODEMODE_MODULE_VERSION) {
-			return this.decide(
-				errorResult(
-					`The script cannot resume: it started under code mode version ${this.start.version}, this is ${CODEMODE_MODULE_VERSION}.`,
-				),
-			);
-		}
 		const remaining = this.start.deadline === undefined ? undefined : this.start.deadline - this.api.now();
 		if (remaining !== undefined && remaining <= 0) return this.timedOut();
 
@@ -1290,7 +1246,7 @@ class CodemodeCall {
 					: { prepareImageField: (image) => prepareCodemodeImageField(image, this.options.images!) }),
 				reportParsePhase: true,
 				globals: this.start.globals,
-				store: this.start.store,
+				serializedStore: found.serializedStore,
 				signal: this.controller.signal,
 				...(remaining === undefined ? {} : { timeoutMs: remaining }),
 				onStarted: (fingerprint) => void this.checkFingerprint(fingerprint),
@@ -1583,30 +1539,11 @@ class CodemodeCall {
 				}
 			}
 			if (run.result !== undefined) return run.result as ToolExecutionResult;
-			let outcome = tool;
 			if (writes !== undefined && (Object.keys(writes.set).length > 0 || writes.delete.length > 0)) {
-				const store = await tx.doc(CodemodeStoreDoc, this.api.conversationId);
-				const error = applyStoreWrites(store.values, writes);
-				if (error !== undefined) {
-					outcome = {
-						...tool,
-						isError: true,
-						output: [
-							...finalContent.map((item, index) =>
-								index === 0 && item.type === "text"
-									? { ...item, text: item.text.replace(/^Script completed\n/, "Script failed\n") }
-									: item,
-							),
-							{
-								type: "text",
-								text: `\nScript error:\n${error}\nStore writes were not saved. Do not repeat completed tool effects; retry only the store changes.`,
-							},
-						],
-					};
-				}
+				await applyCodemodeStoreWrites(tx, this.api.conversationId, writes);
 			}
 			tx.claimMedia(mediaRefsInContent(finalContent), this.api.taskId);
-			run.result = copyJson(outcome as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
+			run.result = copyJson(tool as unknown as JsonValue, { omitUndefinedProperties: true }) as JsonObject;
 			if (parseRepairId !== undefined) {
 				const repair = await tx.doc(CodemodeRepairDoc, this.api.conversationId);
 				repair.id = parseRepairId;
@@ -1614,7 +1551,7 @@ class CodemodeCall {
 				repair.options = toStoredSourceOptions(this.scriptOptions);
 				delete repair.raw;
 			}
-			return outcome;
+			return tool;
 		}, this.context);
 	}
 

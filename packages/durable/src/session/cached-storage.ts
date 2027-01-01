@@ -220,6 +220,10 @@ export class CachedStorage implements Storage {
 		return this.#storage.document(id, at, context);
 	}
 
+	get visitDocuments(): Storage["visitDocuments"] {
+		return this.#storage.visitDocuments?.bind(this.#storage);
+	}
+
 	scanDocuments(
 		query: DocumentQuery,
 		limit: number,

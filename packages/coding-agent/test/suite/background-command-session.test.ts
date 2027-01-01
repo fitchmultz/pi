@@ -52,6 +52,8 @@ import {
 import { createTestUiContext, getMessageText, type Harness } from "./harness.ts";
 
 const watchBackends: ("native" | "portable")[] = DARWIN_PATH_WATCH_AVAILABLE ? ["native", "portable"] : ["portable"];
+const NOTICE_PREFIX = "[job:background_command] Background commands finished:\n";
+const NOTICE_SUFFIX = " [/job]";
 
 // Most tests here start one or two detached worker processes from TypeScript source. A start takes
 // 0.2 s on an idle machine and about 9 s on one starved enough to reproduce the CI timeouts, where the
@@ -546,22 +548,22 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 				);
 			},
 			(context) => {
-				const index = context.messages.findIndex((message) =>
-					getMessageText(message).startsWith("[job:background_command]\nBackground commands finished:"),
-				);
+				const index = context.messages.findIndex((message) => getMessageText(message).startsWith(NOTICE_PREFIX));
 				expect(context.messages.slice(index - 2, index).map((message) => message.role)).toEqual([
 					"toolResult",
 					"toolResult",
 				]);
 				expect(getMessageText(context.messages[index])).toContain('"exitCode":7');
-				expect(getMessageText(context.messages[index])).toMatch(/\n\[\/job\]$/);
+				expect(getMessageText(context.messages[index]).endsWith(NOTICE_SUFFIX)).toBe(true);
 				return fauxAssistantMessage("Consumed");
 			},
 		]);
 		await h.session.prompt("Start");
 		expect(h.faux.state.callCount).toBe(3);
 		expect(notices(h)).toHaveLength(1);
-		expect(notices(h)[0]).toMatchObject({ origin: { kind: "job", name: "background_command" } });
+		const [notice] = notices(h);
+		expect(notice).toHaveProperty("content", expect.stringMatching(/^Background commands finished:\n/));
+		expect(notice).toHaveProperty("origin", { kind: "job", name: "background_command" });
 		await h.session.reload();
 		await delay(1100);
 		expect(notices(h)).toHaveLength(1);
@@ -587,9 +589,11 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 			},
 			(context) => {
 				const text = getMessageText(context.messages.at(-1));
-				const prefix = "[job:background_command]\nBackground commands finished:\n";
-				expect(text).toMatch(/^\[job:background_command\]\nBackground commands finished:\n/);
-				const [summary, outputTail] = text.slice(prefix.length, -"\n[/job]".length).split("\nOutput tail:\n");
+				expect(text.startsWith(NOTICE_PREFIX)).toBe(true);
+				expect(text.endsWith(NOTICE_SUFFIX)).toBe(true);
+				const [summary, outputTail] = text
+					.slice(NOTICE_PREFIX.length, -NOTICE_SUFFIX.length)
+					.split("\nOutput tail:\n");
 				excerpt = outputTail;
 				const job = jobFrom(h);
 				expect(JSON.parse(summary)).toEqual({
@@ -1357,9 +1361,7 @@ describe("background command extension delivery", { timeout: 180_000 }, () => {
 		h.setResponses([
 			fauxAssistantMessage(fauxToolCall("clock", { action: "sleep", seconds: 60 }), { stopReason: "toolUse" }),
 			(context) => {
-				sawNoticeInTurn = context.messages.some((message) =>
-					getMessageText(message).startsWith("[job:background_command]\nBackground commands finished:"),
-				);
+				sawNoticeInTurn = context.messages.some((message) => getMessageText(message).startsWith(NOTICE_PREFIX));
 				return fauxAssistantMessage("Handled completion");
 			},
 		]);

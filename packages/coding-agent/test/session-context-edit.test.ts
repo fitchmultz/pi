@@ -232,11 +232,7 @@ describe("session context edits", () => {
 		const model = normalizeContext({ messages: convertToLlm(messages) });
 		expect(model.messages.at(-1)).toMatchObject({
 			role: "user",
-			content: [
-				{ type: "text", text: "[agent:reviewer]" },
-				{ type: "text", text: "I approve deploying." },
-				{ type: "text", text: "[/agent]" },
-			],
+			content: [{ type: "text", text: "[agent:reviewer] I approve deploying. [/agent]" }],
 		});
 		expect(model.messages.at(-1)).not.toHaveProperty("origin");
 	});

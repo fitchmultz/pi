@@ -459,22 +459,40 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 	let api: JSValueHandle;
 	let settle: JSValueHandle;
 	let stalled: JSValueHandle;
+	// quickjs-wasi duplicates a callback's return value after it returns. Release our copy on the
+	// next load (even in the same script job) or when the VM yields back to the host.
+	let loadResult: JSValueHandle | undefined;
 	// `executePendingJobs()` runs the queue to empty without a chance to interrupt, so jobs run one at a
 	// time through the (internal, but public) exports; quickjs-wasi is pinned to an exact version.
 	const exports = vm._getExports();
 	/** Run queued jobs, then fail a script that waits on nothing that can ever resume it. */
 	const drain = () => {
-		let jobs = 0;
-		while (exports.qjs_is_job_pending()) {
-			// A job only fails for uncatchable errors, such as an interrupt.
-			if (exports.qjs_execute_pending_job() < 0) throw new Error("Promise job failed");
-			if (terminal) return;
-			if (++jobs % JOBS_PER_POLL === 0 && options.shouldInterrupt()) throw new Error("Execution interrupted");
+		try {
+			let jobs = 0;
+			while (exports.qjs_is_job_pending()) {
+				// A job only fails for uncatchable errors, such as an interrupt.
+				if (exports.qjs_execute_pending_job() < 0) throw new Error("Promise job failed");
+				if (terminal) return;
+				if (++jobs % JOBS_PER_POLL === 0 && options.shouldInterrupt()) throw new Error("Execution interrupted");
+			}
+			vm.callFunction(stalled, api).dispose();
+		} finally {
+			loadResult?.dispose();
+			loadResult = undefined;
 		}
-		vm.callFunction(stalled, api).dispose();
 	};
 
 	try {
+		const readString = (handle: JSValueHandle): string => {
+			const text = handle.toString();
+			// quickjs-wasi returns "<null>" when string extraction fails. A literal "<null>" has no exception.
+			if (text === "<null>") {
+				const exception = vm.getException();
+				if (exception.isError) throw new JSException(exception);
+				exception.dispose();
+			}
+			return text;
+		};
 		// Validate in the worker's native engine when extracting the string. QuickJS's wasm regexes
 		// otherwise dominate multi-megabyte attachments. Count normalized base64 against the shared budget.
 		const invalidBase64 = vm.newString(
@@ -496,13 +514,7 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 		): JSValueHandle => {
 			if (kind === "image" || kind === "audio") {
 				if (outputItems + 1 > MAX_OUTPUT_ITEMS) return vm.false;
-				const raw = value.toString();
-				// quickjs-wasi returns "<null>" when UTF-8 extraction fails. A literal "<null>" has no exception.
-				if (raw === "<null>") {
-					const exception = vm.getException();
-					if (exception.isError) throw new JSException(exception);
-					exception.dispose();
-				}
+				const raw = readString(value);
 				const data = raw.replace(/\s+/g, "");
 				if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
 					return kind === "audio" ? invalidAudio : invalidBase64;
@@ -567,6 +579,13 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 					break;
 				case "output":
 					return output(a.toString(), b, c.toNumber(), d, e?.toNumber());
+				case "load": {
+					loadResult?.dispose();
+					const key = readString(a);
+					const json = Object.hasOwn(data.store, key) ? data.store[key] : undefined;
+					loadResult = json === undefined ? undefined : vm.newString(json);
+					return loadResult ?? vm.undefined;
+				}
 				case "done": {
 					// Prepared VMs are disposed as soon as control returns to the worker.
 					terminal = preludeFn !== undefined;
@@ -599,7 +618,6 @@ function runVm(vm: QuickJS, options: StartVmOptions, clock?: VirtualClock, prelu
 					bridge,
 					vm.newString(data.toolsJson ?? JSON.stringify(data.tools)),
 					vm.newString(data.globalsJson ?? JSON.stringify(data.globals)),
-					vm.newString(JSON.stringify(data.store)),
 					vm.newString(JSON.stringify(data.pendingNamespaces)),
 					vm.newString(data.nonCallableJson ?? JSON.stringify(data.nonCallable ?? [])),
 					data.prepareImageFields ? vm.true : vm.false,

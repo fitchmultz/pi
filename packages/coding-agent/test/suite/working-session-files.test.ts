@@ -353,7 +353,10 @@ for (const [index, entry] of state.entries.entries()) {
 				expect(session.sessionManager.getEntry(abandoned)).toMatchObject({ message: { content: "abandoned" } });
 				expect(session.messages).toEqual([{ role: "user", content: "selected", timestamp: 1 }]);
 				expect(session.sessionManager.getLeafId()).toBe(selected);
-				expect(session.agent.getQueuedMessages()).toEqual({ steering: [steering], followUp: [followUp] });
+				expect(session.agent.getQueuedMessages()).toEqual({
+					steering: [{ ...steering, origin: { kind: "unknown" } }],
+					followUp: [{ ...followUp, origin: { kind: "unknown" } }],
+				});
 				expect(session.getActiveToolNames()).toEqual(["read"]);
 				expect(session.settingsManager.getShellCommandPrefix()).toBe("saved setting");
 				let restoredMode: unknown;
@@ -556,7 +559,7 @@ await new Promise(resolve => process.send({type: 'pi:completed', completed: {
 				expect(session.sessionManager.getEntry(abandonedId)).toEqual(h.sessionManager.getEntry(abandonedId));
 				expect(session.sessionManager.getEntry(compactionId)).toEqual(h.sessionManager.getEntry(compactionId));
 				expect(session.sessionManager.getLeafId()).toBe(h.sessionManager.getLeafId());
-				expect(session.agent.getQueuedMessages().steering).toEqual([steering]);
+				expect(session.agent.getQueuedMessages().steering).toEqual([{ ...steering, origin: { kind: "unknown" } }]);
 			} finally {
 				await session.dispose();
 			}

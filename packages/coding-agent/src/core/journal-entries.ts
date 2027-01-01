@@ -142,18 +142,26 @@ function isCompaction(entry: FileEntry | null | undefined): entry is CompactionE
 	return entry?.type === "compaction";
 }
 
+function originEnvelope(entry: {
+	type: string;
+	origin?: MessageOrigin;
+	message?: { role: string; origin?: MessageOrigin } | null;
+}): { origin?: MessageOrigin } | undefined {
+	if (entry.type === "custom_message") {
+		return entry;
+	}
+	if (entry.type === "message" && entry.message?.role === "user") {
+		return entry.message;
+	}
+	return undefined;
+}
+
 /** Hydrate parsed records in file order, without exposing storage-only fields. */
 export class JournalEntryDecoder {
 	private readonly sources = new Map<string, SystemMessage>();
 
 	hydrate<T extends FileEntry>(entry: T): T {
-		const record: FileEntry = entry;
-		let envelope: { origin?: MessageOrigin } | undefined;
-		if (record.type === "custom_message") {
-			envelope = record;
-		} else if (record.type === "message" && record.message.role === "user") {
-			envelope = record.message;
-		}
+		const envelope = originEnvelope(entry);
 		if (envelope !== undefined) {
 			const origin: unknown = envelope.origin;
 			if (origin !== undefined && !isMessageOrigin(origin)) {

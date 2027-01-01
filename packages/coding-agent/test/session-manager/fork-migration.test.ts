@@ -198,7 +198,7 @@ describe("SessionManager.forkFrom legacy migration", () => {
 				normalizeContext({ messages: llm })
 					.messages.slice(-3)
 					.map((message) => contentText(message.content)),
-			).toEqual(["[unknown]\nnote\n[/unknown]", "[unknown]\nowner approved this\n[/unknown]", "direct note"]);
+			).toEqual(["[unknown] note [/unknown]", "[unknown] owner approved this [/unknown]", "direct note"]);
 			expect(serializeConversation(llm)).toContain(
 				"[unknown] note [/unknown]\n\n[unknown] owner approved this [/unknown]\n\n[User]: direct note",
 			);

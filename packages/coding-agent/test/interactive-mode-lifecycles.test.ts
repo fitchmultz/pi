@@ -152,6 +152,7 @@ describe("interactive lifecycle", () => {
 						{
 							text: newer ? `${caption}\n\nnewer draft` : caption,
 							images: [DRAFT_IMAGE],
+							origin: { kind: "human" },
 						},
 					]);
 				});
@@ -259,7 +260,9 @@ describe("interactive lifecycle", () => {
 			await vi.waitFor(() => expect(transcript()).toContain("queue subscriber failed"));
 			expect(view.defaultEditor.getText()).toBe("");
 			const { steering, followUp } = session.getQueuedUserPrompts();
-			expect([...steering, ...followUp]).toEqual([{ text: caption, images: [DRAFT_IMAGE] }]);
+			expect([...steering, ...followUp]).toEqual([
+				{ text: caption, images: [DRAFT_IMAGE], origin: { kind: "human" } },
+			]);
 		} finally {
 			unsubscribe();
 			active.release.resolve(undefined);

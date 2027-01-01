@@ -8,13 +8,17 @@ import {
 	type Harness,
 	LiveDoc,
 	MemoryStorage,
+	type SubmissionId,
 	type TaskId,
 	ToolTask,
 	type ToolTaskInput,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import { CodemodeJournalDoc, CodemodeRunDoc, CodemodeStoreDoc } from "../src/codemode/codemode.ts";
+import { CodemodeJournalDoc, CodemodeRunDoc } from "../src/codemode/codemode.ts";
+import { readCodemodeStore } from "../src/codemode/index.ts";
 import { CLASSIFY_TOOL } from "../src/codemode/models.ts";
+import { LegacyCodemodeStoreDoc } from "../src/codemode/store.ts";
+import { openNodeSqliteStorage } from "../src/storage/sqlite/node.ts";
 import {
 	Answer,
 	answer,
@@ -35,9 +39,10 @@ import {
 	statusOf,
 	untilParked,
 } from "./codemode-park-support.ts";
+import { resultText, sqlitePath } from "./codemode-support.ts";
 import { addHooks, addTool, tool } from "./harness-support.ts";
 import { ControlledStorage, flush } from "./session-support.ts";
-import { deferred, eventually } from "./task-support.ts";
+import { deferred, eventually, required } from "./task-support.ts";
 
 async function start(chat: ParkChat, code: string) {
 	chat.setup.faux.setResponses([script(code), DONE]);
@@ -353,42 +358,80 @@ describe("timing of the park", () => {
 		await harness.close(context);
 	});
 
-	it("rejects a parked script's whole store write when a concurrent script filled the same store", async () => {
+	it("keeps disjoint store writes above the old cap after a parked restart and on a rewindable fork (PIF-493)", async () => {
+		const path = await sqlitePath();
 		const chat = parkChat();
 		const call = (label: string) =>
 			fauxToolCall(
 				"codemode",
 				{
-					code: `for (let i = 0; i < 3; i++) store("${label}" + i, "😀".repeat(100_000));
-						return await tools.gated({ label: "${label}" });`,
+					code: `for (let i = 0; i < 3; i++) store("${label}" + i, "漢".repeat(200_000));
+						const result = await tools.gated({ label: "${label}" });
+						return [result, load("a0").length];`,
 				},
 				{ id: label },
 			);
 		chat.setup.faux.setResponses([fauxAssistantMessage([call("a"), call("b")], { stopReason: "toolUse" }), DONE]);
-		const { harness, root } = await openPark(chat, new MemoryStorage());
+		const { harness, root } = await openPark(chat, await openNodeSqliteStorage(path));
+		let submissionId: SubmissionId;
 		try {
+			await harness.commit(async (tx) => {
+				(await tx.doc(LegacyCodemodeStoreDoc, root.id)).values.a0 = "legacy";
+			}, context);
 			const submission = await root.submit({ type: "input", content: "go" }, context);
+			submissionId = submission.id;
 			await child(harness, "gated", "a");
 			await child(harness, "gated", "b");
 			await eventually(() => !harness.wake().active);
 			expect(chat.counters.vmStarts).toBe(2);
 			await answer(harness, "a");
-			const stored = async () => (await harness.snapshot(CodemodeStoreDoc, root.id, context))?.values ?? {};
-			await eventually(async () => Object.hasOwn(await stored(), "a0"));
-			await answer(harness, "b");
+			await eventually(async () => Object.hasOwn(await readCodemodeStore(harness, root.id, context), "a2"));
+			await untilParked(harness, 1);
+			const start = required((await harness.snapshot(CodemodeRunDoc, await scriptTask(harness), context))?.start);
+			expect(start).not.toHaveProperty("store");
+		} finally {
+			await harness.close(context);
+		}
+
+		const next = parkChat();
+		next.setup.faux.setResponses([DONE]);
+		const reopened = await openPark(next, await openNodeSqliteStorage(path));
+		try {
+			await untilParked(reopened.harness, 1);
+			expect(next.counters.vmStarts).toBe(0);
+			await answer(reopened.harness, "b");
+			const submission = required(await reopened.harness.submission(submissionId, context));
 			expect((await submission.wait(context)).status).toBe("done");
-			const results = (await root.entries({}, 100, undefined, context)).items
+			const entries = await reopened.root.entries({}, 100, undefined, context);
+			const results = entries.items
 				.flatMap((entry) => entry.model ?? [])
 				.filter((message) => message.role === "toolResult");
 			expect(results.find((result) => result.toolCallId === "a")?.isError).toBe(false);
-			const rejected = results.find((result) => result.toolCallId === "b");
-			expect(rejected?.isError).toBe(true);
-			const text = rejected?.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
-			expect(text).toMatch(/^Script failed\n[\s\S]*store is full: \d+\/1048576 UTF-16 code units used/);
-			expect(text).toContain("Store writes were not saved");
-			expect(Object.keys(await stored()).sort()).toEqual(["a0", "a1", "a2"]);
+			const resumed = results.find((result) => result.toolCallId === "b");
+			expect(resumed?.isError).toBe(false);
+			expect(resumed?.content[1]).toEqual({ type: "text", text: '["gated b",6]' });
+			expect(Object.fromEntries(next.counters.effects)).toEqual({ b: 1 });
+			const stored = await readCodemodeStore(reopened.harness, reopened.root.id, context);
+			expect(Object.keys(stored).sort()).toEqual(["a0", "a1", "a2", "b0", "b1", "b2"]);
+			expect(Object.values(stored).every((value) => typeof value === "string" && value.length === 200_000)).toBe(
+				true,
+			);
+
+			next.setup.faux.setResponses([script(`store("a0", undefined); store("b0", "new");`), DONE]);
+			await (await reopened.root.submit({ type: "input", content: "change parent values" }, context)).wait(context);
+			const latest = await readCodemodeStore(reopened.harness, reopened.root.id, context);
+			expect(latest).not.toHaveProperty("a0");
+			expect(latest).toMatchObject({ b0: "new" });
+			const fork = await reopened.root.fork(
+				required(entries.items[0]).id,
+				{ ownership: { kind: "ownerless" } },
+				context,
+			);
+			next.setup.faux.setResponses([script(`return [load("a0").length, load("b0").length];`), DONE]);
+			await (await fork.submit({ type: "input", content: "read historical values" }, context)).wait(context);
+			expect(await resultText(fork)).toEqual({ text: "[200000,200000]", isError: false });
 		} finally {
-			await harness.close(context);
+			await reopened.harness.close(context);
 		}
 	});
 });
@@ -620,7 +663,8 @@ describe("replay after a wake", () => {
 		]);
 		const submission = await root.submit({ type: "input", content: "second" }, context);
 		await untilParked(harness, 1);
-		expect((await harness.snapshot(CodemodeStoreDoc, root.id, context))?.values).toEqual({ pre: 7 });
+		const stored = () => readCodemodeStore(harness, root.id, context);
+		expect(await stored()).toEqual({ pre: 7 });
 		chat.clock.now += 5_000;
 		await answer(harness, "a");
 		expect((await submission.wait(context)).status).toBe("done");
@@ -628,7 +672,7 @@ describe("replay after a wake", () => {
 		const last = entries.items.find((entry) => entry.model?.[0]?.role === "toolResult")!.model![0]!;
 		expect(JSON.stringify(last)).toContain('{\\"same\\":true,\\"t1\\":true}');
 		expect(chat.notes).toHaveLength(1);
-		expect((await harness.snapshot(CodemodeStoreDoc, root.id, context))?.values).toMatchObject({
+		expect(await stored()).toMatchObject({
 			pre: 7,
 			y: "gated a",
 		});

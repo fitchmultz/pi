@@ -436,4 +436,44 @@ describe("SessionManager journal encoding", () => {
 		expect(restored.systemMessage).toBeUndefined();
 		expect(restored).not.toHaveProperty("systemMessageRef");
 	});
+
+	it("preserves malformed message records without message fields alongside flanking valid entries", () => {
+		const before = JSON.stringify({
+			type: "message",
+			id: "m1",
+			parentId: null,
+			timestamp: "2026-01-01T00:00:00.000Z",
+			message: { role: "user", content: "before", origin: { kind: "human" }, timestamp: 1 },
+		});
+		const missingMessage = JSON.stringify({
+			type: "message",
+			id: "bad-missing",
+			parentId: "m1",
+			timestamp: "2026-01-01T00:00:01.000Z",
+		});
+		const nullMessage = JSON.stringify({
+			type: "message",
+			id: "bad-null",
+			parentId: "bad-missing",
+			timestamp: "2026-01-01T00:00:02.000Z",
+			message: null,
+		});
+		const after = JSON.stringify({
+			type: "message",
+			id: "m2",
+			parentId: "bad-null",
+			timestamp: "2026-01-01T00:00:03.000Z",
+			message: { role: "user", content: "after", origin: "bad", timestamp: 2 },
+		});
+
+		const entries = parseSessionEntries([before, missingMessage, nullMessage, after].join("\n"));
+
+		expect(entries).toHaveLength(4);
+		expect(entries.map((entry) => entry.id)).toEqual(["m1", "bad-missing", "bad-null", "m2"]);
+		expect(entries[3]).toMatchObject({
+			type: "message",
+			id: "m2",
+			message: { role: "user", content: "after", origin: { kind: "unknown" } },
+		});
+	});
 });

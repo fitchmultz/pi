@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MAX_STORE_VALUE_CHARS } from "../src/store-limits.ts";
 import { echo, JPEG, PNG, sandboxBackends, sandboxFactory } from "./sandbox-fixture.ts";
 
 const GIF = "R0lGODlh";
@@ -276,6 +277,45 @@ describe.each(sandboxBackends)("%s backend", (backend) => {
 			expect(result).toMatchObject({ ok: true, value: [1, 1], storeWrites: { set: { kept: { b: 1 } } } });
 		});
 
+		// PIF-493
+		it("writes after a tool call even when the launch snapshot exceeds the script's whole budget", async () => {
+			const sandbox = createSandbox([echo]);
+			const fill = "x".repeat(MAX_STORE_VALUE_CHARS - 2);
+			const store = { a: fill, b: fill, c: fill, d: fill, ref: 1 };
+			const result = await sandbox.execute(
+				`const fromTool = await tools.echo(load("ref"));
+				store("new", fromTool + 3);
+				store("a", fromTool + 1);
+				store("b", undefined);
+				store("ref", fromTool + 2);
+				return [load("a"), typeof load("b"), load("c").length, load("ref")];`,
+				{ store },
+			);
+			expect(result).toMatchObject({
+				ok: true,
+				value: [2, "undefined", fill.length, 3],
+				storeWrites: { set: { new: 4, a: 2, ref: 3 }, delete: ["b"] },
+			});
+		});
+
+		it("looks up embedded NULs and unpaired surrogates exactly", async () => {
+			const sandbox = createSandbox();
+			const store = { a: 1, "a\u0000b": 2, "\ufffd": 3, "\ud800": 4 };
+			const result = await sandbox.execute(
+				String.raw`const key = "a\u0000b", lone = "\ud800";
+				const seen = [load("a"), load(key), load("\ufffd"), load(lone), load("constructor")];
+				store(key, undefined);
+				store(lone, { [key]: lone });
+				return [seen, typeof load(key), load(lone)[key]];`,
+				{ store },
+			);
+			expect(result).toMatchObject({
+				ok: true,
+				value: [[1, 2, 3, 4, null], "undefined", "\ud800"],
+				storeWrites: { set: { "\ud800": { "a\u0000b": "\ud800" } }, delete: ["a\u0000b"] },
+			});
+		});
+
 		it("rejects invalid keys, values, and oversized writes inside the script", async () => {
 			const sandbox = createSandbox();
 			const result = await sandbox.execute(`
@@ -313,6 +353,33 @@ describe.each(sandboxBackends)("%s backend", (backend) => {
 			if (result.ok) return;
 			expect(result.error.message).toContain("1048576/1048576 UTF-16 code units used; write: 2; would use: 1048578");
 			expect(result.error.message).toContain('Largest keys (key + JSON): "𐐀0": 262144');
+		});
+
+		// PIF-493
+		it("charges the latest outstanding SET, including writes made by a toJSON hook", async () => {
+			const sandbox = createSandbox();
+			const result = await sandbox.execute(`
+				const fill = "x".repeat(${MAX_STORE_VALUE_CHARS} - 3);
+				for (const key of ["a", "b", "c", "d"]) store(key, fill);
+				let rejected;
+				try {
+					store("a", { toJSON() { store("a", undefined); store("x", 1); return fill; } });
+				} catch (error) { rejected = error.name; }
+				const afterRejection = [typeof load("a"), load("x")];
+				store("x", undefined);
+				store("a", fill);
+				store("a", 1);
+				store("y", fill.slice(2));
+				store("a", undefined);
+				return [rejected, afterRejection, typeof load("a"), load("y").length];
+			`);
+			expect(result).toMatchObject({
+				ok: true,
+				value: ["RangeError", ["undefined", 1], "undefined", MAX_STORE_VALUE_CHARS - 5],
+			});
+			if (!result.ok) return;
+			expect(Object.keys(result.storeWrites.set)).toEqual(["b", "c", "d", "y"]);
+			expect(result.storeWrites.delete).toEqual(["a", "x"]);
 		});
 	});
 });

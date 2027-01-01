@@ -8,6 +8,7 @@
 
 ### Changed
 
+- SQLite document readers can now stream a page of revisions through one cursor, so Roam no longer opens a transaction per saved codemode key.
 - On Apple Silicon with Node.js, `DarwinPathWatcher` now also tracks direct directory entry changes (add, remove, rename, and replace) without watching deeper subtrees or writes to existing children. Bun runtimes stay on standard `fs.watch`.
 
 ### Fixed

@@ -1,4 +1,5 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
@@ -10,9 +11,8 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { ToolResultMessage } from "@earendil-works/pi-ai/compat";
-import { MAX_STORE_TOTAL_CHARS } from "@earendil-works/pi-codemode";
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
 import { type CustomEntry, SessionManager } from "../../src/core/session-manager.ts";
 import {
@@ -1256,23 +1256,6 @@ describe("codemode options and store", () => {
 		}
 	});
 
-	it("reports the largest current keys and attempted size when a sandbox write overflows (PIF-388)", async () => {
-		const harness = await createCodemodeHarness();
-		const result = await run(
-			harness,
-			`
-			for (let i = 0; i < 4; i++) store("k" + i, "a".repeat(250000 + i));
-			store("extra", "b".repeat(50000));
-		`,
-		);
-		expect(result.isError).toBe(true);
-		const error = resultText(result);
-		expect(error).toContain("1000022/1048576");
-		expect(error).toContain("write: 50007");
-		expect(error).toContain('"k3": 250007, "k2": 250006, "k1": 250005, "k0": 250004');
-		expect(storeEntries(harness)).toHaveLength(0);
-	});
-
 	it("applies the timeout_ms option and rejects invalid options", async () => {
 		const harness = await createCodemodeHarness();
 		const timedOut = await run(harness, '// @options: {"timeout_ms": 200}\nwhile (true) {}');
@@ -1814,37 +1797,40 @@ describe("codemode options and store", () => {
 		expect(resultText(result)).toBe('["thread_read"]');
 	});
 
-	it("reports unsaved writes when concurrent scripts exceed the branch store limit at commit time", async () => {
-		const harness = await createCodemodeHarness();
-		harness.session.setActiveToolsByName(["codemode"]);
-		const makeScript = (prefix: string) =>
-			`for (let i = 0; i < 3; i++) store("${prefix}_" + i, "x".repeat(200_000)); return "${prefix}";`;
-		harness.setResponses([
-			fauxAssistantMessage(
-				[
-					fauxToolCall("codemode", { code: makeScript("a") }, { id: "call-a" }),
-					fauxToolCall("codemode", { code: makeScript("b") }, { id: "call-b" }),
-				],
-				{ stopReason: "toolUse" },
-			),
-			fauxAssistantMessage("done"),
-		]);
-		await harness.session.prompt("concurrent store");
-		const results = harness.session.messages.filter(
-			(message): message is ToolResultMessage => message.role === "toolResult" && message.toolName === "codemode",
+	it("keeps store writes across scripts and journal reopen beyond the former branch cap (PIF-493)", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-codemode-store-"));
+		onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+		const manager = SessionManager.create(dir, dir, { agentDir: dir });
+		const writer = await createCodemodeHarness({ sessionManager: manager });
+		for (const prefix of ["a", "b"]) {
+			const result = await run(
+				writer,
+				`for (let i = 0; i < 3; i++) store("${prefix}_" + i, "${prefix}".repeat(200_000 + i)); return "${prefix}";`,
+			);
+			expect(resultText(result)).toBe(prefix);
+			expect(result.isError).toBe(false);
+		}
+		expect(storeEntries(writer)).toHaveLength(2);
+		const path = manager.getSessionFile();
+		if (path === undefined) {
+			throw new Error("Expected a session journal");
+		}
+		await writer.session.dispose();
+		const resumed = await createCodemodeHarness({
+			sessionManager: SessionManager.open(path, dir, undefined, { agentDir: dir }),
+		});
+		const result = await run(
+			resumed,
+			`const values = ["a", "b"].flatMap(prefix => [0, 1, 2].map(i => load(prefix + "_" + i)));
+			store("cursor", values.length);
+			return values.map(value => [value[0], value.length]);`,
 		);
-		expect(results).toHaveLength(2);
-		expect(results.filter((entry) => !entry.isError)).toHaveLength(1);
-		expect(results.filter((entry) => entry.isError)).toHaveLength(1);
-		const failed = results.find((entry) => entry.isError)!;
-		expect(failed.details).toMatchObject({ errorPreview: expect.stringMatching(/^store is full: 600015\/1048576/) });
-		const failure = resultText(failed);
-		expect(failure).toContain("store is full: 600015/1048576 UTF-16 code units used");
-		expect(failure).toContain(
-			"Store writes were not saved. Do not repeat completed tool effects; retry only the store changes.",
+		expect(resultText(result)).toBe(
+			'[["a",200000],["a",200001],["a",200002],["b",200000],["b",200001],["b",200002]]',
 		);
-		const stored = readCodemodeStore(harness.sessionManager.getBranch({ images: "defer" }));
-		const totalChars = Object.entries(stored).reduce((sum, [k, v]) => sum + k.length + JSON.stringify(v).length, 0);
-		expect(totalChars).toBeLessThanOrEqual(MAX_STORE_TOTAL_CHARS);
+		expect(result.isError).toBe(false);
+		const stored = storeEntries(resumed);
+		expect(stored).toHaveLength(3);
+		expect(stored.at(-1)).toEqual({ set: { cursor: 6 }, delete: [] });
 	});
 });

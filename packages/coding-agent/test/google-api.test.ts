@@ -114,7 +114,7 @@ function assertHeliumSwitchPayload(switchBody: unknown, beforeSwitch: string | u
 				type: "system_input",
 				removed_tools: [{ type: "function", name: "read" }],
 			},
-			{ type: "user_input", content: [{ type: "text", text: "Continue on Helium" }] },
+			{ type: "user_input", content: [{ type: "text", text: "[client] Continue on Helium [/client]" }] },
 		],
 	});
 	expect(Array.isArray(inputContent) ? inputContent : []).toHaveLength(1);
@@ -334,6 +334,10 @@ async function verifyGoogleApiResumeAndModels(
 	await resumedMain.setModel("google", "gemini-helium");
 	await request(resumedMain, "Continue on Helium");
 	assertHeliumSwitchPayload(requests.at(-1)?.body, beforeSwitch);
+	expect((await resumedMain.getMessages()).findLast((message) => message.role === "user")).toMatchObject({
+		content: [{ type: "text", text: "Continue on Helium" }],
+		origin: { kind: "client" },
+	});
 
 	await child.setModel("google", "gemini-pro-latest");
 	await request(child, "GenerateContent-only model");

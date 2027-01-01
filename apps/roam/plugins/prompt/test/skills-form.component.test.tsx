@@ -167,8 +167,10 @@ const GERMAN_TITLES = {
 describe("plugin skills in Settings", () => {
 	it("shows installed plugin skills by plugin title at Global with no filesystem skills", async () => {
 		const { page } = await open("pi", {});
-		const plugins = within(page.screen.getByRole("region", { name: "Plugin skills" }));
+		const plugins = within(await page.screen.findByRole("region", { name: "Plugin skills" }));
 		const bundled = within(plugins.getByRole("region", { name: "Bundled Skills" }));
+		// The catalog can already be visible while the filesystem scan still checks for name conflicts.
+		await gone('[data-skills-state="reading"]');
 		assert.deepEqual(
 			bundled
 				.getAllByRole("listitem")
@@ -190,8 +192,8 @@ describe("plugin skills in Settings", () => {
 
 	it("marks the plugin skill that is only used when mentioned", async () => {
 		const { page } = await open("pi", {});
-		const plugins = within(page.screen.getByRole("region", { name: "Plugin skills" }));
-		const mentionOnly = plugins.getByText(/Only when mentioned with @\./);
+		const plugins = within(await page.screen.findByRole("region", { name: "Plugin skills" }));
+		const mentionOnly = await plugins.findByText(/Only when mentioned with @\./);
 		assert.equal(
 			mentionOnly.closest("[data-skills-plugin-skill]")?.getAttribute("data-skills-plugin-skill"),
 			"lyrics",

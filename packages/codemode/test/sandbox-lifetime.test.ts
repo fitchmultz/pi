@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { CodemodeSandbox, MAX_OUTPUT_CHARS, MAX_OUTPUT_IMAGE_CHARS, MAX_OUTPUT_ITEMS } from "../src/index.ts";
+import { MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS } from "../src/store-limits.ts";
 import { echo, sandboxBackends, sandboxFactory } from "./sandbox-fixture.ts";
 
 describe.each(sandboxBackends)("%s backend", (backend) => {
@@ -369,5 +370,28 @@ describe("worker host", () => {
 		const result = await sandbox.execute(JSON.stringify(message));
 		expect(result).toMatchObject({ ok: false, error: { kind: "sandbox" }, calls: [] });
 		expect(result.ok ? undefined : result.error.message).toContain(`Sandbox bridge broken: ${reason}`);
+	});
+
+	// PIF-493: the real worker message boundary independently rejects an invalid write batch.
+	it.each([
+		["per-value limit", () => [["k", JSON.stringify("x".repeat(MAX_STORE_VALUE_CHARS - 1))]]],
+		[
+			"script's write budget",
+			() =>
+				Array.from({ length: MAX_STORE_TOTAL_CHARS / MAX_STORE_VALUE_CHARS }, (_, index) => [
+					String(index),
+					JSON.stringify("x".repeat(MAX_STORE_VALUE_CHARS - 2)),
+				]),
+		],
+		["duplicate key", () => [["k", "1"], ["k"]]],
+	])("rejects writes that violate the %s at the native bridge", async (reason, entries) => {
+		const sandbox = new CodemodeSandbox({ workerUrl: new URL("./fixtures/raw-worker.ts", import.meta.url) });
+		onTestFinished(() => sandbox.close());
+		const result = await sandbox.execute(
+			JSON.stringify({ type: "done", ok: true, writes: JSON.stringify(entries()) }),
+		);
+		const message: unknown = expect.stringContaining(reason);
+		expect(result).toMatchObject({ ok: false, error: { kind: "sandbox", message } });
+		expect(result).not.toHaveProperty("storeWrites");
 	});
 });

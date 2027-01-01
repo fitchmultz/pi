@@ -2820,6 +2820,7 @@ export class InteractiveMode {
 					}
 				},
 				navigateTree: async (targetId, options) => {
+					const entry = this.sessionManager.getEntry(targetId);
 					const result = await this.session.navigateTree(targetId, {
 						summarize: options?.summarize,
 						customInstructions: options?.customInstructions,
@@ -2838,9 +2839,7 @@ export class InteractiveMode {
 					this.activeRetryErrorComponents = [];
 					this.renderInitialMessages();
 					this.showUnsavedRows();
-					if (result.editorText && !this.editor.getText().trim()) {
-						this.editor.setText(result.editorText);
-					}
+					this.restoreTreeEditorText(entry, result.editorText);
 					this.showStatus("Navigated to selected point");
 					void this.flushCompactionQueue({ willRetry: false });
 					return { cancelled: false };
@@ -7461,6 +7460,18 @@ export class InteractiveMode {
 		}
 	}
 
+	private restoreTreeEditorText(entry: SessionEntry | undefined, text: string | undefined): void {
+		if (
+			entry?.type === "message" &&
+			entry.message.role === "user" &&
+			entry.message.origin?.kind === "human" &&
+			text &&
+			!this.editor.getText().trim()
+		) {
+			this.editor.setText(text);
+		}
+	}
+
 	private showTreeSelector(initialSelectedId?: string): void {
 		const tree = this.sessionManager.getTree({ images: "defer" });
 		const realLeafId = this.sessionManager.getLeafId();
@@ -7532,7 +7543,7 @@ export class InteractiveMode {
 
 					// The user committed to navigating: stop the active response first.
 					if (this.session.isStreaming) {
-						this.restoreQueuedMessagesToEditor();
+						this.restoreQueuedMessagesToEditor({ scope: "user" });
 						await this.session.abort((returned) => {
 							const human = returned.filter(isHumanQueuedPrompt);
 							if (human.length) this.prependPromptsToEditor(human);
@@ -7580,9 +7591,7 @@ export class InteractiveMode {
 						this.activeRetryErrorComponents = [];
 						this.renderInitialMessages();
 						this.showUnsavedRows();
-						if (result.editorText && !this.editor.getText().trim()) {
-							this.editor.setText(result.editorText);
-						}
+						this.restoreTreeEditorText(entry, result.editorText);
 						this.showStatus("Navigated to selected point");
 						void this.flushCompactionQueue({ willRetry: false });
 					} catch (error) {

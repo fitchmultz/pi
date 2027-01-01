@@ -18,11 +18,11 @@
  * for a failed call and resolves to the `Promise.allSettled()` results. The shortest script,
  * `text(await tools.a()); text(await tools.b());`, ends at the first rejection and never makes the later calls.
  *
- * `store(key, value)` and `load(key)` are synchronous: they work on a snapshot of
- * JSON text passed in as `storeJson`, and the keys the script wrote are reported
- * with a successful "done".
+ * `store(key, value)` and `load(key)` are synchronous. `load` reads the script's
+ * writes before asking the bridge for one value from the launch snapshot. Only
+ * the final writes are reported with a successful "done".
  *
- * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson, pendingJson, nonCallableJson, prepareImageFields) => { settle, run, stalled }`.
+ * Evaluates to a function `(bridge, toolsJson, globalsJson, pendingJson, nonCallableJson, prepareImageFields) => { settle, run, stalled }`.
  * `settle(id, ok, payload, propertiesJson, display, updatedTools)` settles call `id`. A successful call keeps `display` for
  * `show()`; a rejection's `Error` gets the own properties of `propertiesJson` except `name`, `message`, and `stack`.
  * `toolsJson` lists `{ name, jsName, description }`: `tools[jsName]` and `tools[name]` call the
@@ -40,7 +40,8 @@
  * or I/O in the VM, nothing can ever resume it.
  * `globalsJson` lists `{ name, spread }`; `a.b` names are grouped into a frozen `a` object.
  * `bridge(kind, a, b, c, d, e)` with kind "call" or "global" (id, name, argsJson),
- * "output" (type, data, length, mimeType?, audioDurationSec?), or "done" (ok, valueJsonOrErrorJson, writesJson).
+ * "output" (type, data, length, mimeType?, audioDurationSec?), "load" (key), or "done" (ok, valueJsonOrErrorJson, writesJson).
+ * Load returns the value's JSON text or undefined for a missing key.
  * Output returns true on success, false or null on overflow, or a media validation error message.
  *
  * Before anything else the prelude freezes the built-ins and makes the built-in globals read-only.
@@ -78,7 +79,7 @@ const SHOW_LABEL_ARGS_CHARS = 200;
 const IMAGE_HELPER_EXPECTS =
 	'image expects a non-empty image URL string, an object with image_url, or an image block { type: "image", data, mimeType }';
 
-const PRELUDE_HEADER = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson, nonCallableJson, prepareImageFields) {`;
+const PRELUDE_HEADER = `(function (bridge, toolsJson, globalsJson, pendingJson, nonCallableJson, prepareImageFields) {`;
 
 const STRICT_MODE = `
 	"use strict";`;
@@ -459,11 +460,9 @@ const PRELUDE_BODY = `
 		Object.defineProperty(globalThis, namespace, { value, enumerable: true });
 	}
 
-	// key -> JSON text. String lengths count UTF-16 code units.
-	const stored = new Map(Object.entries(parse(storeJson)));
+	// Only outstanding SETs count; undefined is a tombstone for a snapshot key.
 	const writes = new Map();
-	let storedChars = 0;
-	for (const [key, json] of stored) storedChars += key.length + json.length;
+	let writeChars = 0;
 
 	const STORE_HINT =
 		"store() is for small state such as IDs or summaries. Show images with image(), keep large data in variables, or write it to a file with a tool.";
@@ -474,10 +473,9 @@ const PRELUDE_BODY = `
 
 	function store(key, value) {
 		checkKey("store", key);
-		const previous = stored.has(key) ? key.length + stored.get(key).length : 0;
 		if (value === undefined) {
-			stored.delete(key);
-			storedChars -= previous;
+			const previous = writes.get(key);
+			if (previous !== undefined) writeChars -= key.length + previous.length;
 			writes.set(key, undefined);
 			return;
 		}
@@ -497,11 +495,13 @@ const PRELUDE_BODY = `
 			);
 		}
 		const write = key.length + json.length;
-		const next = storedChars - previous + write;
+		// JSON.stringify can call back into store() through toJSON or a getter.
+		const previous = writes.get(key);
+		const next = writeChars - (previous === undefined ? 0 : key.length + previous.length) + write;
 		if (next > ${MAX_STORE_TOTAL_CHARS}) {
-			// Bound diagnostic work even when the store contains many small keys.
 			const largest = [];
-			for (const [name, value] of stored) {
+			for (const [name, value] of writes) {
+				if (value === undefined) continue;
 				const size = name.length + value.length;
 				if (largest.length === 10 && size <= largest[9].size) continue;
 				largest.push({ name, size });
@@ -512,19 +512,18 @@ const PRELUDE_BODY = `
 				stringify(name.length > 100 ? name.slice(0, 97) + "..." : name) + ": " + size
 			).join(", ");
 			throw new RangeError(
-				"store is full: " + storedChars + "/${MAX_STORE_TOTAL_CHARS} UTF-16 code units used; write: " + write +
-				"; would use: " + next + ". Largest keys (key + JSON): " + keys + ". Delete keys with store(key, undefined). " +
+				"store() write budget exceeded: " + writeChars + "/${MAX_STORE_TOTAL_CHARS} UTF-16 code units used; write: " + write +
+				"; would use: " + next + ". Largest keys (key + JSON): " + keys + ". Shrink or delete writes in this script. " +
 					STORE_HINT,
 			);
 		}
-		stored.set(key, json);
-		storedChars = next;
+		writeChars = next;
 		writes.set(key, json);
 	}
 
 	function load(key) {
 		checkKey("load", key);
-		const json = stored.get(key);
+		const json = writes.has(key) ? writes.get(key) : bridge("load", key);
 		return json === undefined ? undefined : parse(json);
 	}
 

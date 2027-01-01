@@ -1799,9 +1799,11 @@ describe("codemode background runs", () => {
 		expect(completionText(completion)).toMatch(/Output:\na,b$/);
 	});
 
-	it("delivers a failed completion and keeps usage when a background store commit exceeds branch quota", async () => {
-		const first = createGatedTool("first", usage(10, 0.1));
-		const second = createGatedTool("second", usage(20, 0.2));
+	it("commits overlapping background store writes and charges each nested tool once (PIF-493)", async () => {
+		const firstUsage = usage(10, 0.1);
+		const secondUsage = usage(20, 0.2);
+		const first = createGatedTool("first", firstUsage);
+		const second = createGatedTool("second", secondUsage);
 		const harness = await setup([first.tool, second.tool]);
 		const makeScript = (toolName: string, prefix: string) =>
 			`${BACKGROUND}await tools.${toolName}({});\nfor (let i = 0; i < 3; i++) store("${prefix}_" + i, "x".repeat(200_000));\nreturn "${prefix}";`;
@@ -1820,6 +1822,7 @@ describe("codemode background runs", () => {
 		await harness.session.prompt("launch two background store scripts");
 		await first.started;
 		await second.started;
+		expect(storeEntries(harness)).toHaveLength(0);
 
 		first.release();
 		await vi.waitFor(() => expect(completions(harness)).toHaveLength(1));
@@ -1828,20 +1831,28 @@ describe("codemode background runs", () => {
 
 		second.release();
 		await vi.waitFor(() => expect(completions(harness)).toHaveLength(2));
-		const failed = completions(harness)[1];
-		expect(failed.details?.runId).toBe("bg-b");
-		expect(failed.details?.isError).toBe(true);
-		expect(failed.content[0]).toEqual({ type: "text", text: "Background run bg-b failed.\n" });
-		expect(completionText(failed)).toContain("Script failed");
-		expect(completionText(failed)).toContain("store is full");
-		expect(completionText(failed)).toContain("600024/1048576 UTF-16 code units used");
-		expect(completionText(failed)).toContain(
-			"Store writes were not saved. Do not repeat completed tool effects; retry only the store changes.",
+		await harness.session.waitForIdle();
+
+		const results = completions(harness);
+		expect(results.map((completion) => completion.details)).toMatchObject([
+			{ runId: "bg-a", isError: false, nestedCalls: { calls: [{ name: "first", status: "ok" }] } },
+			{ runId: "bg-b", isError: false, nestedCalls: { calls: [{ name: "second", status: "ok" }] } },
+		]);
+		expect(results.map(completionText)).toEqual([
+			expect.stringMatching(/^Script completed\n.*\nOutput:\nbg_a$/),
+			expect.stringMatching(/^Script completed\n.*\nOutput:\nbg_b$/),
+		]);
+		expect(storeEntries(harness)).toEqual(
+			["bg_a", "bg_b"].map((prefix) => ({
+				set: Object.fromEntries([0, 1, 2].map((i) => [`${prefix}_${i}`, "x".repeat(200_000)])),
+				delete: [],
+			})),
 		);
-		expect(completionText(failed)).toContain("write: 600024");
-		expect(completionText(failed)).toContain('"bg_a_0": 200008');
-		expect(storeEntries(harness)).toHaveLength(1);
-		expect(usageEntries(harness)).toHaveLength(2);
+		expect([first.starts(), second.starts()]).toEqual([1, 1]);
+		expect(usageEntries(harness).map(({ note, usage: reported }) => ({ note, usage: reported }))).toEqual([
+			{ note: "background bg-a", usage: firstUsage },
+			{ note: "background bg-b", usage: secondUsage },
+		]);
 		expect(harness.session.getSessionStats().cost).toBeCloseTo(0.3, 6);
 	});
 });

@@ -439,6 +439,7 @@ export {
 	unknown,
 	untilAborted,
 	uuidv7,
+	visitDocumentContents,
 	type Watchable,
 	WebScripts,
 	type WebSocketLike,

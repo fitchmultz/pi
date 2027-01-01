@@ -822,7 +822,7 @@ describe("AgentSession compaction characterization", () => {
 				during,
 				afterCommit,
 				atTurnStart,
-				`[agent:reviewer]\n${ownerReport}\n[/agent]`,
+				`[agent:reviewer] ${ownerReport} [/agent]`,
 				followUp,
 			];
 			const previews: Array<string[] | undefined> = [];
@@ -946,7 +946,7 @@ describe("AgentSession compaction characterization", () => {
 			let registered = 0;
 			let expired = 0;
 			let stop: Promise<void> | undefined;
-			const report = "[agent:reviewer]\nready report\n[/agent]";
+			const report = "[agent:reviewer] ready report [/agent]";
 			const harness = await createHarness({
 				models: [{ id: "faux-1", contextWindow: 6000, maxTokens: 100 }],
 				settings: { compaction: { enabled: false, reserveTokens: 1500, keepRecentTokens: 1 } },
@@ -1009,13 +1009,17 @@ describe("AgentSession compaction characterization", () => {
 			expect(admissions).toEqual(
 				phase === "pre-prompt" || phase === "post-run" ? [{ pending: [], live: true }] : [],
 			);
-			expect(nextRequest.filter((text) => ["unrelated next run", "late correction", report].includes(text))).toEqual(
-				phase === "settled"
-					? ["unrelated next run"]
-					: phase === "stopped"
-						? ["unrelated next run", "late correction"]
-						: ["late correction", report],
-			);
+			const expected = {
+				"pre-prompt": ["continue after cut", "late correction", report],
+				"post-run": ["late correction", report],
+				settled: ["unrelated next run"],
+				stopped: ["unrelated next run", "late correction"],
+			};
+			expect(
+				nextRequest.filter((text) =>
+					["continue after cut", "unrelated next run", "late correction", report].includes(text),
+				),
+			).toEqual(expected[phase]);
 		},
 	);
 
@@ -1066,8 +1070,8 @@ describe("AgentSession compaction characterization", () => {
 			["Owner prompt", "Custom starter", "Startup steer"],
 			["Owner continuation", "Startup steer"],
 		]);
-		const startupSteer = "[extension:startup]\nStartup steer\n[/extension]";
-		const initialInput = ["Owner prompt", "[extension:startup]\nCustom starter\n[/extension]", startupSteer];
+		const startupSteer = "[extension:startup] Startup steer [/extension]";
+		const initialInput = ["Owner prompt", "[extension:startup] Custom starter [/extension]", startupSteer];
 		expect(requests).toEqual([initialInput, [...initialInput, "Owner continuation", startupSteer]]);
 		expect(startEvents.map((event) => event.pendingMessages)).toEqual([undefined, undefined]);
 		expect(rawFields).toEqual([false, false]);

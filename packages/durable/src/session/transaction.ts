@@ -42,6 +42,7 @@ import type {
 	DocumentCopySource,
 	DocumentCreate,
 	DocumentId,
+	DocumentPoint,
 	DocumentRecord,
 	DocumentShape,
 	Entry,
@@ -56,6 +57,7 @@ import type {
 	SessionDocToken,
 	Storage,
 	StorageWrite,
+	StoredDocument,
 	SubmissionCreate,
 	SubmissionId,
 	SubmissionNotify,
@@ -141,7 +143,7 @@ export type AdoptedDocuments = {
 export interface TransactionHost {
 	readonly maxEntryBytes: number | undefined;
 	/** Reads wait while their key has an unpublished writer (`GatedStorage`). */
-	readonly storage: Storage;
+	readonly storage: Storage & { readonly visitDocuments: NonNullable<Storage["visitDocuments"]> };
 	/** Wait while `key` has an unpublished writer; `undefined` when it has none. */
 	touch(key: string): Promise<void> | undefined;
 	/** Wall clock for task lifecycle times. */
@@ -714,6 +716,93 @@ export class Transaction implements Tx {
 	}
 
 	// ─── Documents ──────────────────────────────────────────────────────────
+	/** Internal: edit a singleton if present without creating an empty incarnation. */
+	existingConversationDoc<T extends DocumentShape<T>>(
+		token: ConversationDocToken<T>,
+		conversationId: ConversationId,
+	): Promise<Draft<T> | undefined> {
+		this.#assertOpen();
+		const address: DocumentAddress = { kind: token.definition.kind, scope: { kind: "conversation", conversationId } };
+		const id = addressId(address);
+		const staged = this.#latestDocumentByAddress.get(id);
+		if (staged !== undefined) {
+			return staged.retireOnCommit ? Promise.resolve(undefined) : this.doc(token, conversationId);
+		}
+		return this.#track(
+			this.#host.storage.findDocument(address, "current", this.#context).then((record) => {
+				const latest = this.#latestDocumentByAddress.get(id);
+				if (latest === undefined ? record === undefined : latest.retireOnCommit) {
+					return;
+				}
+				return this.doc(token, conversationId);
+			}),
+		);
+	}
+
+	/** Internal: visit committed rewindable documents at a task marker, a visible entry, or the transaction's current point. */
+	readRewindableDocuments(
+		conversationId: ConversationId,
+		kind: string,
+		visit: (document: StoredDocument) => void,
+		cut?:
+			| { readonly kind: "marker"; readonly documentKind: string; readonly taskId: TaskId }
+			| { readonly kind: "entry"; readonly entryId: EntryId },
+	): Promise<void> {
+		return this.#read("readRewindableDocuments", async () => {
+			const { storage } = this.#host;
+			let scope = { kind: "conversation", conversationId } as const;
+			let at: DocumentPoint = "current";
+			if (cut?.kind === "marker") {
+				const address: DocumentAddress = {
+					kind: cut.documentKind,
+					scope: { kind: "task", taskId: cut.taskId },
+				};
+				const record = await storage.findDocument(address, "current", this.#context);
+				if (record === undefined) {
+					throw new Error(`Missing snapshot marker ${cut.documentKind} for task ${cut.taskId}`);
+				}
+				at = record.createdAt;
+			} else if (cut?.kind === "entry") {
+				const stored = await storage.entry(conversationId, cut.entryId, this.#context);
+				if (stored === undefined) {
+					throw new Error(`Entry ${cut.entryId} is not visible from conversation ${conversationId}`);
+				}
+				scope = { kind: "conversation", conversationId: stored.entry.conversationId };
+				at = stored.commitSeq;
+			}
+			let cursor: Cursor | undefined;
+			do {
+				const page = await storage.scanDocuments(
+					{ scope, kind, at },
+					INTERNAL_SCAN_PAGE_SIZE,
+					cursor,
+					this.#context,
+				);
+				let failure: { readonly error: unknown } | undefined;
+				await storage.visitDocuments(
+					page.items,
+					at,
+					(document) => {
+						if (failure !== undefined) {
+							return;
+						}
+						try {
+							visit(document);
+						} catch (error) {
+							// A consumer's error is not a storage failure.
+							failure = { error };
+						}
+					},
+					this.#context,
+				);
+				if (failure !== undefined) {
+					return Promise.reject(failure.error);
+				}
+				cursor = page.next;
+			} while (cursor !== undefined);
+		});
+	}
+
 	doc<T extends DocumentShape<T>>(token: SessionDocToken<T>): Promise<Draft<T>>;
 	doc<T extends DocumentShape<T>>(token: ConversationDocToken<T>, conversationId: ConversationId): Promise<Draft<T>>;
 	doc<T extends DocumentShape<T>>(token: TaskDocToken<T>, taskId: TaskId): Promise<Draft<T>>;
