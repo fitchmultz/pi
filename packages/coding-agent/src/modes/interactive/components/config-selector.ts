@@ -16,6 +16,8 @@ import {
 } from "@earendil-works/pi-tui";
 import { CONFIG_DIR_NAME } from "../../../config.ts";
 import type { PathMetadata, ResolvedPaths, ResolvedResource } from "../../../core/package-manager.ts";
+import { getPackageIdentity } from "../../../core/package-resolver.ts";
+import { getHomeDir } from "../../../core/package-resolver-resources.ts";
 import type { PackageSource, SettingsManager } from "../../../core/settings-manager.ts";
 import { BUILTIN_PATH_PREFIX, getResourcePathKey } from "../../../core/source-info.ts";
 import { theme } from "../../../core/theme/theme.ts";
@@ -566,62 +568,19 @@ class ResourceList implements Component, Focusable {
 	}
 
 	private togglePackageResource(item: ResourceItem, enabled: boolean): void {
-		const scope = item.metadata.scope as "user" | "project";
-		const settings =
-			scope === "project" ? this.settingsManager.getProjectSettings() : this.settingsManager.getGlobalSettings();
-
-		const packages = [...(settings.packages ?? [])] as PackageSource[];
-		const pkgIndex = packages.findIndex((pkg) => {
-			const source = typeof pkg === "string" ? pkg : pkg.source;
-			return source === item.metadata.source;
-		});
-
-		if (pkgIndex === -1) return;
-
-		let pkg = packages[pkgIndex];
-
-		// Convert string to object form if needed
-		if (typeof pkg === "string") {
-			pkg = { source: pkg };
-			packages[pkgIndex] = pkg;
-		}
-
-		// Get the resource array for this type
-		const arrayKey = item.resourceType as "extensions" | "skills" | "prompts" | "themes";
-		const current = (pkg[arrayKey] ?? []) as string[];
-
-		// Generate pattern relative to package root
+		const { resourceType } = item;
+		const identity = this.getScopedPackageIdentity(item.metadata.source, "user");
 		const pattern = this.getPackageResourcePattern(item);
-		const disablePattern = `-${pattern}`;
-		const enablePattern = `+${pattern}`;
-
-		// Filter out existing patterns for this resource
-		const updated = current.filter((p) => {
-			const stripped = p.startsWith("!") || p.startsWith("+") || p.startsWith("-") ? p.slice(1) : p;
-			return stripped !== pattern;
+		const rule = `${enabled ? "+" : "-"}${pattern}`;
+		this.settingsManager.editPackages("global", (packages) => {
+			const index = packages.findIndex((pkg) => this.getScopedPackageIdentity(pkg, "user") === identity);
+			if (index === -1) return;
+			const current = packages[index];
+			const pkg = typeof current === "string" ? { source: current } : current;
+			const entries = (pkg[resourceType] ?? []).filter((entry) => this.getPatternEntryTarget(entry) !== pattern);
+			entries.push(rule);
+			return packages.with(index, { ...pkg, [resourceType]: entries });
 		});
-
-		if (enabled) {
-			updated.push(enablePattern);
-		} else {
-			updated.push(disablePattern);
-		}
-
-		(pkg as Record<string, unknown>)[arrayKey] = updated.length > 0 ? updated : undefined;
-
-		// Clean up empty filter object
-		const hasFilters = ["extensions", "skills", "prompts", "themes"].some(
-			(k) => (pkg as Record<string, unknown>)[k] !== undefined,
-		);
-		if (!hasFilters) {
-			packages[pkgIndex] = (pkg as { source: string }).source;
-		}
-
-		if (scope === "project") {
-			this.settingsManager.setProjectPackages(packages);
-		} else {
-			this.settingsManager.setPackages(packages);
-		}
 	}
 
 	private renderCheckbox(item: ResourceItem): string {
@@ -685,38 +644,36 @@ class ResourceList implements Component, Focusable {
 	}
 
 	private setProjectPackageOverride(item: ResourceItem, state: ProjectOverrideState): boolean {
-		const packages = [...(this.settingsManager.getProjectSettings().packages ?? [])] as PackageSource[];
-		let pkgIndex = packages.findIndex((pkg) =>
-			this.packageSourceStringMatches(
-				item.metadata.source,
-				this.getItemScope(item),
-				typeof pkg === "string" ? pkg : pkg.source,
-				"project",
-			),
-		);
-		if (pkgIndex === -1) {
-			if (state === "inherit") return false;
-			packages.push(this.createPackageOverrideSource(item));
-			pkgIndex = packages.length - 1;
-		}
-		let pkg = packages[pkgIndex];
-		if (pkg === undefined) return false;
-		if (typeof pkg === "string") {
-			pkg = { source: pkg };
-			packages[pkgIndex] = pkg;
-		}
+		const {
+			resourceType,
+			metadata: { source },
+		} = item;
+		const scope = this.getItemScope(item);
+		const identity = this.getScopedPackageIdentity(source, scope);
+		const canCreateOverride =
+			scope === "user" ||
+			(this.isInheritedGlobalItem(item) &&
+				this.settingsManager
+					.getGlobalSettings()
+					.packages?.some((pkg) => this.getScopedPackageIdentity(pkg, "user") === identity));
 		const pattern = this.getPackageResourcePattern(item);
-		const updated = ((pkg[item.resourceType] ?? []) as string[]).filter(
-			(entry) => this.getPatternEntryTarget(entry) !== pattern,
-		);
-		if (state !== "inherit") updated.push(`${state === "load" ? "+" : "-"}${pattern}`);
-		(pkg as Record<string, unknown>)[item.resourceType] = updated.length > 0 ? updated : undefined;
-		if (!RESOURCE_TYPES.some((key) => (pkg as Record<string, unknown>)[key] !== undefined)) {
-			if (pkg.autoload === false) packages.splice(pkgIndex, 1);
-			else packages[pkgIndex] = pkg.source;
-		}
-		this.settingsManager.setProjectPackages(packages);
-		return true;
+		const rule = state === "inherit" ? undefined : `${state === "load" ? "+" : "-"}${pattern}`;
+		return this.settingsManager.editPackages("project", (packages) => {
+			// The resolver uses the last project declaration for a package identity.
+			const index = packages.findLastIndex((pkg) => this.getScopedPackageIdentity(pkg, "project") === identity);
+			if (index === -1) {
+				if (rule === undefined || !canCreateOverride) return;
+				return [...packages, { ...this.createPackageOverrideSource(source, scope), [resourceType]: [rule] }];
+			}
+			const current = packages[index];
+			const pkg = typeof current === "string" ? { source: current } : { ...current };
+			const entries = (pkg[resourceType] ?? []).filter((entry) => this.getPatternEntryTarget(entry) !== pattern);
+			if (rule !== undefined) entries.push(rule);
+			if (entries.length > 0) pkg[resourceType] = entries;
+			else delete pkg[resourceType];
+			if (RESOURCE_TYPES.some((key) => pkg[key] !== undefined)) return packages.with(index, pkg);
+			return pkg.autoload === false ? packages.toSpliced(index, 1) : packages.with(index, pkg.source);
+		});
 	}
 
 	private getNextOverrideState(item: ResourceItem): ProjectOverrideState {
@@ -736,7 +693,10 @@ class ResourceList implements Component, Focusable {
 				false,
 			);
 		}
-		const pkg = this.findMatchingPackageSource(item, "project");
+		const identity = this.getScopedPackageIdentity(item.metadata.source, this.getItemScope(item));
+		const pkg = this.settingsManager
+			.getProjectSettings()
+			.packages?.findLast((pkg) => this.getScopedPackageIdentity(pkg, "project") === identity);
 		if (typeof pkg !== "object") return "inherit";
 		const entries = pkg[item.resourceType];
 		if (entries === undefined) return "inherit";
@@ -791,39 +751,20 @@ class ResourceList implements Component, Focusable {
 		return relative(baseDir, item.path);
 	}
 
-	private createPackageOverrideSource(item: ResourceItem): PackageSource {
-		const source = item.metadata.source;
+	private createPackageOverrideSource(source: string, scope: SettingsScope): Exclude<PackageSource, string> {
 		if (!isLocalPath(source)) return { source, autoload: false };
-		const sourcePath = resolvePath(source, this.getTopLevelBaseDir(this.getItemScope(item)), { trim: true });
+		const sourcePath = this.resolvePackagePath(source, scope);
 		return { source: relative(this.getTopLevelBaseDir("project"), sourcePath) || ".", autoload: false };
 	}
 
-	private packageSourceStringMatches(
-		leftSource: string,
-		leftScope: SettingsScope,
-		rightSource: string,
-		rightScope: SettingsScope,
-	): boolean {
-		if (leftSource === rightSource) return true;
-		if (!isLocalPath(leftSource) || !isLocalPath(rightSource)) return false;
-		const left = resolvePath(leftSource, this.getTopLevelBaseDir(leftScope), { trim: true });
-		const right = resolvePath(rightSource, this.getTopLevelBaseDir(rightScope), { trim: true });
-		return left === right;
+	private getScopedPackageIdentity(pkg: PackageSource, scope: SettingsScope): string {
+		return getPackageIdentity(typeof pkg === "string" ? pkg : pkg.source, (path) =>
+			this.resolvePackagePath(path, scope),
+		);
 	}
 
-	private findMatchingPackageSource(item: ResourceItem, targetScope: SettingsScope): PackageSource | undefined {
-		const settings =
-			targetScope === "project"
-				? this.settingsManager.getProjectSettings()
-				: this.settingsManager.getGlobalSettings();
-		return (settings.packages ?? []).find((pkg) =>
-			this.packageSourceStringMatches(
-				item.metadata.source,
-				this.getItemScope(item),
-				typeof pkg === "string" ? pkg : pkg.source,
-				targetScope,
-			),
-		);
+	private resolvePackagePath(path: string, scope: SettingsScope): string {
+		return resolvePath(path, this.getTopLevelBaseDir(scope), { homeDir: getHomeDir(), trim: true });
 	}
 
 	private getPatternEntryTarget(entry: string): string {

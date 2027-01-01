@@ -15,6 +15,7 @@ import type { ToolExposure } from "./extensions/types.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
 import { findToolEntry, toolPatternRegExp } from "./mcp-servers.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
+import { SettingsPersistenceError } from "./settings-diagnostics.ts";
 import { resolveSettingsDestination, tryAcquireSettingsLock } from "./settings-file-lock.ts";
 import type {
 	CacheWarmingMode,
@@ -229,6 +230,23 @@ export type SettingsScope = "global" | "project";
 /** An undefined value means the entire field was edited. */
 type EditedFields = Map<keyof Settings, Set<string> | undefined>;
 type ScopedEdits = Record<SettingsScope, EditedFields>;
+type PackageEdit = (packages: readonly PackageSource[]) => PackageSource[] | undefined;
+
+interface PackageWrite {
+	/** A bulk replacement has no individual edits to replay. */
+	edits?: PackageEdit[];
+	committed: boolean;
+}
+
+function applyPackageEdits(
+	packages: PackageSource[] | undefined,
+	edits: readonly PackageEdit[],
+): PackageSource[] | undefined {
+	for (const edit of edits) {
+		packages = edit(packages ?? []) ?? packages;
+	}
+	return packages;
+}
 
 function markEdited(fields: EditedFields, field: keyof Settings, nestedKey?: string): void {
 	if (nestedKey === undefined) {
@@ -258,6 +276,8 @@ export interface SettingsError {
 	scope: SettingsScope;
 	path?: string;
 	error: Error;
+	/** Distinguishes reported write failures from load diagnostics. */
+	kind?: "write";
 }
 
 type SettingsPaths = Partial<Record<SettingsScope, string>>;
@@ -366,6 +386,7 @@ export class SettingsManager {
 	private settings: Settings;
 	private projectTrusted: boolean;
 	private readonly modified: ScopedEdits = { global: new Map(), project: new Map() };
+	private readonly packageWrites: Partial<Record<SettingsScope, PackageWrite>> = {};
 	private globalSettingsLoadError: Error | null = null; // Track if global settings file had parse errors
 	private projectSettingsLoadError: Error | null = null; // Track if project settings file had parse errors
 	private readonly writes: Partial<Record<SettingsScope, { cancel: AbortController; done: Promise<void> }>> = {};
@@ -648,6 +669,7 @@ export class SettingsManager {
 		this.projectTrusted = trusted;
 		this.overrides = {};
 		this.modified.project = new Map();
+		delete this.packageWrites.project;
 
 		if (!trusted) {
 			this.writes.project?.cancel.abort();
@@ -783,6 +805,9 @@ export class SettingsManager {
 				}
 			}
 		}
+		if (!dirty.has("packages")) {
+			delete this.packageWrites[scope];
+		}
 		if (!dirty.size) {
 			this.writeErrors.delete(scope);
 			this.writesDeferredByLoad.delete(scope);
@@ -860,14 +885,20 @@ export class SettingsManager {
 	}
 
 	private recordGlobalEdit(field: keyof Settings, nestedKey?: string): void {
-		for (const edits of this.reloadEdits) markEdited(edits.global, field, nestedKey);
+		this.recordReloadEdit("global", field, nestedKey);
 		this.refreshSetting(field, nestedKey);
 	}
 
 	/** Mark a project field as modified during this session */
 	private markProjectModified(field: keyof Settings): void {
-		for (const edits of this.reloadEdits) markEdited(edits.project, field);
+		this.recordReloadEdit("project", field);
 		markEdited(this.modified.project, field);
+	}
+
+	private recordReloadEdit(scope: SettingsScope, field: keyof Settings, nestedKey?: string): void {
+		for (const edits of this.reloadEdits) {
+			markEdited(edits[scope], field, nestedKey);
+		}
 	}
 
 	private assertProjectTrustedForWrite(): void {
@@ -884,11 +915,13 @@ export class SettingsManager {
 		const scope = write === "deviceId" ? "global" : write;
 		const diagnostic = toSettingsError(scope, error, this.settingsPaths[scope]);
 		this.writeErrors.set(write, diagnostic.error);
-		this.errors.push(diagnostic);
+		this.errors.push({ ...diagnostic, kind: "write" });
 	}
 
 	private enqueueWrite(scope: SettingsScope): void {
-		this.writesDeferredByLoad.delete(scope);
+		if (!this.getSettingsLoadError(scope)) {
+			this.writesDeferredByLoad.delete(scope);
+		}
 		if (this.writes[scope]) return;
 		const cancel = new AbortController();
 		const done = Promise.resolve().then(async () => {
@@ -909,13 +942,60 @@ export class SettingsManager {
 	private persistScopedSettings(scope: SettingsScope): SettingsWriteResult {
 		const fields = this.modified[scope];
 		if (!fields.size) return WRITE_COMPLETE;
+		const packageWrite = this.packageWrites[scope];
+		const packageEdits = packageWrite?.edits;
+		const recovering = this.getSettingsLoadError(scope) !== null;
+		let persistedPackages: PackageSource[] | undefined;
+		let recoveredSettings: Settings | undefined;
 		const result = this.tryStorageWrite(scope, (current) => {
 			const mergedSettings = SettingsManager.parseSettings(current);
+			const storedPackages = mergedSettings.packages;
 			this.copyEditedSettings(mergedSettings, scope, fields);
+			if (packageEdits) {
+				// Apply source edits to the locked file, not the snapshot used for the immediate in-memory update.
+				persistedPackages = applyPackageEdits(storedPackages, packageEdits);
+				mergedSettings.packages = persistedPackages;
+			}
+			if (recovering) {
+				recoveredSettings = mergedSettings;
+			}
+			if (packageEdits && persistedPackages === storedPackages && fields.size === 1) {
+				return;
+			}
 			return JSON.stringify(mergedSettings, null, 2);
 		});
-		// No await between writing and clearing: another setter can start a fresh batch.
-		if (result.kind === "complete") fields.clear();
+		if (result.kind === "complete") {
+			if (recoveredSettings) {
+				this.writesDeferredByLoad.delete(scope);
+				if (scope === "global") {
+					this.globalSettings = recoveredSettings;
+					this.globalSettingsLoadError = null;
+				} else {
+					this.projectSettings = recoveredSettings;
+					this.projectSettingsLoadError = null;
+				}
+				this.settings = applySettingsOverrides(
+					deepMergeSettings(this.globalSettings, this.projectSettings),
+					this.overrides,
+				);
+			} else if (packageEdits) {
+				const settings = scope === "global" ? this.globalSettings : this.projectSettings;
+				if (persistedPackages === undefined) {
+					delete settings.packages;
+				} else {
+					settings.packages = persistedPackages;
+				}
+				if (this.overrides.packages === undefined) {
+					this.refreshSetting("packages");
+				}
+			}
+			if (packageWrite) {
+				packageWrite.committed = true;
+				delete this.packageWrites[scope];
+			}
+			// No await between writing and clearing: another setter can start a fresh batch.
+			fields.clear();
+		}
 		return result;
 	}
 
@@ -925,8 +1005,12 @@ export class SettingsManager {
 		return WRITE_COMPLETE;
 	}
 
+	private getSettingsLoadError(scope: SettingsScope): Error | null {
+		return scope === "global" ? this.globalSettingsLoadError : this.projectSettingsLoadError;
+	}
+
 	private save(scope: SettingsScope = "global"): void {
-		const loadError = scope === "global" ? this.globalSettingsLoadError : this.projectSettingsLoadError;
+		const loadError = this.getSettingsLoadError(scope);
 		if (loadError) {
 			this.writesDeferredByLoad.add(scope);
 			this.writeErrors.set(scope, loadError);
@@ -962,6 +1046,52 @@ export class SettingsManager {
 			const scope = write === "deviceId" ? "global" : write;
 			return toSettingsError(scope, error, this.settingsPaths[scope]);
 		});
+	}
+
+	/** Wait for a package edit, checking on-disk declarations when the in-memory edit was a no-op. */
+	async flushPackageWrites(scope: SettingsScope, edit?: PackageEdit): Promise<boolean> {
+		if (edit) {
+			if (scope === "project") {
+				this.assertProjectTrustedForWrite();
+			}
+			const { settings, error } = SettingsManager.tryLoadFromStorage(this.storage, scope, this.projectTrusted);
+			if (error) {
+				throw new SettingsPersistenceError([toSettingsError(scope, error, this.settingsPaths[scope])]);
+			}
+			const next = edit(settings.packages ?? []);
+			if (next === undefined) {
+				return false;
+			}
+			const pending = this.packageWrites[scope];
+			if (!pending) {
+				this.setPackageList(scope, next, edit);
+			} else {
+				this.beforeMutation?.();
+				this.recordReloadEdit(scope, "packages");
+				if (pending.edits && edit(applyPackageEdits(settings.packages, pending.edits) ?? []) !== undefined) {
+					// The disk changed since load. A different pending edit cannot satisfy this request.
+					pending.edits.push(edit);
+				}
+			}
+		}
+		const write = this.packageWrites[scope];
+		if (!write) {
+			return false;
+		}
+
+		if (!this.writes[scope]) {
+			this.beforeMutation?.();
+			// A checked retry can recover this scope; the write still requires parsing the locked file.
+			this.enqueueWrite(scope);
+		}
+		await this.writes[scope]?.done;
+		if (!write.committed) {
+			const error =
+				(this.packageWrites[scope] === write ? this.writeErrors.get(scope) : undefined) ??
+				new Error("Package settings write was canceled");
+			throw new SettingsPersistenceError([toSettingsError(scope, error, this.settingsPaths[scope])]);
+		}
+		return true;
 	}
 
 	/** Diagnostics may be drained by UI; unresolved storage failures must still veto a safe cut. */
@@ -1529,17 +1659,47 @@ export class SettingsManager {
 	}
 
 	setPackages(packages: PackageSource[]): void {
-		this.beforeMutation?.();
-		this.globalSettings.packages = packages;
-		this.markModified("packages");
-		this.save();
+		this.setPackageList("global", packages);
 	}
 
 	setProjectPackages(packages: PackageSource[]): void {
+		this.setPackageList("project", packages);
+	}
+
+	/** Preview a source edit immediately and apply it to the latest declarations when saving. */
+	editPackages(scope: SettingsScope, edit: PackageEdit): boolean {
+		const settings = scope === "global" ? this.globalSettings : this.projectSettings;
+		const packages = edit(settings.packages ?? []);
+		if (!packages) {
+			return false;
+		}
+		this.setPackageList(scope, packages, edit);
+		return true;
+	}
+
+	private setPackageList(scope: SettingsScope, packages: PackageSource[], edit?: PackageEdit): void {
 		this.beforeMutation?.();
-		this.updateProjectSettings("packages", (settings) => {
-			settings.packages = packages;
-		});
+		if (scope === "project") {
+			this.assertProjectTrustedForWrite();
+		}
+		const pending = this.packageWrites[scope];
+		if (!pending) {
+			this.packageWrites[scope] = { edits: edit && [edit], committed: false };
+		} else if (edit === undefined) {
+			// A bulk replacement supersedes earlier edits and stays a replacement until saved.
+			delete pending.edits;
+		} else {
+			pending.edits?.push(edit);
+		}
+		if (scope === "global") {
+			this.globalSettings.packages = packages;
+			this.markModified("packages");
+			this.save();
+		} else {
+			this.updateProjectSettings("packages", (settings) => {
+				settings.packages = packages;
+			});
+		}
 	}
 
 	getExtensionPaths(): string[] {

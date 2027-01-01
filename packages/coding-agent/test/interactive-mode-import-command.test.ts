@@ -12,6 +12,7 @@ import type { EventBus } from "../src/core/event-bus.ts";
 import { type MissingSessionCwdChoice, MissingSessionCwdError } from "../src/core/session-cwd.ts";
 import { exportSessionToDataFile } from "../src/core/session-export.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { claudeSonnet45 } from "./fixtures/models.ts";
 
@@ -31,6 +32,7 @@ type ImportCommandContext = {
 		services?: { resourceLoader: { getEventBus?: () => EventBus | undefined } };
 		importFromJsonl: (inputPath: string, cwdOverride?: string) => Promise<{ cancelled: boolean }>;
 		switchSession?: AgentSessionRuntime["switchSession"];
+		session?: { settingsManager: SettingsManager };
 	};
 	sessionManager?: SessionManager;
 	createProjectTrustContext?: (cwd: string) => unknown;
@@ -209,6 +211,7 @@ describe("InteractiveMode /import parsing", () => {
 							});
 						}),
 						switchSession,
+						session: { settingsManager: SettingsManager.inMemory() },
 					},
 					sessionManager: SessionManager.create(currentCwd, targetSessionDir),
 					createProjectTrustContext: vi.fn(),

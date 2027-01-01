@@ -414,6 +414,9 @@
 - Cancelling sign-in while a first-use device ID is being saved now stops waiting and closes cleanly instead of reporting a login error.
 - Cancelled or failed extension reloads no longer change the published extension factory selection used by later sessions.
 - Symlinked extension aliases and later project-trust additions now keep accurate per-session stale-source baselines and deduplicated restart watches.
+- `pi install`, `pi remove`, and `pi config` preserve concurrent edits to other packages and resources. Install and removal report failed saves instead of claiming success, and SDK callers can retry the operation without restarting.
+- Experimental first-run setup warns when it cannot save the analytics choice and continues startup.
+- Print and RPC modes warn on stderr before an extension reload discards unsaved settings. When a settings error blocks `/resume` or `/import` into a new directory, Pi no longer leaves an unused session copy behind.
 
 ### Removed
 

@@ -11,6 +11,7 @@ import { APP_NAME, CONFIG_DIR_NAME, ENV_AGENT_DIR, getAgentDir, getSettingsPath,
 import { areExperimentalFeaturesEnabled } from "../core/experimental.ts";
 import { KeybindingsManager } from "../core/keybindings.ts";
 import { DefaultPackageManager, type ResolvedResource } from "../core/package-manager.ts";
+import { requireSettingsWrites } from "../core/settings-diagnostics.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
 import { SYSTEM_THEME_NAME } from "../core/theme/system-theme.ts";
 import {
@@ -210,29 +211,31 @@ export async function showStartupSelector<T>(
 /** Show the first-time setup dialog and persist the result */
 export async function showFirstTimeSetup(settingsManager: SettingsManager): Promise<void> {
 	const ui = await createStartupTui(settingsManager);
-	return new Promise((resolve) => {
-		let settled = false;
-		const finish = async (result: FirstTimeSetupResult | undefined) => {
-			if (settled) {
-				return;
-			}
-			settled = true;
-			if (result) {
-				settingsManager.setEnableAnalytics(result.shareAnalytics);
-				await settingsManager.flush();
-			}
+	try {
+		const result = await new Promise<FirstTimeSetupResult | undefined>((resolve) => {
+			const component = new FirstTimeSetupComponent({
+				onSubmit: resolve,
+				onCancel: () => resolve(undefined),
+			});
+			showStartupDialog(
+				ui,
+				component,
+				dialogBlockedStatus("permission", FIRST_TIME_SETUP_QUESTION),
+				settingsManager,
+			);
+		});
+		if (result) {
+			settingsManager.setEnableAnalytics(result.shareAnalytics);
+			await requireSettingsWrites(settingsManager, "global");
+		}
+	} finally {
+		try {
 			await clearStartupTui(ui);
+		} finally {
 			ui.stop();
 			await flushStdout();
-			resolve();
-		};
-
-		const component = new FirstTimeSetupComponent({
-			onSubmit: (result) => void finish(result),
-			onCancel: () => void finish(undefined),
-		});
-		showStartupDialog(ui, component, dialogBlockedStatus("permission", FIRST_TIME_SETUP_QUESTION), settingsManager);
-	});
+		}
+	}
 }
 
 export async function showStartupInput(
