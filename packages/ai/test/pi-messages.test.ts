@@ -5,6 +5,7 @@ import { type PiMessagesOptions, stream, streamSimple } from "../src/api/pi-mess
 import { fauxAssistantMessage } from "../src/providers/faux.ts";
 import type { Api, AssistantMessageEvent, Context, Model, StopReason, VideoContent } from "../src/types.ts";
 import { withoutContextUsageAnchor } from "../src/utils/estimate.ts";
+import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 type RecordedRequest = {
@@ -642,6 +643,27 @@ describe("pi-messages", () => {
 
 		expect(message.stopReason).toBe("error");
 		expect(message.errorMessage).toMatch(pattern);
+	});
+
+	// PIF-488: SSE-delimited malformed JSON is non-retryable; EOF truncation retries; valid EOF terminal succeeds.
+	it("distinguishes delimited malformed JSON from EOF truncation and valid EOF events", async () => {
+		const send = (wire: string) =>
+			stream(createModel(), normalizeContext(context), {
+				apiKey: "test-key",
+				fetch: async () => new Response(wire, { headers: { "content-type": "text/event-stream" } }),
+			}).result();
+		const delta = 'data: {"type":"text_delta","contentIndex":0,"delta":"hel';
+
+		const delimited = await send(`${delta}\n\n`);
+		expect(delimited.stopReason).toBe("error");
+		expect(isRetryableAssistantError(delimited)).toBe(false);
+
+		const truncated = await send(delta);
+		expect(truncated.stopReason).toBe("error");
+		expect(truncated.errorMessage).toContain("stream ended without a terminal event");
+		expect(isRetryableAssistantError(truncated)).toBe(true);
+
+		expect((await send(`data: ${JSON.stringify({ type: "done", reason: "stop", usage })}`)).stopReason).toBe("stop");
 	});
 });
 

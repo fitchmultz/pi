@@ -1,3 +1,31 @@
+import type { AssistantMessage } from "../types.ts";
+import { appendAssistantMessageDiagnostic } from "./diagnostics.ts";
+
+export const INVALID_SSE_JSON_DIAGNOSTIC = "invalid_sse_json";
+
+/** Parses an SSE payload, discarding malformed JSON only from an EOF tail without the blank line. */
+export function parseSseJson(data: string, output: AssistantMessage, trailingAtEof: boolean): unknown;
+export function parseSseJson<T>(
+	data: string,
+	output: AssistantMessage,
+	trailingAtEof: boolean,
+	parse: (data: string) => T,
+): T | undefined;
+export function parseSseJson(
+	data: string,
+	output: AssistantMessage,
+	trailingAtEof: boolean,
+	parse: (data: string) => unknown = JSON.parse,
+): unknown {
+	try {
+		return parse(data);
+	} catch (error) {
+		if (trailingAtEof) return undefined;
+		appendAssistantMessageDiagnostic(output, { type: INVALID_SSE_JSON_DIAGNOSTIC, timestamp: Date.now() });
+		throw error;
+	}
+}
+
 /** One server-sent event: its `event` field, its `data` lines joined by "\n", and its raw lines for diagnostics. */
 export interface ServerSentEvent {
 	event: string | null;

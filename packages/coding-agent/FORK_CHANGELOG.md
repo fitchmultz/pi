@@ -389,6 +389,7 @@
 - Pi follows your retry settings for temporary service failures, such as server overload, on OpenAI Responses, Azure OpenAI, and Codex. Billing errors and exhausted quotas or plan limits stop the turn (PIF-473).
 - Pi fits video soundtracks and audio recordings into the same OpenAI Responses request budget, so mixing them no longer overflows the audio limit. The saved session is unchanged (PIF-474).
 - Model catalog updates no longer drop the image limits Pi and Roam use to resize oversized screenshots in Claude conversations with many images (PIF-476).
+- Fixed unnecessary retries when Pi's stream parser reported an unterminated JSON string in an otherwise complete event. Dropped connections still follow your retry settings (PIF-488).
 
 ### Removed
 

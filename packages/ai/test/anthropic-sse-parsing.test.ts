@@ -930,8 +930,9 @@ describe("Anthropic raw SSE parsing", () => {
 		.map(({ event, data }) => `event: ${event}\ndata: ${data}\n\n`)
 		.join("");
 	const truncatedDelta =
-		'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hel';
+		'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"The timeout is 30';
 	const prematureEof = /^Anthropic stream ended before message_stop$/;
+	const invalidDelta = /^Could not parse Anthropic SSE event content_block_delta:/;
 	it.each([
 		{
 			name: "EOF before the data line",
@@ -952,9 +953,15 @@ describe("Anthropic raw SSE parsing", () => {
 			retryable: true,
 		},
 		{
+			name: "unclosed string containing timeout followed by a blank line",
+			wire: `${prefix}${truncatedDelta}\n\n`,
+			error: invalidDelta,
+			retryable: false,
+		},
+		{
 			name: "HTML instead of JSON followed by a blank line",
 			wire: `${prefix}event: content_block_delta\ndata: <html>\n\n`,
-			error: /^Could not parse Anthropic SSE event content_block_delta:/,
+			error: invalidDelta,
 			retryable: false,
 		},
 	])("classifies invalid SSE framing: $name", async ({ wire, error, retryable }) => {

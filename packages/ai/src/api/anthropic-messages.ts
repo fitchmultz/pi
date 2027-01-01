@@ -68,7 +68,7 @@ import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { createAnthropicRequestCompressionFetch } from "../utils/request-compression.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
-import { type ServerSentEvent, SseDecoder } from "../utils/sse.ts";
+import { parseSseJson, type ServerSentEvent, SseDecoder } from "../utils/sse.ts";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
@@ -709,6 +709,7 @@ async function* iterateSseMessages(
 
 async function* iterateAnthropicEvents(
 	response: Response,
+	output: AssistantMessage,
 	signal?: AbortSignal,
 ): AsyncGenerator<RawMessageStreamEvent> {
 	if (!response.body) {
@@ -727,27 +728,26 @@ async function* iterateAnthropicEvents(
 			continue;
 		}
 
+		const trailingAtEof = sse.trailingAtEof ?? false;
 		try {
-			const event = parseJsonWithRepair<RawMessageStreamEvent>(sse.data);
-			if (event.type === "message_start") {
-				sawMessageStart = true;
-			}
-			yield event;
-			if (event.type === "message_stop") return;
-		} catch (error) {
-			if (sse.trailingAtEof) {
-				// Per the WHATWG SSE spec, discard an unparseable incomplete trailing event at EOF
-				// so premature stream truncation surfaces the existing retryable stream-end error
-				// instead of engine-specific JSON.parse wording. Complete unterminated terminal
-				// events still parse cleanly above.
-				sawTruncatedTrailingFrame = true;
+			const event = parseSseJson(sse.data, output, trailingAtEof, parseJsonWithRepair<RawMessageStreamEvent>);
+			if (event !== undefined) {
+				if (event.type === "message_start") {
+					sawMessageStart = true;
+				}
+				yield event;
+				if (event.type === "message_stop") return;
 				continue;
 			}
-			const message = error instanceof Error ? error.message : String(error);
-			throw new Error(
-				`Could not parse Anthropic SSE event ${sse.event}: ${message}; data=${sse.data}; raw=${sse.raw.join("\\n")}`,
-			);
+		} catch (error) {
+			if (!trailingAtEof) {
+				const message = error instanceof Error ? error.message : String(error);
+				throw new Error(
+					`Could not parse Anthropic SSE event ${sse.event}: ${message}; data=${sse.data}; raw=${sse.raw.join("\\n")}`,
+				);
+			}
 		}
+		sawTruncatedTrailingFrame = true;
 	}
 
 	if (sawMessageStart || sawTruncatedTrailingFrame) {
@@ -969,7 +969,7 @@ function streamResolved(
 			const openBlocks = new Map<number, OpenBlock>();
 			let fallbackBoundaryIndex = 0;
 
-			for await (const event of iterateAnthropicEvents(response, options?.signal)) {
+			for await (const event of iterateAnthropicEvents(response, output, options?.signal)) {
 				await options?.onProviderStreamEvent?.(event, model);
 				if (event.type === "message_start") {
 					output.responseId = event.message.id;

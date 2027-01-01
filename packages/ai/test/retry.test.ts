@@ -89,7 +89,8 @@ describe("provider retry classification", () => {
 		"connect ECONNREFUSED 127.0.0.1:443",
 		"ECONNABORTED",
 		"Connection reset by peer",
-	])("matches Node socket error codes: %s", (errorMessage) => {
+		"terminated: Response does not match the HTTP/1.1 protocol (Invalid EOF state)",
+	])("matches Node transport failures: %s", (errorMessage) => {
 		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
 	});
 
@@ -287,6 +288,8 @@ describe("provider retry classification", () => {
 		"Validation error: unexpected Throttling error: prefix",
 		// A cancellation, usually the user's.
 		"The operation was aborted",
+		// PIF-488: an unterminated JSON string is not a terminated connection.
+		"Unterminated string in JSON at position 24 (line 1 column 25)",
 		// Only Anthropic's internal error is retried, not other error types.
 		'{"type":"error","error":{"type":"invalid_request_error","message":"messages: at least one message is required"}}',
 		// A refusal ends the stream with a finish reason other than `error`.
