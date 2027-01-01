@@ -650,13 +650,19 @@ class ResourceList implements Component, Focusable {
 		} = item;
 		const scope = this.getItemScope(item);
 		const identity = this.getScopedPackageIdentity(source, scope);
+		const canCreateOverride =
+			scope === "user" ||
+			(this.isInheritedGlobalItem(item) &&
+				this.settingsManager
+					.getGlobalSettings()
+					.packages?.some((pkg) => this.getScopedPackageIdentity(pkg, "user") === identity));
 		const pattern = this.getPackageResourcePattern(item);
 		const rule = state === "inherit" ? undefined : `${state === "load" ? "+" : "-"}${pattern}`;
 		return this.settingsManager.editPackages("project", (packages) => {
 			// The resolver uses the last project declaration for a package identity.
 			const index = packages.findLastIndex((pkg) => this.getScopedPackageIdentity(pkg, "project") === identity);
 			if (index === -1) {
-				if (rule === undefined) return;
+				if (rule === undefined || !canCreateOverride) return;
 				return [...packages, { ...this.createPackageOverrideSource(source, scope), [resourceType]: [rule] }];
 			}
 			const current = packages[index];

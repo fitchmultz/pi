@@ -225,17 +225,55 @@ describe("config selector", () => {
 	});
 
 	// PIF-492
-	it("does not restore the global package removed while its selector was open", async () => {
+	it.each([
+		{ label: "global package", scope: "global", loose: false },
+		{ label: "project-only package", scope: "project", loose: false },
+		{ label: "project-only package with a separately configured global extension", scope: "project", loose: true },
+	] as const)("does not restore a removed $label", async ({ scope, loose }) => {
 		const source = join(tempDir, "tools");
 		makePackage(source);
-		await packageManager(createSettings()).installAndPersist(source);
+		const initial = createSettings();
+		const local = scope === "project";
+		await packageManager(initial).installAndPersist(source, { local });
+		if (loose) {
+			initial.setExtensionPaths([join(source, "extensions", "bar.ts")]);
+		}
+		expect(await initial.flushWrites()).toEqual([]);
 
 		const stale = createSettings();
-		const list = await openPackageConfig(stale, "global");
-		expect(await packageManager(createSettings()).removeAndPersist(source)).toBe(true);
+		const list = await openPackageConfig(stale, scope);
+		expect(stripAnsi(list.render(120).join("\n"))).toContain(`(${local ? "project" : "user"})`);
+		expect(await packageManager(createSettings()).removeAndPersist(source, { local })).toBe(true);
 		list.handleInput(" ");
 		expect(await stale.flushWrites()).toEqual([]);
-		expect(createSettings().getGlobalSettings().packages).toEqual([]);
+		const saved = createSettings();
+		expect((local ? saved.getProjectSettings() : saved.getGlobalSettings()).packages).toEqual([]);
+	});
+
+	// PIF-492
+	it("can override an inherited package again after removing its last project filter", async () => {
+		const source = join(tempDir, "tools");
+		const projectSource = relative(join(tempDir, CONFIG_DIR_NAME), source);
+		const rule = `-${join("extensions", "bar.ts")}`;
+		const delta = { source: projectSource, autoload: false, extensions: [rule] };
+		makePackage(source);
+		const settings = createSettings();
+		await packageManager(settings).installAndPersist(source);
+		settings.setProjectPackages([delta]);
+		expect(await settings.flushWrites()).toEqual([]);
+
+		const list = await openPackageConfig(settings, "project");
+		const render = () => stripAnsi(list.render(120).join("\n"));
+		expect(render()).toContain("(project)");
+		expect(render()).toContain("[-] bar.ts  project unload");
+		list.handleInput(" "); // Force load.
+		list.handleInput(" "); // Inherit.
+		expect(await settings.flushWrites()).toEqual([]);
+		expect(createSettings().getProjectSettings().packages).toEqual([]);
+		expect(render()).toContain("[x] bar.ts  inherited global");
+		list.handleInput(" "); // Force unload again without reopening config.
+		expect(await settings.flushWrites()).toEqual([]);
+		expect(createSettings().getProjectSettings().packages).toEqual([delta]);
 	});
 
 	it("keeps the selection when a cursor key leaves the query unchanged", () => {
