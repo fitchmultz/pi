@@ -40,6 +40,7 @@
 
 ### Fixed
 
+- SQLite-backed Codemode starts and replays read the store in pages instead of opening a transaction for every key.
 - Durable Codemode scripts no longer lose valid writes after completing tool effects because the branch passed its old store cap. Disjoint writes survive restarts, and forks keep the values at their cutoff (PIF-493).
 - On Apple Silicon macOS, local execution environments subscribe to FSEvents only for requested directories. Kernel watches cover files and keep watches attached when paths are created, replaced, or moved, without polling or subscribing to whole ancestor trees.
 - The image processor accepts the same WebAssembly inputs without exposing Photon’s private declarations to applications.

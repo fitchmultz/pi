@@ -52,7 +52,13 @@ export function readCodemodeStore(
 	at?: EntryId,
 ): Promise<Readonly<Record<string, JsonValue>>> {
 	return session.commit(
-		(tx) => snapshotCodemodeStore(tx, conversationId, at === undefined ? undefined : { kind: "entry", entryId: at }),
+		(tx) =>
+			snapshotCodemodeStore(
+				tx,
+				conversationId,
+				at === undefined ? undefined : { kind: "entry", entryId: at },
+				(value) => value,
+			),
 		context,
 	);
 }
@@ -62,26 +68,28 @@ export function loadCodemodeStore(
 	tx: Tx,
 	conversationId: ConversationId,
 	taskId?: TaskId,
-): Promise<Record<string, JsonValue>> {
+): Promise<Record<string, string>> {
 	return snapshotCodemodeStore(
 		tx,
 		conversationId,
 		taskId === undefined
 			? undefined
 			: { kind: "marker", documentKind: CodemodeStoreSnapshotDoc.definition.kind, taskId },
+		(value) => JSON.stringify(value),
 	);
 }
 
-async function snapshotCodemodeStore(
+async function snapshotCodemodeStore<T>(
 	tx: Tx,
 	conversationId: ConversationId,
 	cut: Parameters<Transaction["readRewindableDocuments"]>[3],
-): Promise<Record<string, JsonValue>> {
+	project: (value: JsonValue) => T,
+): Promise<Record<string, T>> {
 	if (!(tx instanceof Transaction)) {
 		throw new TypeError("Codemode store reads require a Durable Session transaction");
 	}
-	const values: Record<string, JsonValue> = { __proto__: null };
-	let legacy: Record<string, JsonValue> | undefined;
+	const values: Record<string, T> = {};
+	Object.setPrototypeOf(values, null);
 	await tx.readRewindableDocuments(
 		conversationId,
 		STORE_KIND,
@@ -92,7 +100,11 @@ async function snapshotCodemodeStore(
 				if (previous === null || typeof previous !== "object" || Array.isArray(previous)) {
 					throw new TypeError("Invalid legacy codemode store");
 				}
-				legacy = previous;
+				for (const [name, value] of Object.entries(previous)) {
+					if (!Object.hasOwn(values, name)) {
+						values[name] = project(value);
+					}
+				}
 			} else {
 				const decoded: unknown = JSON.parse(key);
 				const materialized = materializeDocument(CodemodeStoreValueDoc.definition, document);
@@ -100,18 +112,11 @@ async function snapshotCodemodeStore(
 					throw new TypeError(`Invalid codemode store document ${document.record.id}`);
 				}
 				const { value } = materialized;
-				values[decoded] = value;
+				values[decoded] = project(value);
 			}
 		},
 		cut,
 	);
-	if (legacy !== undefined) {
-		for (const [key, value] of Object.entries(legacy)) {
-			if (!Object.hasOwn(values, key)) {
-				values[key] = value;
-			}
-		}
-	}
 	return values;
 }
 
@@ -120,9 +125,14 @@ export async function applyCodemodeStoreWrites(
 	conversationId: ConversationId,
 	writes: CodemodeStoreWrites,
 ): Promise<void> {
-	const legacy = (await tx.doc(LegacyCodemodeStoreDoc, conversationId)).values;
+	if (!(tx instanceof Transaction)) {
+		throw new Error("Codemode store requires a Durable transaction");
+	}
+	const legacy = (await tx.existingConversationDoc(LegacyCodemodeStoreDoc, conversationId))?.values;
 	for (const key of writes.delete) {
-		delete legacy[key];
+		if (legacy !== undefined) {
+			delete legacy[key];
+		}
 		// A key this long could never fit in a pending SET, even with a one-character JSON value.
 		if (key.length >= MAX_STORE_TOTAL_CHARS) {
 			continue;
@@ -131,7 +141,9 @@ export async function applyCodemodeStoreWrites(
 		await tx.retireDoc(CodemodeStoreValueDoc, conversationId, JSON.stringify(key));
 	}
 	for (const [key, value] of Object.entries(writes.set)) {
-		delete legacy[key];
+		if (legacy !== undefined) {
+			delete legacy[key];
+		}
 		if (!isJsonValue(value)) {
 			throw new TypeError(`Invalid JSON in codemode store write ${JSON.stringify(key.slice(0, 100))}`);
 		}

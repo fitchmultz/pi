@@ -120,7 +120,7 @@ abstract class NodeSqliteExecutor implements SqliteExecutor {
 
 	protected abstract runOperation<T>(operation: () => T): Promise<T>;
 
-	private statement(sql: string): StatementSync {
+	protected statement(sql: string): StatementSync {
 		const statements = this.statements;
 		let statement = statements.get(sql);
 		if (statement !== undefined) {
@@ -159,6 +159,18 @@ export class NodeSqliteDatabase extends NodeSqliteExecutor implements SqliteData
 	constructor(database: DatabaseSync, mode: NodeSqliteMode = "read-write") {
 		super(database, new Map());
 		this.mode = mode;
+	}
+
+	forEachRow(
+		sql: string,
+		visit: (row: Readonly<Record<string, SqliteValue>>) => void,
+		...params: SqliteValue[]
+	): Promise<void> {
+		return this.runOperation(() => {
+			for (const row of this.statement(sql).iterate(...params)) {
+				visit(row);
+			}
+		});
 	}
 
 	transaction<T>(callback: (transaction: SqliteExecutor) => Promise<T>): Promise<T> {

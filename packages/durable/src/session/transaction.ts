@@ -55,7 +55,6 @@ import type {
 	Seq,
 	SessionDocFamilyToken,
 	SessionDocToken,
-	Storage,
 	StorageWrite,
 	StoredDocument,
 	SubmissionCreate,
@@ -76,7 +75,7 @@ import type {
 } from "../types.ts";
 import { ROOT_CONVERSATION_ID } from "../types.ts";
 import { prepareForkDocumentCopies } from "./forks.ts";
-import { documentKey, GatedStorage, incarnationKey, scopeKey, tableKeys, taskKey } from "./keys.ts";
+import { documentKey, type GatedStorage, incarnationKey, scopeKey, tableKeys, taskKey } from "./keys.ts";
 
 type AnyTaskRecord = TaskRecord<JsonValue, JsonValue, JsonValue>;
 
@@ -143,7 +142,7 @@ export type AdoptedDocuments = {
 export interface TransactionHost {
 	readonly maxEntryBytes: number | undefined;
 	/** Reads wait while their key has an unpublished writer (`GatedStorage`). */
-	readonly storage: Storage;
+	readonly storage: GatedStorage;
 	/** Wait while `key` has an unpublished writer; `undefined` when it has none. */
 	touch(key: string): Promise<void> | undefined;
 	/** Wall clock for task lifecycle times. */
@@ -715,6 +714,29 @@ export class Transaction implements Tx {
 	}
 
 	// ─── Documents ──────────────────────────────────────────────────────────
+	/** Internal: edit a singleton if present without creating an empty incarnation. */
+	existingConversationDoc<T extends DocumentShape<T>>(
+		token: ConversationDocToken<T>,
+		conversationId: ConversationId,
+	): Promise<Draft<T> | undefined> {
+		this.#assertOpen();
+		const address: DocumentAddress = { kind: token.definition.kind, scope: { kind: "conversation", conversationId } };
+		const id = addressId(address);
+		const staged = this.#latestDocumentByAddress.get(id);
+		if (staged !== undefined) {
+			return staged.retireOnCommit ? Promise.resolve(undefined) : this.doc(token, conversationId);
+		}
+		return this.#track(
+			this.#host.storage.findDocument(address, "current", this.#context).then((record) => {
+				const latest = this.#latestDocumentByAddress.get(id);
+				if (latest === undefined ? record === undefined : latest.retireOnCommit) {
+					return;
+				}
+				return this.doc(token, conversationId);
+			}),
+		);
+	}
+
 	/** Internal: visit committed rewindable documents at a task marker, a visible entry, or the transaction's current point. */
 	readRewindableDocuments(
 		conversationId: ConversationId,
@@ -725,7 +747,7 @@ export class Transaction implements Tx {
 			| { readonly kind: "entry"; readonly entryId: EntryId },
 	): Promise<void> {
 		return this.#read("readRewindableDocuments", async () => {
-			const storage = new GatedStorage(this.#host.storage, (key) => this.#host.touch(key));
+			const { storage } = this.#host;
 			let scope = { kind: "conversation", conversationId } as const;
 			let at: DocumentPoint = "current";
 			if (cut?.kind === "marker") {
@@ -754,12 +776,25 @@ export class Transaction implements Tx {
 					cursor,
 					this.#context,
 				);
-				for (const record of page.items) {
-					const document = await storage.document(record.id, at, this.#context);
-					if (document === undefined) {
-						throw new Error(`Snapshot document ${record.id} (${kind}) cannot be read`);
-					}
-					visit(document);
+				let failure: { readonly error: unknown } | undefined;
+				await storage.visitDocuments(
+					page.items,
+					at,
+					(document) => {
+						if (failure !== undefined) {
+							return;
+						}
+						try {
+							visit(document);
+						} catch (error) {
+							// A consumer's error is not a storage failure.
+							failure = { error };
+						}
+					},
+					this.#context,
+				);
+				if (failure !== undefined) {
+					return Promise.reject(failure.error);
 				}
 				cursor = page.next;
 			} while (cursor !== undefined);

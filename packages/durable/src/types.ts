@@ -1561,6 +1561,16 @@ export interface Storage {
 	/** Materialize one specific incarnation by ID at the selected point without following a replacement at its address. */
 	document(id: DocumentId, at: DocumentPoint, context: Context): Promise<StoredDocument | undefined>;
 
+	/** Materialize an ascending ID page of live incarnations at the scan's point, visiting one detached value at a time. */
+	visitDocuments?:
+		| ((
+				records: readonly DocumentRecord[],
+				at: DocumentPoint,
+				visit: (document: StoredDocument) => void,
+				context: Context,
+		  ) => Promise<void>)
+		| undefined;
+
 	/** Scan incarnations alive in one exact scope at the selected point. */
 	scanDocuments(
 		query: DocumentQuery,

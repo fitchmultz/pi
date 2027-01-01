@@ -910,7 +910,7 @@ export class CodemodeSandboxBase {
 			timeoutMs: options.timeoutMs ?? Number.POSITIVE_INFINITY,
 			signal: options.signal,
 			memoryLimitBytes: this.memoryLimitBytes,
-			store: serializeStore(options.store),
+			store: options.serializedStore ?? serializeStore(options.store),
 			deterministic: { startedAt: options.startedAt, seed: options.seed },
 			reportParsePhase: options.reportParsePhase,
 			control: { onStarted: options.onStarted, onCall: options.onCall, onIdle: options.onIdle },

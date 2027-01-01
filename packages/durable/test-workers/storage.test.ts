@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { registerStorageConformance } from "@earendil-works/pi-durable/testing";
 import { describe, expect, it } from "vitest";
+import { applyCodemodeStoreWrites, readCodemodeStore } from "../src/codemode/store.ts";
 import { admitSubmission } from "../src/harness/submissions.ts";
 import { appendToolResult } from "../src/harness/tool.ts";
 import { openDurableObjectSqliteStorage } from "../src/storage/sqlite/cloudflare.ts";
@@ -163,6 +164,26 @@ describe("Durable Object SQLite schema", () => {
 });
 
 describe("Durable Object SQLite driver in workerd", () => {
+	it("reads the Codemode store's revisions at the selected snapshot via the native cursor", async () => {
+		await runInDurableObject(fresh(), async (instance: TestSession) => {
+			const root = await instance.root();
+			await root.commit(
+				(tx) => applyCodemodeStoreWrites(tx, root.id, { set: { updated: 1, deleted: 2 }, delete: [] }),
+				context,
+			);
+			const cutoff = await root.commit(async (tx) => {
+				await applyCodemodeStoreWrites(tx, root.id, { set: { updated: 3 }, delete: [] });
+				return (await tx.appendEntry(root.id, { kind: "test.store-cutoff" })).id;
+			}, context);
+			await root.commit(
+				(tx) => applyCodemodeStoreWrites(tx, root.id, { set: { updated: 4, new: 5 }, delete: ["deleted"] }),
+				context,
+			);
+			expect(await readCodemodeStore(instance.harness, root.id, context, cutoff)).toEqual({ updated: 3, deleted: 2 });
+			expect(await readCodemodeStore(instance.harness, root.id, context)).toEqual({ updated: 4, new: 5 });
+		});
+	});
+
 	// The cursor's `rowsWritten` counts index writes too (3 for this insert, 20 for the bulk update); `runCounted` must not.
 	it("reports the rows a statement changed, without index writes", async () => {
 		await runInDurableObject(fresh(), async (_instance, state) => {

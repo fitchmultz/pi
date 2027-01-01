@@ -2221,6 +2221,13 @@ class GuardedStorage implements Storage {
 		return this.#call(context, () => this.#storage.document(id, at, context));
 	}
 
+	get visitDocuments(): Storage["visitDocuments"] {
+		const visitDocuments = this.#storage.visitDocuments?.bind(this.#storage);
+		return visitDocuments === undefined
+			? undefined
+			: (records, at, visit, context) => this.#call(context, () => visitDocuments(records, at, visit, context));
+	}
+
 	scanDocuments(
 		query: DocumentQuery,
 		limit: number,

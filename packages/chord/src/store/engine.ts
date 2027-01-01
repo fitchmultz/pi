@@ -3,8 +3,8 @@
 // themselves (the partial unique index on the live address, the counted conditional `UPDATE` on the record's
 // revision), and its reads, of the current state or at a point.
 
-import { apply, type Op } from "../delta/index.ts";
-import type { JsonValue } from "../json.ts";
+import { apply, assertValidOp, type Op } from "../delta/index.ts";
+import { isJsonValue, type JsonValue } from "../json.ts";
 import { BOUND_LIMIT, type SqliteExecutor } from "../sqlite/index.ts";
 import { TABLES } from "./schema.ts";
 import type { StagedWrite, Step } from "./step.ts";
@@ -409,6 +409,94 @@ export async function loadContent(
 		value = apply(value, JSON.parse(delta.content) as Op[]);
 	}
 	return { value, version: base.version, deltasSinceBase: deltas.length };
+}
+
+/** Visit one ascending page using a single cursor. Returns false if the executor has no cursor. */
+export async function visitDocumentContents<R extends { readonly id: number }>(
+	executor: Pick<SqliteExecutor, "forEachRow">,
+	records: readonly R[],
+	at: DocumentPoint,
+	visit: (record: R, content: Omit<StoredDocument, "record">) => void,
+	tables: { readonly documents: string; readonly revisions: string } = TABLES,
+): Promise<boolean> {
+	if (records.length === 0) {
+		return true;
+	}
+	if (executor.forEachRow === undefined) {
+		return false;
+	}
+	const documents = `"${tables.documents.replaceAll('"', '""')}"`;
+	const revisions = `"${tables.revisions.replaceAll('"', '""')}"`;
+	const upper = at === "current" ? Number.MAX_SAFE_INTEGER : at;
+	let index = 0;
+	let current: { record: R; content: Omit<StoredDocument, "record"> } | undefined;
+	await executor.forEachRow(
+		`SELECT document.id AS document_id, revision.kind, revision.version, revision.content
+		 FROM ${documents} AS document
+		 CROSS JOIN ${revisions} AS revision
+		 WHERE document.id IN (SELECT value FROM json_each(?))
+		 AND revision.document_id = document.id
+		 AND revision.seq BETWEEN (
+			SELECT base.seq FROM ${revisions} AS base
+			WHERE base.document_id = document.id AND base.kind = 'base' AND base.seq <= ?
+			ORDER BY base.seq DESC LIMIT 1
+		 ) AND ?
+		 ORDER BY document.id, revision.seq`,
+		({ document_id: id, kind, version, content: encoded }) => {
+			if (typeof id !== "number" || typeof version !== "number" || typeof encoded !== "string") {
+				throw new TypeError("Invalid SQLite document revision");
+			}
+			if (current?.record.id !== id) {
+				if (current !== undefined) {
+					visit(current.record, current.content);
+				}
+				const record = records.at(index++);
+				if (record?.id !== id || kind !== "base") {
+					throw new Error(`Document ${record?.id ?? id} is missing a required base`);
+				}
+				current = { record, content: { version, value: decodeBase(encoded), deltasSinceBase: 0 } };
+				return;
+			}
+			const { content } = current;
+			if (kind !== "delta" || version !== content.version) {
+				throw new Error(`Document ${id} crosses a stored version boundary without a base`);
+			}
+			current.content = {
+				version,
+				value: apply(content.value, decodeDelta(encoded)),
+				deltasSinceBase: content.deltasSinceBase + 1,
+			};
+		},
+		JSON.stringify(records.map(({ id }) => id)),
+		upper,
+		upper,
+	);
+	if (index !== records.length) {
+		throw new Error(`Document ${records.at(index)?.id ?? index} is missing a required base`);
+	}
+	if (current !== undefined) {
+		visit(current.record, current.content);
+	}
+	return true;
+}
+
+function decodeBase(encoded: string): JsonValue {
+	const value: unknown = JSON.parse(encoded);
+	if (!isJsonValue(value)) {
+		throw new TypeError("Invalid SQLite document base");
+	}
+	return value;
+}
+
+function decodeDelta(encoded: string): Op[] {
+	const ops: unknown = JSON.parse(encoded);
+	if (!Array.isArray(ops)) {
+		throw new TypeError("Invalid SQLite document delta");
+	}
+	return (ops as unknown[]).map((op) => {
+		assertValidOp(op);
+		return op;
+	});
 }
 
 /** Up to `limit` keys of live documents of `kind` under `owner` after `after` (from the first), in code point order. */

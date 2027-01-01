@@ -59,6 +59,7 @@ import type {
 	CodemodeOutcome,
 	CodemodeResult,
 	CodemodeRun,
+	CodemodeRunOptions,
 	CodemodeSandboxBase,
 } from "@earendil-works/pi-codemode/portable";
 import {
@@ -1150,7 +1151,7 @@ class CodemodeCall {
 			| {
 					kind: "started";
 					start: Start;
-					store: Record<string, JsonValue>;
+					storeOptions: Pick<CodemodeRunOptions, "store" | "serializedStore">;
 					journal: JournalEntry[];
 					firstIssued: number | undefined;
 					rerun: boolean;
@@ -1185,7 +1186,10 @@ class CodemodeCall {
 			return {
 				kind: "started",
 				start,
-				store: start.store ?? (await loadCodemodeStore(tx, api.conversationId, rerun ? api.taskId : undefined)),
+				storeOptions:
+					start.store === undefined
+						? { serializedStore: await loadCodemodeStore(tx, api.conversationId, rerun ? api.taskId : undefined) }
+						: { store: start.store },
 				journal: copyJson(journal.entries as unknown as JsonValue) as unknown as JournalEntry[],
 				firstIssued: journal.firstIssued,
 				rerun,
@@ -1239,7 +1243,7 @@ class CodemodeCall {
 					: { prepareImageField: (image) => prepareCodemodeImageField(image, this.options.images!) }),
 				reportParsePhase: true,
 				globals: this.start.globals,
-				store: found.store,
+				...found.storeOptions,
 				signal: this.controller.signal,
 				...(remaining === undefined ? {} : { timeoutMs: remaining }),
 				onStarted: (fingerprint) => void this.checkFingerprint(fingerprint),
