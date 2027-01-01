@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import { inspect } from "node:util";
+import { DARWIN_PATH_WATCH_AVAILABLE, DarwinPathWatcher } from "@earendil-works/chord/files/darwin-paths";
 import { getBackgroundCommandWorker } from "../../config.ts";
 import type { ReadonlySessionManager } from "../../core/session-manager.ts";
 import { type BashSpawnContext, createLocalBashOperations, ShellTimeoutError } from "../../core/tools/local-shell.ts";
@@ -558,6 +559,47 @@ export async function startBackgroundCommand(
 	return readBackgroundCommand(root, id);
 }
 
+function watchControlFile(
+	control: string,
+	name: "cancel" | "state.json",
+	changed: () => void,
+	onError: () => void,
+): () => void {
+	if (DARWIN_PATH_WATCH_AVAILABLE) {
+		const path = resolve(control, name);
+		const watcher = new DarwinPathWatcher((_changed, uncertain) => {
+			if (uncertain.has(path)) {
+				return;
+			}
+			// Rearm before reading: state.json is atomically replaced, and cancel may not exist yet.
+			arm();
+			changed();
+		}, onError);
+		const arm = () => {
+			try {
+				watcher.sync([path]);
+			} catch {
+				watcher.close();
+				onError();
+			}
+		};
+		arm();
+		return () => watcher.close();
+	}
+	// Watch the directory, not the inode replaced by each atomic write.
+	const watcher = watchWithErrorHandler(
+		control,
+		(_event, filename) => {
+			if (filename === null || filename === "" || filename === name) {
+				changed();
+			}
+		},
+		onError,
+		{ persistent: false },
+	);
+	return () => closeWatcher(watcher);
+}
+
 export async function cancelBackgroundCommand(
 	root: string,
 	id: string,
@@ -589,18 +631,14 @@ export async function cancelBackgroundCommand(
 		};
 		const cleanup = () => {
 			clearTimeout(timer);
-			closeWatcher(watcher);
+			stopWatching();
 			signal?.removeEventListener("abort", abort);
 		};
-		// Watch the directory, not the inode replaced by each atomic state write.
-		const watcher = watchWithErrorHandler(
+		const stopWatching = watchControlFile(
 			control,
-			(_event, name) => {
-				if (name === null || name === "" || name === "state.json") {
-					check();
-				}
-			},
-			// The deadline still reads the final snapshot if watching is unavailable.
+			"state.json",
+			check,
+			// The deadline still reads the final snapshot if watching fails or misses a notification.
 			() => undefined,
 		);
 		const timer = setTimeout(() => check(true), CANCEL_WAIT_MS);
@@ -617,28 +655,6 @@ export async function cancelBackgroundCommand(
 			reject(toError(error));
 		}
 	});
-}
-
-function setupCancelWatch(control: string, checkCancel: () => void): { cleanup: () => void } {
-	let fallback: NodeJS.Timeout | undefined;
-	const watcher = watchWithErrorHandler(
-		control,
-		(_event, name) => {
-			if (name === null || name === "" || name === "cancel") {
-				checkCancel();
-			}
-		},
-		() => {
-			fallback ??= setInterval(checkCancel, CANCEL_FALLBACK_MS).unref();
-		},
-	);
-	watcher?.unref();
-	return {
-		cleanup: () => {
-			closeWatcher(watcher);
-			clearInterval(fallback);
-		},
-	};
 }
 
 function resolveFailureState(
@@ -679,7 +695,10 @@ export async function runBackgroundCommandWorker(directory: string): Promise<voi
 			abort();
 		}
 	};
-	const watchHandle = setupCancelWatch(control, checkCancel);
+	let fallback: NodeJS.Timeout | undefined;
+	const stopWatching = watchControlFile(control, "cancel", checkCancel, () => {
+		fallback ??= setInterval(checkCancel, CANCEL_FALLBACK_MS).unref();
+	});
 	const save = (state: Partial<BackgroundCommandJob>) =>
 		saveJson(join(control, "state.json"), { pid: process.pid, ...state });
 	// Keep the shell's pipe drain and write-error handling; Node batches queued chunks with writev.
@@ -728,7 +747,8 @@ export async function runBackgroundCommandWorker(directory: string): Promise<voi
 		await closed;
 		save(resolveFailureState(error, record.job.timeout, controller.signal.aborted, logError));
 	} finally {
-		watchHandle.cleanup();
+		stopWatching();
+		clearInterval(fallback);
 		process.off("SIGTERM", abort);
 		process.off("SIGINT", abort);
 	}

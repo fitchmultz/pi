@@ -234,12 +234,14 @@ const BUDGETS = {
 		"./src/extensions/background-command/worker.ts": {
 			// Reaches utils/termux.ts so the foreground shell wrapper uses Termux's Bash on Android.
 			// Reaches utils/atomic-file.ts for crash-safe job persistence.
-			maxFiles: 11,
+			// Chord's Darwin vnode watcher adds three files without loading the file watcher barrel.
+			maxFiles: 14,
 			forbid: [
 				"core/tools/bash.ts",
 				"core/settings-manager.ts",
 				"modes/",
 				"packages/ai/",
+				"packages/telemetry/",
 				"packages/tui/",
 				"packages/schema/",
 			],

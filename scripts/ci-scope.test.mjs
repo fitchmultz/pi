@@ -520,8 +520,11 @@ await test("Darwin-sensitive PR paths select only their macOS suites and leave o
 		["packages/coding-agent/src/utils/open-browser.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/utils/paths.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/utils/tools-manager.ts", ["coding-agent"], ["coding-agent"]],
+		// PIF-497: The detached worker and its control regression tests exercise Darwin vnode watches.
+		["packages/coding-agent/src/extensions/background-command/jobs.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/extensions/background-command/watch.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/src/extensions/restart/watch.ts", ["coding-agent"], ["coding-agent"]],
+		["packages/coding-agent/test/background-command.test.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/test/footer-data-provider.test.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/test/footer-data-provider-reftable.test.ts", ["coding-agent"], ["coding-agent"]],
 		["packages/coding-agent/test/footer-data-provider-watch.test.ts", ["coding-agent"], ["coding-agent"]],

@@ -170,6 +170,7 @@
 
 ### Fixed
 
+- Background command workers and cancellation requests no longer hang while closing file watches on Apple Silicon Macs running Node.js.
 - Long drafts keep both editor borders and their overflow indicators visible when the fullscreen editor is squeezed by a short terminal or widgets.
 - Interrupted and empty truncated replies no longer inflate context estimates or displace recent tool calls and results. Automatic recovery after an empty truncated reply keeps the current request and its attachments.
 - In `"all"` mode, corrections accepted during automatic compaction and turn preparation reach the first eligible request in queue order. Extensions can add ready reports after those corrections. `"one-at-a-time"` keeps a single slot even when a queued follow-up starts the run.
