@@ -157,7 +157,11 @@ import {
 	type UsageEntry,
 } from "../../core/session-manager.ts";
 import { type SessionUsageSource, sessionUsageReport, sumUsageRows } from "../../core/session-usage.ts";
-import { formatSettingsWriteError, SettingsPersistenceError } from "../../core/settings-diagnostics.ts";
+import {
+	formatSettingsWriteError,
+	requireSettingsWrites,
+	SettingsPersistenceError,
+} from "../../core/settings-diagnostics.ts";
 import type { CompactView, FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
@@ -186,6 +190,7 @@ import { usageCostBreakdown } from "../../core/usage-totals.ts";
 import { getBranchSelection } from "../../core/virtual-models.ts";
 import { addMcpServerConfig } from "../../extensions/mcp/config.ts";
 import type { ManagedRestart } from "../../extensions/restart/index.ts";
+import { raceWithAbortSignal } from "../../utils/abort.ts";
 import {
 	entryVersion,
 	getChangelogPath,
@@ -201,7 +206,14 @@ import { flushStdout } from "../../utils/flush-stdout.ts";
 import { beginProcessExit } from "../../utils/fs-watch.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { ensureImageEncoders } from "../../utils/image-convert.ts";
-import { getCwdRelativePath, pathsEqual, resolveLinkUrl, resolvePath, shortenHomePath } from "../../utils/paths.ts";
+import {
+	getCwdRelativePath,
+	getFileRevision,
+	pathsEqual,
+	resolveLinkUrl,
+	resolvePath,
+	shortenHomePath,
+} from "../../utils/paths.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { onHighlightLanguagesLoaded } from "../../utils/syntax-highlight.ts";
 import { stripBom } from "../../utils/text.ts";
@@ -301,6 +313,23 @@ function sessionHandoff(callback?: (ctx: ReplacedSessionContext) => Promise<void
 		};
 	}
 	return handoff;
+}
+
+/** A failed save can cancel the retry only while the outgoing session is still live. */
+async function cancelOnSettingsWriteError(
+	runtime: AgentSessionRuntime,
+	replace: () => Promise<{ cancelled: boolean }>,
+	onError: (error: SettingsPersistenceError) => Promise<{ cancelled: true }>,
+): Promise<{ cancelled: boolean }> {
+	const outgoing = runtime.session;
+	const signal = runtime.dialogSignal;
+	try {
+		return await replace();
+	} catch (error) {
+		// A replacement is made current before rebind and withSession. Their errors still propagate.
+		if (!(error instanceof SettingsPersistenceError) || runtime.session !== outgoing || signal.aborted) throw error;
+		return onError(error);
+	}
 }
 
 function isEmbeddedStatus(editor: EditorComponent): editor is WorkingStatusEditor {
@@ -7621,11 +7650,16 @@ export class InteractiveMode {
 				if (signal?.aborted) return { cancelled: true };
 				switch (choice) {
 					case "continue": {
-						const result = await this.runtimeHost.switchSession(sessionPath, {
-							cwdOverride: error.issue.fallbackCwd,
-							withSession: options?.withSession,
-							projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
-						});
+						const result = await cancelOnSettingsWriteError(
+							this.runtimeHost,
+							() =>
+								this.runtimeHost.switchSession(sessionPath, {
+									cwdOverride: error.issue.fallbackCwd,
+									withSession: options?.withSession,
+									projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
+								}),
+							(error) => this.handleRuntimeReplacementError("Failed to resume session", error),
+						);
 						if (!result.cancelled) this.showStatus(`Resumed session in ${error.issue.fallbackCwd}`);
 						return result;
 					}
@@ -7646,20 +7680,41 @@ export class InteractiveMode {
 		cwd: string,
 		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
+		const previousSession = this.runtimeHost.session;
+		const signal = this.runtimeHost.dialogSignal;
+		try {
+			await raceWithAbortSignal(requireSettingsWrites(previousSession.settingsManager), signal);
+		} catch (error) {
+			if (signal?.aborted) return { cancelled: true };
+			if (!(error instanceof SettingsPersistenceError)) throw error;
+			return this.handleRuntimeReplacementError("Failed to fork session", error);
+		}
+		if (signal?.aborted) return { cancelled: true };
+
 		const fork = SessionManager.forkFrom(sourcePath, cwd, this.sessionManager.getCustomSessionDir(), {
 			agentDir: this.sessionManager.getAgentDir(),
 		});
 		const forkPath = fork.getSessionFile()!;
-		const result = await this.runtimeHost.switchSession(forkPath, {
-			withSession: options?.withSession,
-			projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
-		});
-		if (result.cancelled) {
-			// An extension vetoed the switch; drop the fork so cancelling leaves no copy behind.
+		const forkRevision = getFileRevision(forkPath);
+		const result = await cancelOnSettingsWriteError(
+			this.runtimeHost,
+			() =>
+				this.runtimeHost.switchSession(forkPath, {
+					withSession: options?.withSession,
+					projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
+				}),
+			(error) => this.handleRuntimeReplacementError("Failed to fork session", error),
+		);
+		if (!result.cancelled) {
+			this.showStatus(`Forked into new session ${fork.getSessionId()} in ${cwd}`);
+		} else if (
+			this.runtimeHost.session.sessionFile !== forkPath &&
+			forkRevision !== undefined &&
+			getFileRevision(forkPath) === forkRevision
+		) {
+			// Only discard the unchanged copy this attempt created.
 			fs.rmSync(forkPath, { force: true });
-			return result;
 		}
-		this.showStatus(`Forked into new session ${fork.getSessionId()} in ${cwd}`);
 		return result;
 	}
 
@@ -8529,7 +8584,11 @@ export class InteractiveMode {
 				if (signal?.aborted) return;
 				switch (choice) {
 					case "continue": {
-						const result = await this.runtimeHost.importFromJsonl(inputPath, error.issue.fallbackCwd);
+						const result = await cancelOnSettingsWriteError(
+							this.runtimeHost,
+							() => this.runtimeHost.importFromJsonl(inputPath, error.issue.fallbackCwd),
+							(error) => this.handleRuntimeReplacementError("Failed to import session", error),
+						);
 						this.showStatus(result.cancelled ? "Import cancelled" : `Session imported from: ${inputPath}`);
 						return;
 					}

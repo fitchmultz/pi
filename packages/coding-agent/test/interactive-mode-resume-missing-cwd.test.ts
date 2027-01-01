@@ -5,13 +5,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { InvalidResumeBranchError } from "../src/core/agent-session-runtime.ts";
 import { type MissingSessionCwdChoice, MissingSessionCwdError } from "../src/core/session-cwd.ts";
 import { SessionManager, SessionParentCycleError } from "../src/core/session-manager.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 
 type SwitchSession = (sessionPath: string, options?: { cwdOverride?: string }) => Promise<{ cancelled: boolean }>;
 
 type ResumeContext = {
 	clearStatusIndicator: () => void;
-	runtimeHost: { switchSession: SwitchSession };
+	runtimeHost: {
+		switchSession: SwitchSession;
+		session: { settingsManager: SettingsManager };
+	};
 	sessionManager: SessionManager;
 	showStatus: (message: string) => void;
 	showError: (message: string) => void;
@@ -74,7 +78,7 @@ describe("InteractiveMode /resume with a missing session cwd", () => {
 		const showStatus = vi.fn();
 		const context: ResumeContext = {
 			clearStatusIndicator: vi.fn(),
-			runtimeHost: { switchSession },
+			runtimeHost: { switchSession, session: { settingsManager: SettingsManager.inMemory() } },
 			sessionManager: SessionManager.create(currentCwd, currentSessionDir),
 			showStatus,
 			showError: vi.fn(),
