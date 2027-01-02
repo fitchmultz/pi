@@ -70,7 +70,6 @@ const packageSuites = new Map([
 
 export const MAC_RUNNER_SCRIPTS = new Set([
 	"scripts/ci-mac.sh",
-	"scripts/ci-mac-capacity.mjs",
 	"scripts/test-suite.sh",
 	"scripts/build.mjs",
 	"scripts/compile.mjs",
@@ -362,7 +361,7 @@ function testMatrix(linuxSuites, macSuites) {
 	const mac = macSuites.map((name) => ({
 		name,
 		node: "26",
-		os: "macos-latest",
+		os: "macos-26",
 		label: `test (${name} / Node 26, macos)`,
 	}));
 	return { include: [...linux, ...mac] };
@@ -490,9 +489,9 @@ function reportScope(files, event) {
 		/** @param {string} os */
 		const platform = (os) => matrix.include.filter((lane) => lane.os === os);
 		const linux = platform("ubuntu-latest");
-		const mac = platform("macos-latest");
+		const mac = platform("macos-26");
 		const runtime = suites.some((name) => name !== "roam");
-		// Main pushes always run full macOS suites when mac-suites is non-empty, so
+		// Main pushes always run any selected macOS suites in full, so
 		// PR merge-tree reuse only skips Linux lanes and MCP conformance.
 		const required = linux.map((lane) => lane.label);
 		if (runtime) {
@@ -507,7 +506,7 @@ function reportScope(files, event) {
 				`required-jobs=${JSON.stringify(required)}`,
 				`linux-matrix=${JSON.stringify({ include: linux })}`,
 				`mac-matrix=${JSON.stringify({ include: mac })}`,
-				`mac-suites=${mac.map((lane) => lane.name).join(",")}`,
+				`run-mac=${mac.length > 0}`,
 				`mac-full=${macFull}`,
 			].join("\n") + "\n",
 		);
