@@ -361,7 +361,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.scope.outputs.mac-matrix) }}
-    uses: fitchmultz/.github/.github/workflows/macos-run.yml@7f2b5e7fb7fc900cd66deff302b42510a218bd90
+    uses: fitchmultz/.github/.github/workflows/macos-run.yml@479405e1c4a4b93b22fdbaf66b756481f2803fe1
     permissions:
       actions: write
       contents: read
@@ -375,7 +375,7 @@ jobs:
 
   macos-worker:
     if: github.event_name == 'workflow_dispatch' && inputs.mac_worker
-    uses: fitchmultz/.github/.github/workflows/macos-worker.yml@7f2b5e7fb7fc900cd66deff302b42510a218bd90
+    uses: fitchmultz/.github/.github/workflows/macos-worker.yml@479405e1c4a4b93b22fdbaf66b756481f2803fe1
     permissions:
       contents: read
     with:
