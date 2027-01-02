@@ -345,7 +345,7 @@ function assertPlanned(result, suites, macSuites = suites.filter((name) => name 
 		mac.map((job) => job.label),
 		macSuites.map((name) => `test (${name} / Node 26, macos)`),
 	);
-	assert.equal(outputs["mac-suites"], macSuites.join(","));
+	assert.equal(outputs["run-mac"], String(macSuites.length > 0));
 	assert.deepEqual(
 		linux.map(({ name, mode, shard }) => [name, mode, shard].filter(Boolean).join(" ")),
 		linuxLanes.filter((lane) => suites.some((name) => lane === name || lane.startsWith(`${name} `))),
@@ -361,16 +361,12 @@ function assertPlanned(result, suites, macSuites = suites.filter((name) => name 
 	assert.deepEqual(plan.matrix.include, [...linux, ...mac]);
 	assert.ok(
 		mac.every(
-			(job) => job.os === "macos-latest" && job.node === "26" && job.mode === undefined && job.shard === undefined,
+			(job) => job.os === "macos-26" && job.node === "26" && job.mode === undefined && job.shard === undefined,
 		),
 	);
 }
 
-await test("PIF-365: the capacity request and the hosted matrix use the same selected Mac suites", () => {
-	const capacity = workflowJob(workflow, "mac-capacity");
-	const step = expectRecordArray(capacity["steps"]).find((entry) => entry["id"] === "capacity");
-	assert.ok(step !== undefined);
-	assert.equal(expectRecord(step["env"])["MAC_SUITES"], "${{ needs.scope.outputs.mac-suites }}");
+await test("PIF-365: shared macOS routing uses the selected suites and isolates worker dispatch", () => {
 	/** @type {readonly (readonly [string, string])[]} */
 	const targets = [
 		["test", "linux"],
@@ -381,29 +377,61 @@ await test("PIF-365: the capacity request and the hosted matrix use the same sel
 		assert.equal(job["name"], "${{ matrix.label }}");
 		assert.equal(expectRecord(job["strategy"])["matrix"], `\${{ fromJSON(needs.scope.outputs.${platform}-matrix) }}`);
 	}
-	assert.match(expectString(capacity["if"]), /needs\.scope\.outputs\.skip-mac == 'false'/);
-	assert.match(expectString(workflowJob(workflow, "test-mac")["if"]), /needs\.scope\.outputs\.skip-mac == 'false'/);
+	const mac = workflowJob(workflow, "test-mac");
+	assert.match(expectString(mac["if"]), /needs\.scope\.outputs\.run-mac == 'true'/);
+	assert.equal(
+		expectRecord(mac["with"])["suite"],
+		"${{ github.event_name == 'pull_request' && needs.scope.outputs.mac-full == 'true' && format('{0}-full', matrix.name) || matrix.name }}",
+	);
 	assert.match(
 		expectString(workflowJob(workflow, "mcp-conformance")["if"]),
 		/needs\.scope\.outputs\.skip-runtime == 'false'/,
 	);
-	// Reused PR trees skip Linux lanes and MCP conformance, while main pushes still run full macOS when mac-suites is non-empty.
+	// Reused PR trees skip Linux and MCP, while main pushes still run selected macOS suites in full.
 	assert.equal(
-		expectString(expectRecord(workflowJob(workflow, "scope")["outputs"])["skip-mac"]),
-		"${{ steps.scope.outputs.mac-suites == '' }}",
+		expectRecord(workflowJob(workflow, "scope")["outputs"])["run-mac"],
+		"${{ steps.scope.outputs.run-mac }}",
 	);
-	// Retries may also use the isolated Apple Silicon VM since commit statuses are namespaced by run_id.run_attempt.
-	assert.doesNotMatch(expectString(capacity["if"]), /run_attempt/);
-	assert.doesNotMatch(expectString(step["if"]), /run_attempt/);
-	assert.equal(
-		expectString(workflowJob(workflow, "test-mac")["runs-on"]),
-		"${{ needs.mac-capacity.outputs.route == 'passed' && 'ubuntu-latest' || 'macos-latest' }}",
-	);
-	assert.doesNotMatch(expectString(workflowJob(envWorkflow, "mac-capacity")["if"]), /run_attempt/);
-	assert.equal(
-		expectString(workflowJob(envWorkflow, "tests-mac")["runs-on"]),
-		"${{ needs.mac-capacity.outputs.route == 'passed' && 'ubuntu-latest' || 'macos-latest' }}",
-	);
+	for (const [doc, job, file] of /** @type {const} */ ([
+		[workflow, mac, "ci.yml"],
+		[envWorkflow, workflowJob(envWorkflow, "tests-mac"), "env.yml"],
+	])) {
+		const runner = expectString(job["uses"]);
+		assert.match(runner, /^fitchmultz\/\.github\/\.github\/workflows\/macos-run\.yml@[a-f0-9]{40}$/);
+		assert.deepEqual(job["permissions"], { actions: "write", contents: "read", statuses: "read" });
+		assert.equal(job["secrets"], undefined);
+		const options = expectRecord(job["with"]);
+		assert.equal(options["profile"], "macos-26");
+		assert.equal(options["mode"], "hosted-first");
+		assert.equal(options["workflow"], file);
+		const worker = workflowJob(doc, "macos-worker");
+		assert.equal(worker["uses"], runner.replace("macos-run.yml", "macos-worker.yml"));
+		assert.equal(worker["if"], "github.event_name == 'workflow_dispatch' && inputs.mac_worker");
+		assert.deepEqual(worker["permissions"], { contents: "read" });
+		assert.equal(worker["secrets"], undefined);
+		const jobs = Object.entries(expectRecord(doc["jobs"])).map(
+			([id, value]) => /** @type {const} */ ([id, expectRecord(value)]),
+		);
+		assert.equal(jobs.filter(([, value]) => String(value["uses"]).includes("/macos-run.yml@")).length, 1);
+		for (const [id, value] of jobs) {
+			if (id !== "macos-worker") {
+				assert.match(expectString(value["if"]), /!inputs\.mac_worker/, `${file}: ${id}`);
+			}
+		}
+		const dispatch = expectRecord(expectRecord(doc["on"])["workflow_dispatch"]);
+		const inputs = expectRecord(dispatch["inputs"]);
+		assert.deepEqual(inputs["mac_worker"], { type: "boolean", default: false });
+		for (const arg of ["sha", "profile", "suite", "event"]) {
+			assert.deepEqual(inputs[`mac_${arg}`], { type: "string", default: "" });
+			assert.equal(expectRecord(worker["with"])[arg], `\${{ inputs.mac_${arg} }}`);
+		}
+		const concurrency = expectRecord(doc["concurrency"]);
+		assert.match(
+			expectString(concurrency["group"]),
+			/inputs\.mac_worker && format\('[^']+', inputs\.mac_sha, inputs\.mac_profile, inputs\.mac_suite\)/,
+		);
+		assert.equal(concurrency["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}");
+	}
 });
 
 await test("scopes Linux and macOS independently, with narrower macOS coverage on PRs", (t) => {
@@ -411,7 +439,6 @@ await test("scopes Linux and macOS independently, with narrower macOS coverage o
 	let base = f.base;
 	const macRunnerPaths = [
 		"scripts/ci-mac.sh",
-		"scripts/ci-mac-capacity.mjs",
 		"scripts/test-suite.sh",
 		"scripts/build.mjs",
 		"scripts/compile.mjs",
@@ -796,14 +823,9 @@ await test("the nightly backstop selects all macOS suites without Linux, Roam, o
 		"${{ steps.scope.outputs.runtime == 'false' || steps.reuse.outputs.verified == 'true' }}",
 	);
 	assert.match(expectString(workflowJob(workflow, "test")["if"]), /needs\.scope\.outputs\.skip-matrix != 'true'/);
-	const capacity = workflowJob(workflow, "mac-capacity");
-	assert.match(expectString(capacity["if"]), /github\.event_name == 'schedule' \|\|/);
-	assert.equal(
-		expectRecord(capacity["outputs"])["route"],
-		"${{ steps.capacity.outcome == 'skipped' && 'hosted' || steps.capacity.outputs.route }}",
-	);
+	assert.match(expectString(workflowJob(workflow, "test-mac")["if"]), /needs\.scope\.outputs\.run-mac == 'true'/);
 	for (const job of ["build-check", "type-check", "package-install-check"]) {
-		assert.equal(workflowJob(workflow, job)["if"], "github.event_name != 'schedule'");
+		assert.equal(workflowJob(workflow, job)["if"], "${{ !inputs.mac_worker && github.event_name != 'schedule' }}");
 	}
 });
 
@@ -1010,19 +1032,19 @@ await test("matrix fallback writes one summary reason without exposing GitHub co
 	}
 });
 
-await test("ci-gate requires scope and both Mac jobs nightly and rejects unexpected skips on every other event", () => {
+await test("ci-gate requires scope and macOS nightly and rejects unexpected skips on every other event", () => {
 	const [step] = expectRecordArray(workflowJob(workflow, "ci-gate")["steps"]);
 	assert.ok(step !== undefined);
 	const gate = expectString(step["run"]);
 	const linux = ["BUILD_CHECK_RESULT", "TYPE_CHECK_RESULT", "PACKAGE_INSTALL_RESULT", "TEST_RESULT", "MCP_RESULT"];
-	const required = ["SCOPE_RESULT", "MAC_CAPACITY_RESULT", "MAC_TEST_RESULT"];
+	const required = ["SCOPE_RESULT", "MAC_TEST_RESULT"];
 	for (const event of ["schedule", "push", "pull_request", "workflow_dispatch"]) {
 		const scheduled = event === "schedule";
 		const env = {
 			GITHUB_EVENT_NAME: event,
 			SKIP_RUNTIME: String(scheduled),
 			SKIP_MATRIX: String(scheduled),
-			SKIP_MAC: "false",
+			RUN_MAC: "true",
 			...Object.fromEntries(linux.map((job) => [job, scheduled ? "skipped" : "success"])),
 			...Object.fromEntries(required.map((job) => [job, "success"])),
 		};
@@ -1030,7 +1052,7 @@ await test("ci-gate requires scope and both Mac jobs nightly and rejects unexpec
 		const check = (changes) => spawnSync("bash", ["-c", gate], { env: { ...env, ...changes } }).status;
 		assert.equal(check({}), 0, event);
 		if (scheduled) {
-			assert.equal(check({ SKIP_MAC: "true", MAC_TEST_RESULT: "skipped" }), 1);
+			assert.equal(check({ RUN_MAC: "false", MAC_TEST_RESULT: "skipped" }), 1);
 		}
 		for (const job of [...linux, ...required]) {
 			assert.equal(check({ [job]: "failure" }), 1, `${event}: ${job}`);
@@ -1057,10 +1079,9 @@ await test("ci-gate accepts a verified matrix skip and independent macOS skip wh
 				TYPE_CHECK_RESULT: "success",
 				PACKAGE_INSTALL_RESULT: "success",
 				SKIP_RUNTIME: "true",
-				SKIP_MAC: "true",
+				RUN_MAC: "false",
 				SKIP_MATRIX: "true",
 				TEST_RESULT: "skipped",
-				MAC_CAPACITY_RESULT: "skipped",
 				MAC_TEST_RESULT: "skipped",
 				...changes,
 			},
@@ -1077,12 +1098,14 @@ await test("ci-gate accepts a verified matrix skip and independent macOS skip wh
 			assert.equal(check({ [variable]: result }), 1);
 		}
 	}
+	assert.ok(expectStringArray(gateJob["needs"]).includes("test-mac"));
+	assert.equal(expectRecord(firstStep["env"])["MAC_TEST_RESULT"], "${{ needs.test-mac.result }}");
 	assert.equal(check({ MCP_RESULT: "skipped" }), 0);
 	// Pi Roam-only changes require every Linux shard but no runtime suites or MCP.
 	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "success", MCP_RESULT: "skipped" }), 0);
 	assert.equal(check({ SKIP_MATRIX: "false", TEST_RESULT: "failure", MCP_RESULT: "skipped" }), 1);
 	// Roam native watch changes also require the macOS chord lane while keeping MCP skipped.
-	const roamWithMac = { SKIP_MATRIX: "false", SKIP_MAC: "false", TEST_RESULT: "success", MCP_RESULT: "skipped" };
+	const roamWithMac = { SKIP_MATRIX: "false", RUN_MAC: "true", TEST_RESULT: "success", MCP_RESULT: "skipped" };
 	assert.equal(check({ ...roamWithMac, MAC_TEST_RESULT: "success" }), 0);
 	assert.equal(check(roamWithMac), 1);
 	// Platform-independent JS changes require Linux + MCP while allowing test-mac to skip.
@@ -1100,25 +1123,22 @@ await test("ci-gate accepts a verified matrix skip and independent macOS skip wh
 	}
 
 	// Reused Linux PR pushes still require full macOS when affected macOS suites exist.
-	const reuseLinux = { SKIP_MAC: "false", MCP_RESULT: "skipped" };
+	const reuseLinux = { RUN_MAC: "true", MCP_RESULT: "skipped" };
 	assert.equal(check(reuseLinux), 1);
 	assert.equal(check({ ...reuseLinux, MAC_TEST_RESULT: "success" }), 0);
 
 	const hosted = {
 		SKIP_MATRIX: "false",
 		SKIP_RUNTIME: "false",
-		SKIP_MAC: "false",
+		RUN_MAC: "true",
 		TEST_RESULT: "success",
 		MAC_TEST_RESULT: "success",
 	};
 	assert.equal(check({ ...hosted, MCP_RESULT: "skipped" }), 1);
 	assert.equal(check(hosted), 0);
-	assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "success" }), 0);
 	for (const result of ["failure", "cancelled", "skipped"]) {
 		assert.equal(check({ ...hosted, MAC_TEST_RESULT: result }), 1);
-		assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "success", MAC_TEST_RESULT: result }), 1);
 	}
-	assert.equal(check({ ...hosted, MAC_CAPACITY_RESULT: "failure" }), 1);
 });
 
 await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full coverage on main, and validates env-gate", (t) => {
@@ -1283,11 +1303,9 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 	// Verify env.yml pins env-daemons.yml to the immutable commit SHA, omits darwin-arm64 on pull_request, and gates Mac jobs on skip-mac.
 	const envScopeOutputs = expectRecord(workflowJob(envWorkflow, "scope")["outputs"]);
 	assert.equal(envScopeOutputs["skip-mac"], "${{ steps.scope.outputs.skip-mac }}");
-	assert.match(
-		expectString(workflowJob(envWorkflow, "mac-capacity")["if"]),
-		/needs\.scope\.outputs\.skip-mac != 'true'/,
-	);
-	assert.match(expectString(workflowJob(envWorkflow, "tests-mac")["if"]), /needs\.scope\.outputs\.skip-mac != 'true'/);
+	const envMac = workflowJob(envWorkflow, "tests-mac");
+	assert.match(expectString(envMac["if"]), /needs\.scope\.outputs\.skip-mac != 'true'/);
+	assert.equal(expectRecord(envMac["with"])["suite"], "env");
 	const daemonsJob = workflowJob(envWorkflow, "daemons");
 	assert.equal(expectRecord(daemonsJob["with"])["ref"], "${{ github.sha }}");
 	assert.equal(expectRecord(daemonsJob["with"])["include-darwin"], "${{ github.event_name != 'pull_request' }}");
@@ -1338,17 +1356,18 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 				DAEMONS_RESULT: "success",
 				CHECK_RESULT: "success",
 				RELEASE_DAEMONS_RESULT: "success",
-				MAC_CAPACITY_RESULT: "skipped",
+				MAC_ROUTE: "hosted-passed",
 				TESTS_RESULT: "success",
 				TESTS_MAC_RESULT: "success",
 				...changes,
 			},
 		}).status;
 	assert.equal(checkEnvGate({}), 0);
-	assert.equal(checkEnvGate({ MAC_CAPACITY_RESULT: "success" }), 0);
+	assert.equal(expectRecord(envGateStep["env"])["MAC_ROUTE"], "${{ needs.tests-mac.outputs.route }}");
+	assert.equal(checkEnvGate({ MAC_ROUTE: "local-passed" }), 0);
 	const noDaemons = { DAEMONS_RESULT: "skipped", CHECK_RESULT: "skipped", RELEASE_DAEMONS_RESULT: "skipped" };
 	const skipDaemons = { ...noDaemons, BUILD_DAEMONS: "false" };
-	const skipMac = { SKIP_MAC: "true", TESTS_MAC_RESULT: "skipped" };
+	const skipMac = { SKIP_MAC: "true", TESTS_MAC_RESULT: "skipped", MAC_ROUTE: "" };
 	assert.equal(checkEnvGate(skipDaemons), 0);
 	assert.equal(checkEnvGate({ ...skipDaemons, ...skipMac }), 0);
 	// Main pushes reusing Linux results still require tests-mac when skip-mac is false.
@@ -1361,7 +1380,7 @@ await test("env workflow scopes daemon builds and macOS tests on PRs, keeps full
 		{ DAEMONS_RESULT: "skipped" },
 		{ CHECK_RESULT: "skipped" },
 		{ RELEASE_DAEMONS_RESULT: "skipped" },
-		{ MAC_CAPACITY_RESULT: "failure" },
+		{ MAC_ROUTE: "" },
 		{ TESTS_RESULT: "skipped" },
 		{ TESTS_MAC_RESULT: "skipped" },
 		{ SKIP_MAC: "true", TESTS_MAC_RESULT: "failure" },

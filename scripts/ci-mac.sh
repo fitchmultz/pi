@@ -4,16 +4,36 @@ set -euo pipefail
 
 case "${1-}" in
 	coding-agent|other|durable|chord|env) suite="$1" ;;
-	*) echo "usage: scripts/ci-mac.sh <coding-agent|other|durable|chord|env>" >&2; exit 2 ;;
+	# Pass the scope job's full-suite decision through the shared runner's suite input.
+	coding-agent-full|other-full|durable-full|chord-full) suite="${1%-full}"; PI_MAC_FULL=1 ;;
+	*) echo "usage: scripts/ci-mac.sh <coding-agent|other|durable|chord|env> (optional -full suffix for CI suites)" >&2; exit 2 ;;
 esac
 if [[ "$(node -p '[process.platform, process.arch, process.version].join("-")')" != darwin-arm64-v26.* ]]; then
 	echo "Expected Node 26 on Apple Silicon macOS" >&2
 	exit 1
 fi
 
-# Align ./test.sh's PI_ENV_DAEMON_CACHE with macOS's default cache location so both
-# build:daemon and tests inside ./test.sh reuse the same cached pi-env binary.
-export PI_ENV_DAEMON_CACHE="${PI_ENV_DAEMON_CACHE:-$HOME/Library/Caches/pi-env-daemon}"
+if [[ "$suite" == coding-agent || "$suite" == other ]]; then
+	missing=()
+	command -v fd >/dev/null || missing+=(fd)
+	command -v rg >/dev/null || missing+=(ripgrep)
+	command -v tmux >/dev/null || missing+=(tmux)
+	command -v gtimeout >/dev/null || missing+=(coreutils)
+	if (( ${#missing[@]} > 0 )); then
+		brew install "${missing[@]}"
+	fi
+fi
+
+# Align ./test.sh's PI_ENV_DAEMON_CACHE with the shared hosted cache when present
+# (falling back to macOS's default cache location) so both build:daemon and tests
+# inside ./test.sh reuse the same cached pi-env binary across env and full CI suites.
+if [[ -z "${PI_ENV_DAEMON_CACHE:-}" ]]; then
+	if [[ -n "${CI_MAC_CACHE_DIR:-}" ]]; then
+		export PI_ENV_DAEMON_CACHE="$CI_MAC_CACHE_DIR/pi-env-daemon"
+	else
+		export PI_ENV_DAEMON_CACHE="$HOME/Library/Caches/pi-env-daemon"
+	fi
+fi
 
 restore_cached_node_modules() {
 	local cache_root="$HOME/.pi-cache"

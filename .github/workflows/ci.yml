@@ -5,17 +5,37 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      mac_worker:
+        type: boolean
+        default: false
+      mac_sha:
+        type: string
+        default: ''
+      mac_profile:
+        type: string
+        default: ''
+      mac_suite:
+        type: string
+        default: ''
+      mac_event:
+        type: string
+        default: ''
   schedule:
     - cron: "0 9 * * *"
 
 concurrency:
   # Keep one main run active and replace its pending successor. A retry of an
   # old SHA or an explicit full run must never displace a fresh push or PR.
-  group: ci-${{ github.event_name }}-${{ github.run_attempt == '1' && github.event_name != 'workflow_dispatch' && github.event_name != 'schedule' && github.ref || github.run_id }}
+  group: >-
+    ${{ inputs.mac_worker && format('ci-mac-worker-{0}-{1}-{2}', inputs.mac_sha, inputs.mac_profile, inputs.mac_suite) ||
+        format('ci-{0}-{1}', github.event_name,
+          github.run_attempt == '1' && github.event_name != 'workflow_dispatch' && github.event_name != 'schedule' && github.ref || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scope:
+    if: ${{ !inputs.mac_worker }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -25,16 +45,10 @@ jobs:
     outputs:
       linux-matrix: ${{ steps.scope.outputs.linux-matrix }}
       mac-matrix: ${{ steps.scope.outputs.mac-matrix }}
-      mac-suites: ${{ steps.scope.outputs.mac-suites }}
       mac-full: ${{ steps.scope.outputs.mac-full }}
+      run-mac: ${{ steps.scope.outputs.run-mac }}
       skip-runtime: ${{ steps.scope.outputs.runtime == 'false' || steps.reuse.outputs.verified == 'true' }}
-      skip-mac: ${{ steps.scope.outputs.mac-suites == '' }}
       skip-matrix: ${{ steps.scope.outputs.skip-matrix == 'true' || steps.reuse.outputs.verified == 'true' }}
-      mac-vm-eligible: >-
-        ${{ vars.PI_MACOS_VM == 'true' && github.repository == 'fitchmultz/pi' && github.actor == 'fitchmultz' &&
-            ((github.event_name == 'pull_request' && github.base_ref == 'main' &&
-              github.event.pull_request.user.login == 'fitchmultz' && github.event.pull_request.head.repo.full_name == github.repository) ||
-             ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')) }}
     steps:
       - name: Checkout ${{ github.sha }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,7 +81,7 @@ jobs:
         run: node scripts/ci-reuse.mjs
 
   build-check:
-    if: github.event_name != 'schedule'
+    if: ${{ !inputs.mac_worker && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -130,7 +144,7 @@ jobs:
         run: npm run check:released-changelogs
 
   type-check:
-    if: github.event_name != 'schedule'
+    if: ${{ !inputs.mac_worker && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -152,7 +166,7 @@ jobs:
         run: npm run check -- --group=types
 
   package-install-check:
-    if: github.event_name != 'schedule'
+    if: ${{ !inputs.mac_worker && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -185,11 +199,10 @@ jobs:
       - name: Strict packed SDK declarations
         run: ./test.sh -- npm run check:packed-declarations
 
-  # Linux runs in parallel with macOS capacity selection.
   test:
     name: ${{ matrix.label }}
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.skip-matrix != 'true' }}
+    if: ${{ !inputs.mac_worker && !cancelled() && needs.scope.outputs.skip-matrix != 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -341,95 +354,39 @@ jobs:
         if: matrix.name != 'roam'
         run: ./test.sh -- scripts/test-suite.sh "${{ matrix.name }}" "${{ matrix.mode || matrix.node }}" "${{ matrix.shard }}"
 
-  mac-capacity:
-    name: macOS capacity ${{ github.sha }}
-    needs: scope
-    # Nightly runs require an explicit route, even when VM routing is disabled.
-    if: >-
-      needs.scope.outputs.skip-mac == 'false' &&
-      (github.event_name == 'schedule' || needs.scope.outputs.mac-vm-eligible == 'true')
-    runs-on: ubuntu-latest
-    timeout-minutes: 65
-    permissions:
-      contents: read
-      statuses: read
-    outputs:
-      route: ${{ steps.capacity.outcome == 'skipped' && 'hosted' || steps.capacity.outputs.route }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22.23.5"
-
-      - name: 'Check isolated macOS capacity: ${{ needs.scope.outputs.mac-suites }}'
-        id: capacity
-        if: needs.scope.outputs.mac-vm-eligible == 'true'
-        env:
-          MAC_SUITES: ${{ needs.scope.outputs.mac-suites }}
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/ci-mac-capacity.mjs
-
-  # Keep the exact job names used by the merge-tree proof. Only a skipped
-  # capacity check or an explicit hosted route can fall back, never a failure.
   test-mac:
     name: ${{ matrix.label }}
-    needs: [scope, mac-capacity]
-    if: >-
-      !cancelled() && needs.scope.outputs.skip-mac == 'false' &&
-      (needs.mac-capacity.result == 'skipped' ||
-       (needs.mac-capacity.result == 'success' &&
-        (needs.mac-capacity.outputs.route == 'passed' || needs.mac-capacity.outputs.route == 'hosted')))
-    runs-on: ${{ needs.mac-capacity.outputs.route == 'passed' && 'ubuntu-latest' || 'macos-latest' }}
+    needs: scope
+    if: ${{ !inputs.mac_worker && !cancelled() && needs.scope.outputs.run-mac == 'true' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.scope.outputs.mac-matrix) }}
-    steps:
-      - name: Confirm isolated macOS suites passed
-        if: runner.os == 'Linux'
-        env:
-          CAPACITY_RESULT: ${{ needs.mac-capacity.result }}
-          ROUTE: ${{ needs.mac-capacity.outputs.route }}
-        run: test "$CAPACITY_RESULT" = success && test "$ROUTE" = passed
+    uses: fitchmultz/.github/.github/workflows/macos-run.yml@d4868f808c16088d4dffa77d22a1f33210d0e6ba
+    permissions:
+      actions: write
+      contents: read
+      statuses: read
+    with:
+      profile: macos-26
+      suite: ${{ github.event_name == 'pull_request' && needs.scope.outputs.mac-full == 'true' && format('{0}-full', matrix.name) || matrix.name }}
+      workflow: ci.yml
+      mode: hosted-first
+      timeout-minutes: 95
 
-      - name: Checkout
-        if: runner.os == 'macOS'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        if: runner.os == 'macOS'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ matrix.node }}
-          check-latest: true
-          cache: npm
-
-      - name: Install system dependencies
-        if: runner.os == 'macOS' && matrix.name != 'durable' && matrix.name != 'chord'
-        run: brew install fd ripgrep tmux coreutils
-
-      - name: Restore the pi-env daemon
-        if: runner.os == 'macOS' && matrix.name == 'other' && (github.event_name != 'pull_request' || needs.scope.outputs.mac-full == 'true')
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/Library/Caches/pi-env-daemon
-          key: pi-env-daemon-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/env/daemon/src/**', 'packages/env/daemon/Cargo.*', 'packages/env/daemon/build.rs', 'packages/env/daemon/rust-toolchain.toml', 'packages/env/daemon/.cargo/config.toml', 'packages/env/package.json', 'packages/env/scripts/build-daemon.mjs') }}
-
-      - name: Build and test
-        if: runner.os == 'macOS'
-        env:
-          PI_MAC_FULL: ${{ needs.scope.outputs.mac-full == 'true' && '1' || '0' }}
-        run: scripts/ci-mac.sh "${{ matrix.name }}"
+  macos-worker:
+    if: github.event_name == 'workflow_dispatch' && inputs.mac_worker
+    uses: fitchmultz/.github/.github/workflows/macos-worker.yml@d4868f808c16088d4dffa77d22a1f33210d0e6ba
+    permissions:
+      contents: read
+    with:
+      sha: ${{ inputs.mac_sha }}
+      profile: ${{ inputs.mac_profile }}
+      suite: ${{ inputs.mac_suite }}
+      event: ${{ inputs.mac_event }}
 
   mcp-conformance:
     needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.skip-runtime == 'false' }}
+    if: ${{ !inputs.mac_worker && !cancelled() && needs.scope.outputs.skip-runtime == 'false' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -452,8 +409,8 @@ jobs:
 
   ci-gate:
     name: ci-gate
-    needs: [scope, build-check, type-check, package-install-check, test, mac-capacity, test-mac, mcp-conformance]
-    if: ${{ always() }}
+    needs: [scope, build-check, type-check, package-install-check, test, test-mac, mcp-conformance]
+    if: ${{ !inputs.mac_worker && always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -463,13 +420,12 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           SKIP_RUNTIME: ${{ needs.scope.outputs.skip-runtime }}
-          SKIP_MAC: ${{ needs.scope.outputs.skip-mac }}
+          RUN_MAC: ${{ needs.scope.outputs.run-mac }}
           SKIP_MATRIX: ${{ needs.scope.outputs.skip-matrix }}
           BUILD_CHECK_RESULT: ${{ needs.build-check.result }}
           TYPE_CHECK_RESULT: ${{ needs.type-check.result }}
           PACKAGE_INSTALL_RESULT: ${{ needs.package-install-check.result }}
           TEST_RESULT: ${{ needs.test.result }}
-          MAC_CAPACITY_RESULT: ${{ needs.mac-capacity.result }}
           MAC_TEST_RESULT: ${{ needs.test-mac.result }}
           MCP_RESULT: ${{ needs.mcp-conformance.result }}
         run: |
@@ -486,17 +442,16 @@ jobs:
             exit 1
           }
           skip_checks=false
-          skip_capacity=true
+          skip_mac=false
           if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
             skip_checks=true
-            skip_capacity=false
-            SKIP_MAC=false
+          elif [ "$RUN_MAC" = "false" ]; then
+            skip_mac=true
           fi
           require_ok "scope" "$SCOPE_RESULT" "false"
           require_ok "build-check" "$BUILD_CHECK_RESULT" "$skip_checks"
           require_ok "type-check" "$TYPE_CHECK_RESULT" "$skip_checks"
           require_ok "package-install-check" "$PACKAGE_INSTALL_RESULT" "$skip_checks"
           require_ok "test" "$TEST_RESULT" "$SKIP_MATRIX"
-          require_ok "mac-capacity" "$MAC_CAPACITY_RESULT" "$skip_capacity"
-          require_ok "test-mac" "$MAC_TEST_RESULT" "$SKIP_MAC"
+          require_ok "test-mac" "$MAC_TEST_RESULT" "$skip_mac"
           require_ok "mcp-conformance" "$MCP_RESULT" "$SKIP_RUNTIME"
