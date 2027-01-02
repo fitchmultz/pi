@@ -24,9 +24,16 @@ if [[ "$suite" == coding-agent || "$suite" == other ]]; then
 	fi
 fi
 
-# Align ./test.sh's PI_ENV_DAEMON_CACHE with macOS's default cache location so both
-# build:daemon and tests inside ./test.sh reuse the same cached pi-env binary.
-export PI_ENV_DAEMON_CACHE="${PI_ENV_DAEMON_CACHE:-$HOME/Library/Caches/pi-env-daemon}"
+# Align ./test.sh's PI_ENV_DAEMON_CACHE with the shared hosted cache when present
+# (falling back to macOS's default cache location) so both build:daemon and tests
+# inside ./test.sh reuse the same cached pi-env binary across env and full CI suites.
+if [[ -z "${PI_ENV_DAEMON_CACHE:-}" ]]; then
+	if [[ -n "${CI_MAC_CACHE_DIR:-}" ]]; then
+		export PI_ENV_DAEMON_CACHE="$CI_MAC_CACHE_DIR/pi-env-daemon"
+	else
+		export PI_ENV_DAEMON_CACHE="$HOME/Library/Caches/pi-env-daemon"
+	fi
+fi
 
 restore_cached_node_modules() {
 	local cache_root="$HOME/.pi-cache"
